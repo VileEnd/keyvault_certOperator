@@ -146,13 +146,17 @@ jobs:
       # cert-manager for it, cert-manager genuinely issues it, and the operator
       # imports the result into the mock Key Vault. Nothing hand-writes the
       # Secret here -- cert-manager does.
+      #
+      # Last, released programs run first and hand over to the new one, which has
+      # to leave every certificate as it is.
       - name: Run the end-to-end suite with cert-manager
         shell: bash
         run: |
+          releases="$(hack/version.sh upgrade-from)"
           sudo -E env "PATH=$PATH" "HOME=$HOME" "GOPATH=$(go env GOPATH)" \
             "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$(go env GOCACHE)" \
             KUBECONFIG=/etc/rancher/k3s/k3s.yaml E2E_CERT_MANAGER=1 \
-            test/e2e/run.sh 2>&1 | tee e2e-fullstack.log
+            E2E_UPGRADE_FROM="$releases" test/e2e/run.sh 2>&1 | tee e2e-fullstack.log
       - name: Assert cert-manager actually issued and the operator synced it
         run: |
           if grep -q -- "--- SKIP: TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault" e2e-fullstack.log; then
@@ -166,6 +170,10 @@ jobs:
           grep -q -- "--- PASS: TestOperatorSyncsACertificateIntoKeyVault" e2e-fullstack.log
           grep -q -- "--- PASS: TestOperatorDiscoversHostsAndRequestsCertificates" e2e-fullstack.log
           grep -q -- "--- PASS: TestOperatorDiscoversHostsFromGatewayListeners" e2e-fullstack.log
+          releases="$(hack/version.sh upgrade-from)"
+          for release in $releases; do
+            grep -q -- "--- PASS: TestUpgradeChangesNothing/$release" e2e-fullstack.log
+          done
       - name: Dump diagnostics on failure
         if: failure()
         env:
