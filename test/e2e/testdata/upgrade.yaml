@@ -1,0 +1,71 @@
+# A cluster behind Envoy Gateway: one wildcard listener, a route that names no
+# hosts of its own, a policy for two zones, and a sync written by hand.
+#
+# The policy prunes, so a version that plans anything else deletes something.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-apps
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-certs
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg
+  namespace: e2e-apps
+spec:
+  gatewayClassName: envoy-gateway
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+    hostname: "*.upgrade.example"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: inherits
+  namespace: e2e-apps
+spec:
+  parentRefs:
+  - name: eg
+---
+apiVersion: certsync.vileend.io/v1alpha1
+kind: WildcardCertificatePolicy
+metadata:
+  name: e2e-upgrade
+spec:
+  zones:
+  - upgrade.example
+  - sub.upgrade.example
+  maxCertificates: 5
+  issueZoneWildcards: true
+  discovery:
+    ingress: false
+    httpRoutes: true
+    gateways: true
+  grouping: PerZone
+  issuerRef:
+    name: letsencrypt-dns
+    kind: ClusterIssuer
+  certificateNamespace: e2e-certs
+  keyVault:
+    name: e2e-fake
+  orphanPolicy: Prune
+---
+apiVersion: certsync.vileend.io/v1alpha1
+kind: KeyVaultCertificateSync
+metadata:
+  name: by-hand
+  namespace: e2e-certs
+spec:
+  source:
+    secretRef:
+      name: by-hand-tls
+  keyVault:
+    name: e2e-fake
+    certificateName: by-hand
