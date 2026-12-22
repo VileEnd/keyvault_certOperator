@@ -1,234 +1,129 @@
 name: Release
 
-# Publishing is what makes a tag mean anything here. Without it the chart points
-# at an image nobody ever pushed -- `helm install` from a clean checkout gives an
-# ImagePullBackOff, which is why the CI deploy job overrides the image and sets
-# pullPolicy=Never -- and the chart itself can only be installed by cloning the
-# repository. This publishes all three: the image, the chart, and a release
-# carrying the single-file kustomize installer.
+# Publishes a version: the image, the chart, the tag and a GitHub release with
+# install.yaml. hack/release.sh holds the steps and the reasons for their order.
+#
+# Only what is missing gets published, and nothing that exists is changed. If a run
+# fails, start it again.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to publish, e.g. v0.1.0.
+        description: Tag to release, e.g. v0.2.0. The chart on main has to have that version.
         required: true
-      create_tag:
-        description: >-
-          Create the tag on the default branch first. Leave this off to re-run a
-          release whose tag already exists.
-        type: boolean
-        default: false
 
-permissions:
-  # contents: write is for creating the GitHub Release and attaching the
-  # single-file kustomize installer to it.
-  contents: write
-  packages: write
+permissions: {}
+
+# A fixed name, so that two releases never overlap. It must not be the one ci.yaml
+# uses, which cancels whatever runs under the same name.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
-  GO_VERSION: "1.27"
-  REGISTRY: ghcr.io
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  publish:
-    name: Publish the image, the chart and the release
+  plan:
+    name: Find the commit to release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # When the tag is being created there is nothing to check out by that
-          # name yet, so start from the default branch -- which is the commit
-          # the tag will point at, so everything below builds exactly what was
-          # tagged.
-          ref: ${{ (inputs.create_tag && github.event.repository.default_branch) || inputs.tag || github.ref }}
-          # Full history, so pushing a tag does not depend on what a shallow
-          # clone happens to contain.
+          # The tag can point to any commit.
           fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: hack/release.sh plan
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
-      # ghcr repository names must be lowercase, and github.repository_owner is
-      # not: "VileEnd" produced "invalid tag ...: repository name must be
-      # lowercase" the first time this workflow ran. Actions expressions have no
-      # toLower, so it is computed here and used everywhere, rather than being
-      # duplicated into env -- the duplication is what let the chart's lowercase
-      # default and this disagree unnoticed until the first release.
-      - name: Resolve the registry namespace
-        id: registry
-        run: |
-          owner="${{ github.repository_owner }}"
-          echo "image=ghcr.io/${owner,,}/keyvault-certoperator" >> "$GITHUB_OUTPUT"
-          echo "charts=oci://ghcr.io/${owner,,}/charts" >> "$GITHUB_OUTPUT"
+  # A published version stays for good, so everything a pull request has to pass
+  # runs again on exactly this commit.
+  ci:
+    name: CI
+    needs: plan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yaml
+    with:
+      ref: ${{ needs.plan.outputs.commit }}
 
-      # The tag is the single source of the version. Deriving it here rather
-      # than accepting an input keeps the image tag and the git tag identical by
-      # construction.
-      - name: Resolve the version
-        id: version
-        run: |
-          ref="${{ inputs.tag || github.ref_name }}"
-          echo "tag=${ref}" >> "$GITHUB_OUTPUT"
-          echo "version=${ref#v}" >> "$GITHUB_OUTPUT"
-
-      # Both fields matter, for different reasons. appVersion is where the chart
-      # resolves its image tag from, so a mismatch ships an image the chart
-      # never pulls. version is what the chart is *published as*, so a mismatch
-      # puts chart 0.2.0 behind tag v0.1.0.
-      - name: Refuse to publish if the chart disagrees
-        run: |
-          want='${{ steps.version.outputs.version }}'
-          for field in version appVersion; do
-            have=$(grep "^${field}:" charts/keyvault-certoperator/Chart.yaml | tr -d '"' | awk '{print $2}')
-            if [ "$have" != "$want" ]; then
-              echo "tag ${{ steps.version.outputs.tag }} implies ${field} ${want},"
-              echo "but Chart.yaml declares ${have}."
-              exit 1
-            fi
-          done
-
+  # Until here nothing is published, so a failure costs nothing.
+  package:
+    name: Build the chart and the installer
+    needs: [plan, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # What gets published is built from this commit alone, and not from files that
+    # another run left in a cache.
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
       - uses: ./.github/actions/go-tools
+      - run: make package
+      - uses: actions/upload-artifact@v7
         with:
-          go-version: ${{ env.GO_VERSION }}
+          name: dist
+          path: dist/
+          if-no-files-found: error
 
-      # A tag can be placed on any commit, and a published image cannot be
-      # withdrawn -- the tag is permanent in the registry. So the tests run here
-      # rather than trusting that whatever was tagged happened to be green.
-      - name: Test before publishing anything
-        run: |
-          go build ./...
-          go vet ./...
-          make test-unit
-
-      # Deliberately after the tests and the chart guard, and deliberately not
-      # in a workflow of its own. A tag is permanent, so it is minted only once
-      # the commit is known to build and to agree with the chart -- and doing it
-      # inside this run means the publishing below happens straight away. A tag
-      # pushed by GITHUB_TOKEN does not start a new workflow run, so a separate
-      # tagging workflow would create the tag and publish nothing.
-      - name: Create the tag
-        if: ${{ inputs.create_tag }}
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "$TAG already exists. Re-run this workflow with create_tag off to"
-            echo "publish it again; deleting and re-pushing a released tag is worse."
-            exit 1
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG"
-          git push origin "refs/tags/$TAG"
-
-      - name: Log in to the registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" \
-            | docker login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
-
-      # Same buildx + actions/cache pattern the deploy job uses, so the gate
-      # stays free of third-party actions.
-      - name: Cache image layers
-        uses: actions/cache@v6
+  publish:
+    name: Publish what is missing
+    needs: [plan, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # the tag and the GitHub release
+      packages: write # the image and the chart
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@v7
         with:
-          path: /tmp/.buildx-cache
-          key: buildx-release-${{ runner.os }}-${{ hashFiles('go.sum', 'Dockerfile') }}
-          restore-keys: |
-            buildx-release-${{ runner.os }}-
-            buildx-${{ runner.os }}-
-
-      - name: Build and push
-        run: |
-          docker buildx create --name release --driver docker-container --use 2>/dev/null \
-            || docker buildx use release
-          docker buildx build --push \
-            --platform linux/amd64,linux/arm64 \
-            --provenance=mode=max --sbom=true \
-            -t "${{ steps.registry.outputs.image }}:${{ steps.version.outputs.tag }}" \
-            -t "${{ steps.registry.outputs.image }}:latest" \
-            --cache-from type=local,src=/tmp/.buildx-cache \
-            --cache-to type=local,dest=/tmp/.buildx-cache-new,mode=max .
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
-
-      # Proves the artifact is actually pullable, rather than assuming a
-      # successful push means a usable image.
-      - name: Verify the published image can be pulled
-        run: |
-          docker buildx imagetools inspect "${{ steps.registry.outputs.image }}:${{ steps.version.outputs.tag }}"
-
-      # Publishing the chart is what makes the operator installable without
-      # cloning the repository. OCI rather than a gh-pages index: same registry
-      # and same credentials as the image, with no extra branch to keep in sync.
-      - name: Publish the chart
-        run: |
-          make helm
-          export PATH="$PWD/bin:$PATH"
-          helm registry login ${{ env.REGISTRY }} \
-            -u ${{ github.actor }} --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
-          helm package charts/keyvault-certoperator --destination dist/
-          helm push "dist/keyvault-certoperator-${{ steps.version.outputs.version }}.tgz" \
-            "${{ steps.registry.outputs.charts }}"
-
-      # Same reasoning as the image inspect above: a push that returned zero is
-      # not proof that anyone can install what it pushed.
-      - name: Verify the published chart can be installed from
-        run: |
-          export PATH="$PWD/bin:$PATH"
-          helm show chart "${{ steps.registry.outputs.charts }}/keyvault-certoperator" \
-            --version "${{ steps.version.outputs.version }}"
-          helm template release "${{ steps.registry.outputs.charts }}/keyvault-certoperator" \
-            --version "${{ steps.version.outputs.version }}" \
-            --set azure.clientId=00000000-0000-0000-0000-000000000000 > /dev/null
-
-      # Checked before the release is created rather than when it is needed, so
-      # a missing binary fails loudly instead of after the artifacts are already
-      # published and the tag is spent.
-      - name: Check the GitHub CLI is available
-        run: gh --version
-
-      - name: Render the single-file installer
-        run: make build-installer IMG="${{ steps.registry.outputs.image }}:${{ steps.version.outputs.tag }}"
-
-      # Pre-release on purpose. The operator runs against a real Key Vault in
-      # one cluster, but the end-to-end suite proves only the wire protocol
-      # against a faithful fake, not Azure's acceptance of the PKCS#12 archive.
-      # The tag promises a reproducible artifact, not a validated one.
-      #
-      # --generate-notes appends the pull requests merged since the previous
-      # tag. v0.1.2 went out with the install text only, so there was nothing
-      # to say what had changed or whether upgrading was safe.
-      - name: Create the GitHub release
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-tools
+      - run: make helm
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: hack/release.sh publish
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cat > /tmp/notes.md <<'NOTES'
-          ## Install
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
 
-          ```bash
-          helm upgrade --install keyvault-certoperator \
-            ${{ steps.registry.outputs.charts }}/keyvault-certoperator \
-            --version ${{ steps.version.outputs.version }} \
-            --namespace keyvault-certoperator-system --create-namespace \
-            --set azure.clientId=<managed-identity-client-id> \
-            --set serviceAccount.name=keyvault-certoperator
-          ```
-
-          Or with kustomize: `kubectl apply -f` the `install.yaml` attached below.
-
-          ## What this tag promises, and what it does not
-
-          It promises a reproducible artifact: a multi-arch image, a chart
-          pinned to it, and a Terraform module you can reference by ref.
-
-          It does **not** promise a stable API, and it does not promise that the
-          Azure path works. The API is `v1alpha1`. The operator runs against a
-          real Key Vault in one cluster, but the end-to-end suite proves only the
-          wire protocol against a faithful fake, and the Terraform module is schema-validated
-          but has never been applied. That is why this is marked a pre-release.
-          NOTES
-          gh release create "${{ steps.version.outputs.tag }}" \
-            --title "${{ steps.version.outputs.tag }}" \
-            --notes-file /tmp/notes.md \
-            --generate-notes \
-            --prerelease \
-            dist/install.yaml
+  # A push that succeeded does not prove that anybody can install the result.
+  verify:
+    name: Compare what users get with what was tested
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/go-tools
+      - run: make helm
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: hack/release.sh verify
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
