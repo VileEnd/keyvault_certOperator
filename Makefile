@@ -2,6 +2,7 @@ CHART := charts/keyvault-certoperator
 # The version the chart declares. "make set-version" changes it everywhere.
 VERSION := $(shell hack/version.sh print)
 IMAGE := ghcr.io/vileend/keyvault-certoperator
+CHARTS := oci://ghcr.io/vileend/charts
 REPOSITORY := VileEnd/keyvault_certOperator
 # What docker-build, deploy and build-installer use. Set it to an image of yours
 # to try a change on a cluster.

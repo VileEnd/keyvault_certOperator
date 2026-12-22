@@ -20,7 +20,7 @@ COPY internal/ internal/
 
 # CGO is disabled so the binary is fully static and runs on distroless.
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -a -o manager ./cmd/manager
+    go build -trimpath -ldflags="-s -w" -o manager ./cmd/manager
 
 # distroless/static:nonroot has no shell and no package manager, which keeps the
 # attack surface of a process that handles TLS private keys as small as possible.

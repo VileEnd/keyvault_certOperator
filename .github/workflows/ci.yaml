@@ -14,6 +14,13 @@ on:
   # them -- so a docs-only PR would block permanently.
   pull_request:
   workflow_dispatch:
+  # The Release workflow runs all of this on the commit it is about to publish.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test. Empty means the one that started the run.
+        type: string
+        default: ""
   # A vulnerability is disclosed against code that has not changed, so nothing
   # above ever fires for it. Without this the first sign was a Dependabot pull
   # request failing, months after main had last been checked.
@@ -31,20 +38,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
-env:
-  # Kept in step with the go directive in go.mod. The toolchain directive fetches
-  # a newer one automatically if the module needs it.
-  GO_VERSION: "1.27"
-
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
         with:
-          go-version: ${{ env.GO_VERSION }}
           lint-cache: "true"
       # Installed from the version pinned in the Makefile rather than a
       # third-party action, so CI and a developer machine run the same linter.
@@ -53,11 +57,12 @@ jobs:
   test:
     name: Unit and envtest
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/go-tools
         with:
-          go-version: ${{ env.GO_VERSION }}
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/go-tools
       # make test runs go vet as a prerequisite, which also compiles everything.
       - name: Test
         run: make test
@@ -67,38 +72,20 @@ jobs:
   static:
     name: Generated files, chart and Terraform
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Three checks that each take seconds. As separate jobs most of their time
     # went on checking out and restoring the same caches three times over.
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/go-tools
         with:
-          go-version: ${{ env.GO_VERSION }}
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/go-tools
       # Fails if the CRDs, RBAC or deepcopy code drift from the Go markers, or if
       # the chart's copy of the CRDs is stale.
       - run: make check-manifests
       - run: make check-helm-manifests
-      - name: Lint and render
-        run: |
-          make helm
-          export PATH="$PWD/bin:$PATH"
-          helm lint charts/keyvault-certoperator --set azure.clientId=00000000-0000-0000-0000-000000000000
-          helm template ci charts/keyvault-certoperator \
-            --set azure.clientId=00000000-0000-0000-0000-000000000000 > /dev/null
-          helm template ci charts/keyvault-certoperator \
-            --set azure.clientId=00000000-0000-0000-0000-000000000000 \
-            --set metrics.enabled=true \
-            --set metrics.service.create=true \
-            --set metrics.serviceMonitor.enabled=true \
-            --set metrics.prometheusRule.enabled=true \
-            --set watchNamespaces="{cert-system}" > /dev/null
-      - name: Refuse to render without an identity
-        run: |
-          export PATH="$PWD/bin:$PATH"
-          if helm template ci charts/keyvault-certoperator > /dev/null 2>&1; then
-            echo "the chart rendered without azure.clientId; the guard is broken"
-            exit 1
-          fi
+      - run: make check-version
+      - run: make helm-lint
       # Terraform is not on the runner image, so it is installed from the
       # version the Makefile pins, checksum-verified, into the cached ./bin.
       - name: Terraform format
@@ -112,11 +99,12 @@ jobs:
   vulncheck:
     name: Known vulnerabilities
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/go-tools
         with:
-          go-version: ${{ env.GO_VERSION }}
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/go-tools
       # govulncheck reports only vulnerabilities in functions this code can
       # actually reach, so it does not drown the signal in CVEs against
       # dependency code that is linked but never called.
@@ -126,11 +114,12 @@ jobs:
   e2e-fullstack:
     name: End-to-end (k3s, cert-manager issuing)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/go-tools
         with:
-          go-version: ${{ env.GO_VERSION }}
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/go-tools
       - name: Start k3s
         run: |
           curl -sfL https://get.k3s.io \
@@ -191,122 +180,14 @@ jobs:
   deploy:
     name: Deploys and runs in-cluster
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      # buildx with a layer cache, so an unchanged go.sum skips `go mod
-      # download` inside the image. Still a first-party-actions-only gate:
-      # buildx ships with the runner and the cache is actions/cache.
-      - name: Cache image layers
-        uses: actions/cache@v6
-        with:
-          path: /tmp/.buildx-cache
-          # Keyed on what the cached layers depend on. A per-commit key stored
-          # a fresh copy of the same layers on every run.
-          key: buildx-${{ runner.os }}-${{ hashFiles('go.sum', 'Dockerfile') }}
-          restore-keys: |
-            buildx-${{ runner.os }}-
-      - name: Build the image
-        run: |
-          # The default docker driver cannot export a cache; docker-container can.
-          docker buildx create --name ci --driver docker-container --use 2>/dev/null \
-            || docker buildx use ci
-          docker buildx build --load -t keyvault-certoperator:ci \
-            --cache-from type=local,src=/tmp/.buildx-cache \
-            --cache-to type=local,dest=/tmp/.buildx-cache-new,mode=max .
-          # buildx cannot write to the directory it is reading; rotate it.
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
-      - name: Start k3s
-        run: |
-          curl -sfL https://get.k3s.io \
-            | sudo INSTALL_K3S_VERSION="$(make -s print-K3S_VERSION)" sh -s - \
-            --disable traefik --disable metrics-server --disable local-storage \
-            --disable servicelb --write-kubeconfig-mode 644
-      - name: Wait for the node to be ready
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          for _ in $(seq 1 60); do
-            if kubectl get nodes 2>/dev/null | grep -q ' Ready '; then break; fi
-            sleep 5
-          done
-      - name: Load the image into k3s
-        run: docker save keyvault-certoperator:ci | sudo k3s ctr images import -
-      # Installed before the chart, and deliberately so. The operator opens a
-      # Gateway informer whenever the API server serves the kind, so this is
-      # what makes the job exercise the chart's own RBAC rather than only the
-      # subset a bare cluster happens to need. Without it the chart could -- and
-      # did -- ship without permission to list Gateways while this job stayed
-      # green.
-      - name: Install Gateway API
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          version="$(make -s print-GATEWAY_API_VERSION)"
-          kubectl apply -f \
-            "https://github.com/kubernetes-sigs/gateway-api/releases/download/$version/standard-install.yaml"
-          kubectl wait --for=condition=Established --timeout=120s \
-            crd/gateways.gateway.networking.k8s.io crd/httproutes.gateway.networking.k8s.io
-      # The Azure Workload Identity webhook is not installed on this cluster, so
-      # the AZURE_* variables it would inject are supplied by hand. The
-      # credential constructor only checks that they are present -- it never
-      # reads the token file -- so this reproduces production startup exactly
-      # without any Azure being reachable.
-      - name: Install the chart
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          make helm
-          export PATH="$PWD/bin:$PATH"
-          helm upgrade --install keyvault-certoperator ./charts/keyvault-certoperator \
-            --namespace keyvault-certoperator-system --create-namespace \
-            --set image.repository=keyvault-certoperator \
-            --set image.tag=ci \
-            --set image.pullPolicy=Never \
-            --set azure.clientId=00000000-0000-0000-0000-000000000000 \
-            --set 'extraEnv[0].name=AZURE_CLIENT_ID' \
-            --set 'extraEnv[0].value=00000000-0000-0000-0000-000000000000' \
-            --set 'extraEnv[1].name=AZURE_TENANT_ID' \
-            --set 'extraEnv[1].value=11111111-1111-1111-1111-111111111111' \
-            --set 'extraEnv[2].name=AZURE_FEDERATED_TOKEN_FILE' \
-            --set 'extraEnv[2].value=/var/run/secrets/azure/tokens/azure-identity-token' \
-            --wait --timeout 5m
-      # The operator has no Azure to reach here, and that is the point: neither
-      # probe may depend on Key Vault. If they did, an Azure outage would turn
-      # into a CrashLoopBackOff and cost the operator its leader election.
-      - name: Assert it becomes ready without any Azure reachable
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          kubectl rollout status -n keyvault-certoperator-system \
-            deployment/keyvault-certoperator --timeout=5m
-          kubectl get pods -n keyvault-certoperator-system -o wide
-      - name: Assert the hardened pod spec is actually in effect
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          pod=$(kubectl get pods -n keyvault-certoperator-system \
-            -l app.kubernetes.io/name=keyvault-certoperator -o name | head -1)
-          echo "inspecting $pod"
-          test "$(kubectl get -n keyvault-certoperator-system "$pod" \
-            -o jsonpath='{.spec.securityContext.runAsNonRoot}')" = "true"
-          test "$(kubectl get -n keyvault-certoperator-system "$pod" \
-            -o jsonpath='{.spec.containers[0].securityContext.readOnlyRootFilesystem}')" = "true"
-          test "$(kubectl get -n keyvault-certoperator-system "$pod" \
-            -o jsonpath='{.spec.containers[0].securityContext.allowPrivilegeEscalation}')" = "false"
-          # Required by Azure Workload Identity; without it the webhook skips the
-          # pod and the operator fails on its next restart rather than at deploy.
-          test "$(kubectl get -n keyvault-certoperator-system "$pod" \
-            -o jsonpath='{.metadata.labels.azure\.workload\.identity/use}')" = "true"
-      - name: Dump diagnostics on failure
-        if: failure()
-        env:
-          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
-        run: |
-          kubectl describe deployment -n keyvault-certoperator-system keyvault-certoperator || true
-          kubectl describe pods -n keyvault-certoperator-system || true
-          kubectl logs -n keyvault-certoperator-system \
-            -l app.kubernetes.io/name=keyvault-certoperator --tail=200 || true
+      # Builds the image, the chart and install.yaml under the names they get
+      # published as, installs them with default settings, and upgrades published
+      # releases to them. This job used to override the image, which is how a
+      # chart got out that could not start.
+      - run: make test-install

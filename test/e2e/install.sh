@@ -187,7 +187,7 @@ case "$CASE" in
     if [[ "$RELEASE" == v0.1.3 ]]; then values+=(--set "image.tag=$RELEASE"); fi
 
     step "installing the released chart with Helm 3"
-    install_chart bin/helm3 oci://ghcr.io/vileend/charts/keyvault-certoperator \
+    install_chart bin/helm3 "$(make -s print-CHARTS)/keyvault-certoperator" \
       --version "${RELEASE#v}" "${values[@]}"
     kubectl apply -f "$RESOURCES"
     expect_running "$(kubectl get deployment -n "$NAMESPACE" -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
