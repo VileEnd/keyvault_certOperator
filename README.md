@@ -511,9 +511,17 @@ installer. Then it publishes: the image as `vx.y.z` and `x.y.z`, the chart, and
 last the tag and the GitHub release. At the end it checks all of it logged out,
 the way a user gets it.
 
+It also signs the image, from 0.2.0 on. That proves that this workflow built it, and
+from which commit. Anybody can check it:
+
+```bash
+gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:vx.y.z \
+  --repo VileEnd/keyvault_certOperator
+```
+
 Each step first looks at what exists, and never overwrites anything. If a run
-fails, start it again. If a release is wrong, do not repair it: release the next
-version.
+fails, run its failed jobs again. If a release is wrong, do not repair it: release
+the next version.
 
 The image name `latest` stays on v0.1.3 for good. Old installations use it, and
 moving it would deploy a new version at their next restart.

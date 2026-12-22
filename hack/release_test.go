@@ -1,6 +1,8 @@
 package hack_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,10 +40,14 @@ case "$name $*" in
     echo "$name $*" >> calls
     printf '{"annotations":{"org.opencontainers.image.revision":"new"}}' |
       tee registry/o_operator:v1.2.3 > registry/o_operator:1.2.3 ;;
+  "docker buildx imagetools create "*)
+    echo "$name $*" >> calls
+    cp "registry/o_operator:${6##*:}" "registry/o_operator:${5##*:}" ;;
   "docker run "*) echo "$name $*" >> calls ;;
   "helm template "*) cat published/chart.yaml ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
+  "gh attestation verify "*) echo "$*" | cmp - signature ;;
   *) echo "$name $*" >> calls ;;
 esac
 `
@@ -51,8 +57,8 @@ type release struct {
 	dir, path string
 }
 
-// newReleases returns a function that prepares a checkout of version 1.2.3, where
-// everything up to 0.1.3 is published.
+// newReleases returns a function that prepares a checkout of version 1.2.3, of
+// which nothing is published yet.
 func newReleases(t *testing.T) func(*testing.T) release {
 	t.Helper()
 	script, err := os.ReadFile("release.sh")
@@ -85,12 +91,6 @@ func newReleases(t *testing.T) func(*testing.T) release {
 			"dist/chart-rendered.yaml":                "chart\n",
 			"published/install.yaml":                  "installer\n",
 			"published/chart.yaml":                    "chart\n",
-			"registry/o_operator:v0.1.1":              "{}",
-			"registry/o_operator:v0.1.2":              "{}",
-			"registry/o_operator:v0.1.3":              "{}",
-			"registry/o_operator:0.1.1":               "{}",
-			"registry/o_operator:0.1.2":               "{}",
-			"registry/o_operator:0.1.3":               "{}",
 			"registry/o_operator:latest":              "{}",
 		} {
 			r.put(name, content)
@@ -141,6 +141,10 @@ const (
 	builtFromNew = `{"annotations":{"org.opencontainers.image.revision":"new"}}`
 	builtFromOld = `{"annotations":{"org.opencontainers.image.revision":"old"}}`
 )
+
+func digestOf(manifest string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifest)))
+}
 
 func TestReleasePlan(t *testing.T) {
 	t.Parallel()
@@ -237,7 +241,6 @@ func TestReleasePublish(t *testing.T) {
 	tests := []struct {
 		name    string
 		files   map[string]string
-		missing string // removed from the registry
 		calls   []string
 		stopped string
 	}{
@@ -258,8 +261,6 @@ func TestReleasePublish(t *testing.T) {
 			return files
 		}(), calls: []string{
 			"gh release upload v1.2.3 dist/install.yaml --clobber", "gh release edit v1.2.3 --draft=false"}},
-		{name: "an old image without its second name", files: complete, missing: "registry/o_operator:0.1.3",
-			calls: []string{addName + "0.1.3 ghcr.io/o/operator:v0.1.3"}},
 
 		{name: "the tag points elsewhere", files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			stopped: "points to old"},
@@ -279,11 +280,6 @@ func TestReleasePublish(t *testing.T) {
 			for name, content := range tc.files {
 				r.put(name, content)
 			}
-			if tc.missing != "" {
-				if err := os.Remove(filepath.Join(r.dir, tc.missing)); err != nil {
-					t.Fatal(err)
-				}
-			}
 
 			out, err := r.run("publish")
 			calls := strings.Split(strings.TrimSpace(r.read("calls")), "\n")
@@ -298,6 +294,10 @@ func TestReleasePublish(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("publish: %v\n%s", err, out)
+			}
+			// Without the right digest, the next job would sign something else.
+			if got, want := r.read("output"), "image=ghcr.io/o/operator\ndigest="+digestOf(builtFromNew)+"\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
 			}
 			if len(tc.calls) == 0 {
 				tc.calls = []string{""}
@@ -323,6 +323,9 @@ func TestReleaseVerify(t *testing.T) {
 	good := map[string]string{
 		"registry/o_operator:v1.2.3": builtFromNew, "registry/o_operator:1.2.3": builtFromNew,
 		"tag": "0bject\trefs/tags/v1.2.3\nnew\trefs/tags/v1.2.3^{}\n",
+		// The only question that gets a yes: this image, from our workflow and commit.
+		"signature": "attestation verify oci://ghcr.io/o/operator@" + digestOf(builtFromNew) +
+			" --repo O/Repo --signer-workflow O/Repo/.github/workflows/release.yaml --source-digest new\n",
 	}
 	tests := []struct {
 		name  string
@@ -332,6 +335,7 @@ func TestReleaseVerify(t *testing.T) {
 		{name: "as tested"},
 		{name: "no tag", files: map[string]string{"tag": ""}, fails: true},
 		{name: "two different images", files: map[string]string{"registry/o_operator:1.2.3": builtFromOld}, fails: true},
+		{name: "no signature", files: map[string]string{"signature": ""}, fails: true},
 		{name: "another chart", files: map[string]string{"published/chart.yaml": "other\n"}, fails: true},
 		{name: "another installer", files: map[string]string{"published/install.yaml": "other\n"}, fails: true},
 	}
@@ -347,7 +351,7 @@ func TestReleaseVerify(t *testing.T) {
 				}
 			}
 
-			out, err := r.run("verify", "GH_TOKEN=")
+			out, err := r.run("verify")
 			if tc.fails != (err != nil) {
 				t.Fatalf("verify = %v, want failure %v\n%s", err, tc.fails, out)
 			}
