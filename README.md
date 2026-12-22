@@ -495,7 +495,8 @@ pass. The others are assigned to the owner:
 `Makefile`: Kubernetes for envtest, k3s and Terraform.
 
 A vulnerability can become known without any change here. So CI also runs on `main`
-every Monday and Wednesday.
+every Monday and Wednesday, and **Scan the newest release** checks every Thursday what
+people have installed. If that one fails, a new release is due.
 
 ### Cutting a release
 

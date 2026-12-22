@@ -30,7 +30,7 @@ runs:
         fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ steps.go.outputs.version }}
         cache: true
@@ -42,7 +42,7 @@ runs:
     #
     # setup-envtest gets its version from go.mod, which is left out on purpose. It
     # changes every week, and building that one tool again takes seconds.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: bin
         key: tools-${{ github.job }}-${{ runner.os }}-go${{ steps.go.outputs.version }}-${{ hashFiles('Makefile', 'tools/go.mod') }}
@@ -50,7 +50,7 @@ runs:
           tools-${{ github.job }}-${{ runner.os }}-go${{ steps.go.outputs.version }}-
 
     - if: inputs.lint-cache == 'true'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/golangci-lint
         key: golangci-${{ runner.os }}-${{ hashFiles('.golangci.yml', 'go.sum') }}

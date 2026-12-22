@@ -124,18 +124,18 @@ func TestVersionScript(t *testing.T) {
 	}
 }
 
-func TestUpgradeFrom(t *testing.T) {
+func TestReleases(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name, version, tags, want string
+		name, version, tags, upgradeFrom, newest string
 	}{
-		{"the first upgrade", "0.1.4", "v0.1.1 v0.1.2 v0.1.3", "v0.1.3"},
-		{"the oldest and the last", "0.2.0", "v0.1.2 v0.1.3 v0.1.4", "v0.1.3 v0.1.4"},
-		{"by number, not by letter", "0.11.0", "v0.10.0 v0.2.0 v0.9.0", "v0.1.3 v0.10.0"},
-		{"never from itself or a later one", "0.2.0", "v0.1.4 v0.2.0 v0.3.0", "v0.1.3 v0.1.4"},
-		{"other tags do not count", "0.2.0", "v0.1.4 v0.1.9-rc.1 v1 vault", "v0.1.3 v0.1.4"},
-		{"a copy without tags", "0.2.0", "", "v0.1.3"},
+		{"the first upgrade", "0.1.4", "v0.1.1 v0.1.2 v0.1.3", "v0.1.3", "v0.1.3"},
+		{"the oldest and the last", "0.2.0", "v0.1.2 v0.1.3 v0.1.4", "v0.1.3 v0.1.4", "v0.1.4"},
+		{"by number, not by letter", "0.11.0", "v0.10.0 v0.2.0 v0.9.0", "v0.1.3 v0.10.0", "v0.10.0"},
+		{"never from itself or a later one", "0.2.0", "v0.1.4 v0.2.0 v0.3.0", "v0.1.3 v0.1.4", "v0.3.0"},
+		{"other tags do not count", "0.2.0", "v0.1.4 v0.1.9-rc.1 v1 vault", "v0.1.3 v0.1.4", "v0.1.4"},
+		{"a copy without tags", "0.2.0", "", "v0.1.3", ""},
 	}
 	// Written once, before anything runs, see TestConfirmCluster. It answers from
 	// a file in the checkout and fails without one, like a remote that is gone.
@@ -156,16 +156,24 @@ func TestUpgradeFrom(t *testing.T) {
 			c.put("tags", tags.String())
 
 			out, err := c.run("upgrade-from")
-			if got := strings.Join(strings.Fields(out), " "); err != nil || got != tc.want {
-				t.Errorf("upgrade-from = %q, %v, want %q", got, err, tc.want)
+			if got := strings.Join(strings.Fields(out), " "); err != nil || got != tc.upgradeFrom {
+				t.Errorf("upgrade-from = %q, %v, want %q", got, err, tc.upgradeFrom)
+			}
+			// No release at all is an error, or the weekly scan would look at main.
+			out, err = c.run("newest")
+			if got := strings.TrimSpace(out); got != tc.newest || (err != nil) != (tc.newest == "") {
+				t.Errorf("newest = %q, %v, want %q", got, err, tc.newest)
 			}
 		})
 	}
 
-	// Without an answer, the test would only cover the oldest release and pass.
+	// Without an answer, the upgrade test would only cover the oldest release and
+	// pass, and the scan would find nothing.
 	c := newCheckout(t, "0.2.0")
 	c.path = stubs
-	if out, err := c.run("upgrade-from"); err == nil {
-		t.Errorf("upgrade-from without a remote = %q, want it to fail", out)
+	for _, command := range []string{"upgrade-from", "newest"} {
+		if out, err := c.run(command); err == nil {
+			t.Errorf("%s without a remote = %q, want it to fail", command, out)
+		}
 	}
 }
