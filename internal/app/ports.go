@@ -8,6 +8,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,7 +41,34 @@ type VaultRef struct {
 // what enables automatic rotation: a versioned URI pins the listener to one
 // version forever and silently disables the four-hourly refresh.
 func (r VaultRef) SecretIdentifier() string {
-	return strings.TrimSuffix(r.VaultURL, "/") + "/secrets/" + r.CertificateName
+	return r.objectID("secrets")
+}
+
+// HandOverCommand returns the Azure CLI command that hands this certificate to
+// the Secret at to. It sets the three tags ownership is decided by and nothing
+// else, so a listener keeps what it serves until the next sync imports over it.
+func (r VaultRef) HandOverCommand(to SecretRef) string {
+	return fmt.Sprintf("az keyvault certificate set-attributes --id %s --tags %s=%s %s=%s %s=%s",
+		shellWord(r.objectID("certificates")),
+		TagManagedBy, TagManagedByValue,
+		TagSourceNamespace, shellWord(to.Namespace),
+		TagSourceSecret, shellWord(to.Name))
+}
+
+func (r VaultRef) objectID(collection string) string {
+	return strings.TrimSuffix(r.VaultURL, "/") + "/" + collection + "/" + r.CertificateName
+}
+
+var plainWord = regexp.MustCompile(`^[a-zA-Z0-9:/._-]+$`)
+
+// shellWord quotes a value for a shell unless it is plain. A vault URL is free
+// text on the resource, and whoever pastes the command must not run what the
+// author of the resource put there.
+func shellWord(value string) string {
+	if plainWord.MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // Key Vault tags stamped on every certificate this operator imports.

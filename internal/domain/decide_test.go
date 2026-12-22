@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,9 +191,12 @@ func TestDecideReportsADisabledCertificate(t *testing.T) {
 	if decision.WarningReason != domain.ReasonDisabledInVault {
 		t.Errorf("warningReason = %q, want %q", decision.WarningReason, domain.ReasonDisabledInVault)
 	}
-	if decision.Warning == "" {
-		t.Error("a disabled certificate produced no warning at all")
+	// Enabling it again is the whole repair. Deleting it would take down what
+	// still works and leave the name soft-deleted, so that no import succeeds.
+	if !strings.Contains(decision.Warning, "enable it again") {
+		t.Errorf("the warning does not say how to repair it: %q", decision.Warning)
 	}
+	testutil.NoDestructiveAdvice(t, decision.Warning)
 
 	// And an enabled one must stay quiet, or the warning means nothing.
 	snap.Enabled = true

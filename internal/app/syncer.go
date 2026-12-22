@@ -63,11 +63,8 @@ func NewSyncer(source CertificateSource, vault VaultRepository, encoder Encoder)
 // Sync brings one certificate into Key Vault, importing only when it differs.
 //
 // The snapshot-then-decide step before any import is load-bearing rather than an
-// optimisation. ImportCertificate is not idempotent: each call mints a permanent
-// version, versions can never be deleted, more than 500 breaks the vault's
-// backup operation, and every new version is a candidate for an Application
-// Gateway certificate rotation within four hours. A reconcile loop that imported
-// unconditionally would therefore degrade the vault and churn TLS on every pass.
+// optimisation: see domain.Decide for what importing an unchanged certificate
+// costs.
 func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error) {
 	bundle, err := s.Source.Load(ctx, req.Source)
 	if err != nil {
@@ -120,7 +117,9 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 	// wrote the resource, so this is what stops one sync replacing a
 	// certificate another one -- or an Application Gateway listener -- relies on.
 	if err := domain.CheckOwnership(snapshot, req.Source.String(), s.Ownership); err != nil {
-		return SyncOutcome{}, fmt.Errorf("refusing to import over %s: %w", req.Vault.CertificateName, err)
+		return SyncOutcome{}, fmt.Errorf("refusing to import over %s: %w; choose another certificateName, "+
+			"or let this Secret replace it by running: %s",
+			req.Vault.CertificateName, err, req.Vault.HandOverCommand(req.Source))
 	}
 
 	blob, password, err := s.Encode.Encode(bundle)

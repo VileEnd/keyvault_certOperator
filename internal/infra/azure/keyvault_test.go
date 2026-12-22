@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,6 +213,90 @@ func TestImportReportsAConflictAsItsOwnError(t *testing.T) {
 	if !errors.Is(err, domain.ErrVaultConflict) {
 		t.Fatalf("Import error = %v, want ErrVaultConflict", err)
 	}
+	if !strings.Contains(err.Error(), "az keyvault certificate recover") {
+		t.Errorf("the error does not say how to recover the certificate: %v", err)
+	}
+	testutil.NoDestructiveAdvice(t, err.Error())
+}
+
+// vaultModel is as much of Key Vault as a sync depends on: one certificate, of
+// which an import replaces the leaf and the tags.
+type vaultModel struct {
+	bundle  *domain.Bundle
+	stored  *azcertificates.Certificate // nil while the vault is empty
+	imports int
+}
+
+func newVaultModel(t *testing.T) *vaultModel {
+	t.Helper()
+	root := testutil.NewRootCA(t, "test root")
+	inter := root.Intermediate(t, "test intermediate")
+	leaf := inter.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com", "x.com"}})
+	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	return &vaultModel{bundle: bundle}
+}
+
+// syncer returns the production wiring in front of the model: the real use case,
+// repository and encoder, through the genuine client pipeline.
+func (v *vaultModel) syncer(t *testing.T) *app.Syncer {
+	t.Helper()
+	id := azcertificates.ID(testVaultURL + "/certificates/wildcard-x-com/v1")
+	server := &fake.Server{
+		GetCertificate: func(_ testContext, _, _ string, _ *azcertificates.GetCertificateOptions) (
+			resp azfake.Responder[azcertificates.GetCertificateResponse], errResp azfake.ErrorResponder) {
+			if v.stored == nil {
+				errResp.SetResponseError(http.StatusNotFound, "CertificateNotFound")
+				return
+			}
+			resp.SetResponse(http.StatusOK, azcertificates.GetCertificateResponse{Certificate: *v.stored}, nil)
+			return
+		},
+		ImportCertificate: func(_ testContext, _ string, params azcertificates.ImportCertificateParameters,
+			_ *azcertificates.ImportCertificateOptions) (
+			resp azfake.Responder[azcertificates.ImportCertificateResponse], errResp azfake.ErrorResponder) {
+			v.imports++
+			v.stored = &azcertificates.Certificate{
+				ID:             &id,
+				X509Thumbprint: v.bundle.Thumbprint(),
+				Tags:           params.Tags,
+			}
+			resp.SetResponse(http.StatusOK, azcertificates.ImportCertificateResponse{Certificate: *v.stored}, nil)
+			return
+		},
+	}
+
+	encoder, err := pkcs12.NewEncoder(pkcs12.ProfileLegacy)
+	if err != nil {
+		t.Fatalf("NewEncoder: %v", err)
+	}
+	return app.NewSyncer(staticSource{v.bundle}, newRepository(t, server), encoder)
+}
+
+// wantOneImport runs two passes: the first imports, the second changes nothing.
+func (v *vaultModel) wantOneImport(t *testing.T, syncer *app.Syncer) {
+	t.Helper()
+	for pass, want := range []domain.Action{domain.ActionImport, domain.ActionNone} {
+		outcome, err := syncer.Sync(t.Context(), testRequest())
+		if err != nil {
+			t.Fatalf("pass %d: Sync: %v", pass+1, err)
+		}
+		if outcome.Action != want {
+			t.Errorf("pass %d: action = %q, want %q", pass+1, outcome.Action, want)
+		}
+	}
+	if v.imports != 1 {
+		t.Errorf("ImportCertificate called %d times, want exactly 1", v.imports)
+	}
+}
+
+func testRequest() app.SyncRequest {
+	return app.SyncRequest{
+		Source: app.SecretRef{Namespace: "certs", Name: "wildcard-x-com-tls"},
+		Vault:  testRef(),
+	}
 }
 
 func TestSyncAgainstTheVaultImportsOnceThenStops(t *testing.T) {
@@ -221,70 +306,53 @@ func TestSyncAgainstTheVaultImportsOnceThenStops(t *testing.T) {
 	// import at all. Every import mints a permanent Key Vault version and is a
 	// candidate Application Gateway rotation, so a loop that re-imported would
 	// steadily degrade the vault.
-	root := testutil.NewRootCA(t, "test root")
-	inter := root.Intermediate(t, "test intermediate")
-	leaf := inter.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com", "x.com"}})
-	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
-	if err != nil {
-		t.Fatalf("ParseBundle: %v", err)
+	vault := newVaultModel(t)
+	vault.wantOneImport(t, vault.syncer(t))
+}
+
+func TestTheHandOverCommandEndsInExactlyOneImport(t *testing.T) {
+	t.Parallel()
+	// The refusal tells people what to run, so running it has to work: with the
+	// tags from the command in place of the old ones, the next pass imports once
+	// and the pass after it finds nothing left to do.
+	str := func(s string) *string { return &s }
+	tests := []struct {
+		name      string
+		tags      map[string]*string
+		ownership domain.OwnershipMode
+	}{
+		{"synced from another Secret", map[string]*string{
+			app.TagManagedBy:       str(app.TagManagedByValue),
+			app.TagSourceNamespace: str("team-b"),
+			app.TagSourceSecret:    str("their-tls"),
+			app.TagChainDigest:     str("their chain"),
+		}, domain.OwnershipAdoptUntagged},
+		{"never touched by this operator, strict", nil, domain.OwnershipStrict},
 	}
 
-	var stored *azcertificates.Certificate
-	imports := 0
-	id := azcertificates.ID(testVaultURL + "/certificates/wildcard-x-com/v1")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			vault := newVaultModel(t)
+			vault.stored = &azcertificates.Certificate{X509Thumbprint: []byte("another leaf"), Tags: tc.tags}
+			syncer := vault.syncer(t)
+			syncer.Ownership = tc.ownership
 
-	server := &fake.Server{
-		GetCertificate: func(_ testContext, _, _ string, _ *azcertificates.GetCertificateOptions) (
-			resp azfake.Responder[azcertificates.GetCertificateResponse], errResp azfake.ErrorResponder) {
-			if stored == nil {
-				errResp.SetResponseError(http.StatusNotFound, "CertificateNotFound")
-				return
+			_, err := syncer.Sync(t.Context(), testRequest())
+			if !errors.Is(err, domain.ErrVaultCertificateNotOwned) {
+				t.Fatalf("Sync error = %v, want ErrVaultCertificateNotOwned", err)
 			}
-			resp.SetResponse(http.StatusOK, azcertificates.GetCertificateResponse{Certificate: *stored}, nil)
-			return
-		},
-		ImportCertificate: func(_ testContext, _ string, params azcertificates.ImportCertificateParameters,
-			_ *azcertificates.ImportCertificateOptions) (
-			resp azfake.Responder[azcertificates.ImportCertificateResponse], errResp azfake.ErrorResponder) {
-			imports++
-			// Model Key Vault's behaviour: the imported leaf's thumbprint and our
-			// tags become the stored state.
-			stored = &azcertificates.Certificate{
-				ID:             &id,
-				X509Thumbprint: bundle.Thumbprint(),
-				Tags:           params.Tags,
+			_, words, found := strings.Cut(err.Error(), " --tags ")
+			if !found {
+				t.Fatalf("the refusal names no tags to set: %v", err)
 			}
-			resp.SetResponse(http.StatusOK, azcertificates.ImportCertificateResponse{Certificate: *stored}, nil)
-			return
-		},
-	}
 
-	encoder, err := pkcs12.NewEncoder(pkcs12.ProfileLegacy)
-	if err != nil {
-		t.Fatalf("NewEncoder: %v", err)
-	}
-	syncer := app.NewSyncer(staticSource{bundle}, newRepository(t, server), encoder)
-	req := app.SyncRequest{
-		Source: app.SecretRef{Namespace: "certs", Name: "wildcard-x-com-tls"},
-		Vault:  testRef(),
-	}
-
-	first, err := syncer.Sync(t.Context(), req)
-	if err != nil {
-		t.Fatalf("first Sync: %v", err)
-	}
-	if first.Action != domain.ActionImport {
-		t.Errorf("first pass action = %q, want Import", first.Action)
-	}
-
-	second, err := syncer.Sync(t.Context(), req)
-	if err != nil {
-		t.Fatalf("second Sync: %v", err)
-	}
-	if second.Action != domain.ActionNone {
-		t.Errorf("second pass action = %q, want None", second.Action)
-	}
-	if imports != 1 {
-		t.Errorf("ImportCertificate called %d times, want exactly 1", imports)
+			vault.stored.Tags = map[string]*string{}
+			for _, word := range strings.Fields(words) {
+				key, value, _ := strings.Cut(word, "=")
+				vault.stored.Tags[key] = &value
+			}
+			vault.wantOneImport(t, syncer)
+		})
 	}
 }

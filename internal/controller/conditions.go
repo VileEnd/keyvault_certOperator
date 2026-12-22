@@ -115,9 +115,9 @@ func classify(err error) (reason string, retryable bool) {
 	case errors.Is(err, domain.ErrVaultCertificateNotOwned):
 		return ReasonNotOwned, false
 	case errors.Is(err, domain.ErrVaultConflict):
-		// Someone has to recover or purge the certificate in Azure; this
-		// operator holds neither permission. Backing off against it would only
-		// bury the instruction under retries.
+		// Someone has to recover the certificate in Azure; this operator never
+		// does that itself. Backing off against it would only bury the
+		// instruction under retries.
 		return ReasonVaultConflict, false
 	default:
 		return ReasonVaultError, true
