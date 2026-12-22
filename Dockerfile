@@ -1,5 +1,8 @@
 # Build the manager binary.
-FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
+#
+# The one place that says which Go is used: CI reads it from this line, so the
+# tests run with the version the release is built with. Dependabot moves it.
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 ARG TARGETOS
 ARG TARGETARCH
 

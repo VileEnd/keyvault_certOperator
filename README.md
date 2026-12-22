@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.3"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.4"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -111,7 +111,7 @@ default.
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.3 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.4 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set serviceAccount.name=keyvault-certoperator
@@ -120,7 +120,7 @@ helm upgrade --install keyvault-certoperator \
 Or with kustomize, in one URL:
 
 ```bash
-kubectl apply -f https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.1.3/install.yaml
+kubectl apply -f https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.1.4/install.yaml
 ```
 
 From a clone, `./charts/keyvault-certoperator` and `make deploy IMG=<your-image>`

@@ -1,7 +1,11 @@
-# Image URL to use for building and pushing.
-IMG ?= ghcr.io/vileend/keyvault-certoperator:latest
-# Platforms for the multi-arch build.
-PLATFORMS ?= linux/amd64,linux/arm64
+CHART := charts/keyvault-certoperator
+# The version the chart declares. "make set-version" changes it everywhere.
+VERSION := $(shell hack/version.sh print)
+IMAGE := ghcr.io/vileend/keyvault-certoperator
+REPOSITORY := VileEnd/keyvault_certOperator
+# What docker-build, deploy and build-installer use. Set it to an image of yours
+# to try a change on a cluster.
+IMG ?= $(IMAGE):v$(VERSION)
 
 # Tool versions, pinned so CI and a developer machine agree.
 CONTROLLER_TOOLS_VERSION ?= v0.21.0
@@ -9,10 +13,17 @@ ENVTEST_VERSION ?= v0.24.1
 ENVTEST_K8S_VERSION ?= 1.36
 GOLANGCI_LINT_VERSION ?= v2.15.0
 KUSTOMIZE_VERSION ?= v5.8.1
-HELM_VERSION ?= v3.19.0
+HELM_VERSION ?= v4.3.3
+# Helm 3 gets its last fixes on 2027-02-10. Until then the chart has to render
+# with it, and the upgrade test installs the previous release with it.
+HELM3_VERSION ?= v3.22.2
 
 # A placeholder client ID, so linting does not need a real Azure identity.
-CHART_LINT_CLIENT_ID ?= 00000000-0000-0000-0000-000000000000
+CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
+# Everything the chart renders only on request.
+CHART_LINT_ALL := --set metrics.enabled=true --set metrics.service.create=true \
+	--set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
+	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}'
 # Terraform is no longer present on the GitHub runner image, so CI installs it
 # the same way a developer machine does.
 TERRAFORM_VERSION ?= 1.14.3
@@ -29,6 +40,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
+HELM3 ?= $(LOCALBIN)/helm3
 TERRAFORM ?= $(LOCALBIN)/terraform
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 
@@ -115,10 +127,6 @@ run: manifests generate fmt vet ## Run the manager against a local cluster, or t
 docker-build: ## Build the container image.
 	docker build -t $(IMG) .
 
-.PHONY: docker-buildx
-docker-buildx: ## Build and push a multi-arch image.
-	docker buildx build --push --platform=$(PLATFORMS) --tag $(IMG) -f Dockerfile .
-
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Render a single-file install manifest.
 	mkdir -p dist
@@ -148,46 +156,69 @@ undeploy: kustomize ## Remove the operator and the CRDs, and with them every res
 
 ##@ Tooling
 
-$(LOCALBIN):
-	mkdir -p $(LOCALBIN)
+# Installs a Go tool as bin/<name>-<version> and links bin/<name> to it. With the
+# version in the file name, a cached bin/ cannot bring the old binary back after
+# a bump. $(1) name, $(2) package, $(3) version.
+define go-install-tool
+@test -x $(LOCALBIN)/$(1)-$(3) || { \
+	mkdir -p $(LOCALBIN)/.$(1); \
+	GOBIN=$(LOCALBIN)/.$(1) go install $(2)@$(3); \
+	rm -f $(LOCALBIN)/$(1)-*; \
+	mv $(LOCALBIN)/.$(1)/* $(LOCALBIN)/$(1)-$(3); \
+	rmdir $(LOCALBIN)/.$(1); \
+}
+@ln -sf $(1)-$(3) $(LOCALBIN)/$(1)
+endef
 
 .PHONY: controller-gen
-controller-gen: $(LOCALBIN)
-	@test -x $(CONTROLLER_GEN) || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION)
+controller-gen:
+	$(call go-install-tool,controller-gen,sigs.k8s.io/controller-tools/cmd/controller-gen,$(CONTROLLER_TOOLS_VERSION))
 
 .PHONY: setup-envtest
-setup-envtest: $(LOCALBIN)
-	@test -x $(ENVTEST) || GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION)
+setup-envtest:
+	$(call go-install-tool,setup-envtest,sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 	@$(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path >/dev/null
 
 .PHONY: golangci-lint
-golangci-lint: $(LOCALBIN)
-	@test -x $(GOLANGCI_LINT) || GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+golangci-lint:
+	$(call go-install-tool,golangci-lint,github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
 
 .PHONY: kustomize
-kustomize: $(LOCALBIN)
-	@test -x $(LOCALBIN)/kustomize || GOBIN=$(LOCALBIN) go install sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION)
+kustomize:
+	$(call go-install-tool,kustomize,sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: helm
+helm:
+	$(call go-install-tool,helm,helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
+
+.PHONY: helm3
+helm3:
+	$(call go-install-tool,helm3,helm.sh/helm/v3/cmd/helm,$(HELM3_VERSION))
 
 .PHONY: govulncheck
-govulncheck: $(LOCALBIN)
-	@test -x $(GOVULNCHECK) || GOBIN=$(LOCALBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+govulncheck:
+	$(call go-install-tool,govulncheck,golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 
 .PHONY: vulncheck
 vulncheck: govulncheck ## Report known vulnerabilities reachable from this code.
 	$(GOVULNCHECK) ./...
 
 .PHONY: terraform
-terraform: $(LOCALBIN)
-	@test -x $(TERRAFORM) || { \
+terraform:
+	@test -x $(LOCALBIN)/terraform-$(TERRAFORM_VERSION) || { \
+		mkdir -p $(LOCALBIN); \
 		tmp=$$(mktemp -d); \
 		base="https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)"; \
 		zip="terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"; \
 		curl -sSLf -o "$$tmp/$$zip" "$$base/$$zip"; \
 		curl -sSLf -o "$$tmp/sums" "$$base/terraform_$(TERRAFORM_VERSION)_SHA256SUMS"; \
 		(cd "$$tmp" && grep " $$zip$$" sums | sha256sum -c -); \
-		unzip -oq "$$tmp/$$zip" -d $(LOCALBIN); \
+		unzip -oq "$$tmp/$$zip" terraform -d "$$tmp"; \
+		rm -f $(LOCALBIN)/terraform-*; \
+		mv "$$tmp/terraform" $(LOCALBIN)/terraform-$(TERRAFORM_VERSION); \
 		rm -rf "$$tmp"; \
 	}
+	@ln -sf terraform-$(TERRAFORM_VERSION) $(LOCALBIN)/terraform
 
 .PHONY: tf-fmt
 tf-fmt: terraform ## Fail if the Terraform sources are not formatted.
@@ -200,17 +231,10 @@ tf-validate: terraform ## Validate the Terraform module and example against the 
 	$(TERRAFORM) -chdir=terraform/examples/aks init -backend=false -input=false
 	$(TERRAFORM) -chdir=terraform/examples/aks validate
 
-.PHONY: print-k3s-version
-print-k3s-version: ## Print the pinned k3s version, so CI installs what the Makefile says.
-	@echo $(K3S_VERSION)
-
-.PHONY: print-gateway-api-version
-print-gateway-api-version: ## Print the pinned Gateway API version.
-	@echo $(GATEWAY_API_VERSION)
-
-.PHONY: helm
-helm: $(LOCALBIN)
-	@test -x $(HELM) || GOBIN=$(LOCALBIN) go install helm.sh/helm/v3/cmd/helm@$(HELM_VERSION)
+# Prints one of the settings above, so scripts and CI use what this file says:
+# make -s print-K3S_VERSION
+print-%:
+	@echo $($*)
 
 ##@ Helm
 
@@ -219,11 +243,11 @@ helm-manifests: helm-crds helm-rbac ## Sync everything generated into the chart.
 
 .PHONY: helm-crds
 helm-crds: manifests ## Sync the generated CRDs into the chart.
-	go run ./hack/helmgen -crds -o charts/keyvault-certoperator/templates/crds.yaml
+	go run ./hack/helmgen -crds -o $(CHART)/templates/crds.yaml
 
 .PHONY: helm-rbac
 helm-rbac: manifests ## Sync the generated RBAC rules into the chart.
-	go run ./hack/helmgen -o charts/keyvault-certoperator/templates/_rbac-rules.tpl
+	go run ./hack/helmgen -o $(CHART)/templates/_rbac-rules.tpl
 
 .PHONY: check-helm-manifests
 check-helm-manifests: helm-manifests ## Fail if anything generated in the chart is stale.
@@ -234,13 +258,35 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 	fi
 
 .PHONY: helm-lint
-helm-lint: helm ## Lint the chart, render it, and check what it actually grants.
-	$(HELM) lint charts/keyvault-certoperator --set azure.clientId=$(CHART_LINT_CLIENT_ID)
-	$(HELM) template ci charts/keyvault-certoperator --set azure.clientId=$(CHART_LINT_CLIENT_ID) \
-		> $(LOCALBIN)/chart-rendered.yaml
-	# The staleness gate cannot see a deleted include, so what the chart really
-	# grants is compared against config/rbac rather than against the template.
-	go run ./hack/helmgen -verify $(LOCALBIN)/chart-rendered.yaml
+helm-lint: helm helm3 ## Lint the chart with and without its options, and compare Helm 4 with Helm 3.
+	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
+	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
+	diff -B <($(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)) \
+		<($(HELM3) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL))
+	@if $(HELM) template ci $(CHART) >/dev/null 2>&1; then \
+		echo "the chart rendered without azure.clientId; the guard is broken"; \
+		exit 1; \
+	fi
+
+##@ Release
+
+.PHONY: set-version
+set-version: ## Write a version everywhere: make set-version VERSION=x.y.z
+	hack/version.sh set "$(VERSION)"
+
+.PHONY: check-version
+check-version: ## Fail if a file names another version than the chart.
+	hack/version.sh check
+
+.PHONY: package
+package: helm build-installer ## Build the chart and the installer into dist/ and check both.
+	$(HELM) package $(CHART) --destination dist
+	$(HELM) template ci dist/keyvault-certoperator-$(VERSION).tgz $(CHART_LINT_FLAGS) \
+		> dist/chart-rendered.yaml
+	# The finished files are checked, not their sources: a template can lose an
+	# include, and a wrong image name only shows up when somebody installs it.
+	go run ./hack/helmgen -verify dist/chart-rendered.yaml -image $(IMAGE):$(VERSION)
+	go run ./hack/helmgen -verify dist/install.yaml -image $(IMAGE):v$(VERSION)
 
 ##@ End-to-end
 
@@ -255,3 +301,12 @@ e2e-cleanup: ## Remove what the end-to-end suite created.
 .PHONY: e2e-fullstack
 e2e-fullstack: manifests generate ## Run the end-to-end suite with cert-manager actually issuing certificates.
 	E2E_CERT_MANAGER=1 test/e2e/run.sh
+
+.PHONY: test-install
+test-install: package docker-build helm3 ## Install the chart and upgrade released versions, each in a cluster of its own in Docker.
+	releases="$$(hack/version.sh upgrade-from)"; \
+	$(MAKE) --jobs --output-sync=target --no-print-directory test-install/new \
+		$$(sed -E 's|.*|test-install/chart/& test-install/installer/&|' <<<"$$releases")
+
+test-install/%:
+	test/e2e/install.sh $(subst /, ,$*)

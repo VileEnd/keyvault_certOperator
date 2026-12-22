@@ -134,7 +134,7 @@ jobs:
       - name: Start k3s
         run: |
           curl -sfL https://get.k3s.io \
-            | sudo INSTALL_K3S_VERSION="$(make -s print-k3s-version)" sh -s - \
+            | sudo INSTALL_K3S_VERSION="$(make -s print-K3S_VERSION)" sh -s - \
             --disable traefik --disable metrics-server --disable local-storage \
             --disable servicelb --write-kubeconfig-mode 644
       - name: Wait for the node to be ready
@@ -222,7 +222,7 @@ jobs:
       - name: Start k3s
         run: |
           curl -sfL https://get.k3s.io \
-            | sudo INSTALL_K3S_VERSION="$(make -s print-k3s-version)" sh -s - \
+            | sudo INSTALL_K3S_VERSION="$(make -s print-K3S_VERSION)" sh -s - \
             --disable traefik --disable metrics-server --disable local-storage \
             --disable servicelb --write-kubeconfig-mode 644
       - name: Wait for the node to be ready
@@ -245,7 +245,7 @@ jobs:
         env:
           KUBECONFIG: /etc/rancher/k3s/k3s.yaml
         run: |
-          version="$(make -s print-gateway-api-version)"
+          version="$(make -s print-GATEWAY_API_VERSION)"
           kubectl apply -f \
             "https://github.com/kubernetes-sigs/gateway-api/releases/download/$version/standard-install.yaml"
           kubectl wait --for=condition=Established --timeout=120s \
