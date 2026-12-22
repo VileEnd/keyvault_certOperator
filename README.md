@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.3"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.4"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -112,7 +112,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.3 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.4 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \

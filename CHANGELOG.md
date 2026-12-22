@@ -1,0 +1,41 @@
+# Changelog
+
+What each version changes for you. The pull requests behind it are listed in the
+[releases](https://github.com/VileEnd/keyvault_certOperator/releases).
+
+Unless a section says otherwise, an upgrade is a new version number and nothing
+else. [How to upgrade and how to go back](docs/install.md#upgrade).
+
+## 0.1.4
+
+The same operator as 0.1.3 with current libraries. Nothing is issued or imported
+again.
+
+**Fixed**
+
+- **The chart starts with its default values.** It asked for the image `0.1.3`, and
+  only `v0.1.3` existed. Every version is now published under both names, and the
+  missing ones for 0.1.1 to 0.1.3 were added. If you set `image.tag` to work around
+  this, you can leave it: together with our own image, the chart ignores `v0.1.1`,
+  `v0.1.2`, `v0.1.3` and `latest`, so that an upgrade really starts the new version.
+- **A known vulnerability,** [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051), in
+  a library that the import into Key Vault uses.
+- **An upgrade from Git or with `install.yaml` starts the new version.** The
+  manifests in Git named the image `latest`, so a new version changed nothing.
+- **Deleting a Flux Kustomization keeps the CRDs.** With `prune: true` it deleted
+  them, and every policy and every sync with them.
+- **No message tells you to delete a certificate in Key Vault any more.** That takes
+  down the listener that serves it. The messages now say how to enable the
+  certificate again, recover it, or hand it over to another Secret.
+
+**Changed**
+
+- The operator talks to Key Vault with API version `2026-04-01`. Version 0.1.3 used
+  `2025-07-01`.
+- The image name `latest` stays on 0.1.3 for good, so that it never deploys anything
+  by itself.
+
+**New**
+
+- A guide for [installing, upgrading and going back](docs/install.md), Flux first.
+- How to [report a security problem](SECURITY.md).
