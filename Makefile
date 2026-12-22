@@ -35,6 +35,10 @@ GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
+# Stops a target unless kubectl points at a cluster on this machine, or CLUSTER
+# names the current context. KUBECTL is set because these targets call kubectl.
+CONFIRM_CLUSTER = KUBECTL=kubectl hack/confirm-cluster.sh
+
 .PHONY: all
 all: build
 
@@ -103,7 +107,8 @@ build: manifests generate fmt vet ## Build the manager binary.
 	go build -o bin/manager ./cmd/manager
 
 .PHONY: run
-run: manifests generate fmt vet ## Run the manager against the current kubecontext.
+run: manifests generate fmt vet ## Run the manager against a local cluster, or the one CLUSTER names.
+	$(CONFIRM_CLUSTER) "make run"
 	go run ./cmd/manager --azure-credential=default
 
 .PHONY: docker-build
@@ -127,7 +132,8 @@ install: manifests kustomize ## Install the CRDs.
 	$(LOCALBIN)/kustomize build config/crd | kubectl apply -f -
 
 .PHONY: uninstall
-uninstall: manifests kustomize ## Uninstall the CRDs.
+uninstall: manifests kustomize ## Uninstall the CRDs, and with them every resource of ours.
+	$(CONFIRM_CLUSTER) "make uninstall" --unused
 	$(LOCALBIN)/kustomize build config/crd | kubectl delete --ignore-not-found -f -
 
 .PHONY: deploy
@@ -136,7 +142,8 @@ deploy: manifests kustomize ## Deploy the operator.
 	$(LOCALBIN)/kustomize build config/default | kubectl apply -f -
 
 .PHONY: undeploy
-undeploy: kustomize ## Remove the operator.
+undeploy: kustomize ## Remove the operator and the CRDs, and with them every resource of ours.
+	$(CONFIRM_CLUSTER) "make undeploy" --unused
 	$(LOCALBIN)/kustomize build config/default | kubectl delete --ignore-not-found -f -
 
 ##@ Tooling
@@ -238,14 +245,12 @@ helm-lint: helm ## Lint the chart, render it, and check what it actually grants.
 ##@ End-to-end
 
 .PHONY: e2e
-e2e: manifests generate ## Run the end-to-end suite against the current kubectl context.
+e2e: manifests generate ## Run the end-to-end suite against a local cluster.
 	test/e2e/run.sh
 
 .PHONY: e2e-cleanup
 e2e-cleanup: ## Remove what the end-to-end suite created.
-	-kubectl delete namespace keyvault-certoperator-e2e e2e-certs e2e-apps --ignore-not-found
-	-kubectl delete clusterrolebinding keyvault-certoperator-e2e --ignore-not-found
-	-kubectl delete wildcardcertificatepolicy e2e-discovery --ignore-not-found
+	test/e2e/run.sh cleanup
 
 .PHONY: e2e-fullstack
 e2e-fullstack: manifests generate ## Run the end-to-end suite with cert-manager actually issuing certificates.

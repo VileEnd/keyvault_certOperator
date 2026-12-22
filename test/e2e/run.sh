@@ -8,62 +8,95 @@
 # missing RBAC rule is invisible there and only appears in production.
 #
 # Usage:
-#   test/e2e/run.sh                  # uses the current kubectl context
-#   KUBECONFIG=... test/e2e/run.sh
+#   test/e2e/run.sh                  # the current kubectl context, if it is local
+#   CLUSTER=<context> test/e2e/run.sh   # any other cluster has to be named
+#   test/e2e/run.sh cleanup          # only remove what earlier runs left behind
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-KUBECTL="${KUBECTL:-kubectl}"
+export KUBECTL="${KUBECTL:-kubectl}"
 NAMESPACE="${E2E_NAMESPACE:-keyvault-certoperator-e2e}"
 SA="${E2E_SERVICE_ACCOUNT:-keyvault-certoperator}"
-WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
 
 # The fake Key Vault answers on a real *.vault.azure.net name over port 443, so
 # that the SDK's challenge-resource verification is exercised rather than
 # disabled. Both names have to resolve to loopback.
-if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then
-  for host in e2e-fake.vault.azure.net login.microsoftonline.com; do
-    if ! grep -qE "^127\.0\.0\.1[[:space:]]+$host\b" /etc/hosts 2>/dev/null; then
-      echo "==> Mapping $host to loopback (needs write access to /etc/hosts)"
-      echo "127.0.0.1 $host" >> /etc/hosts
-    fi
-  done
-fi
+HOSTS_LINES="127.0.0.1 e2e-fake.vault.azure.net
+127.0.0.1 login.microsoftonline.com"
 
-echo "==> Clearing anything left by a previous run"
-# The vault URL is generated per run, so a resource left behind would point the
-# operator at a dead endpoint.
+# Left behind, the second line breaks every Azure sign-in on this machine. The
+# file is rewritten in place, because in a container it is often a mount.
+unmap_hosts() {
+  local rest
+  if grep -qxF "$HOSTS_LINES" /etc/hosts && rest="$(grep -vxF "$HOSTS_LINES" /etc/hosts)"; then
+    printf '%s\n' "$rest" > /etc/hosts
+  fi
+}
+
+# Removes what the suite created and nothing else: its policies are named e2e-*,
+# everything else is in its own namespaces.
 #
 # Deletion is issued without --wait and the finalizers are then stripped by
 # hand. The operator's finalizer can only be removed by the operator, so a
 # blocking delete would hang here: nothing is running yet to release it. The
 # same applies when uninstalling for real -- delete the resources while the
 # operator is still running, or strip the finalizers as below.
-$KUBECTL delete wildcardcertificatepolicy --all --ignore-not-found --wait=false >/dev/null 2>&1 || true
-$KUBECTL delete namespace e2e-certs e2e-apps --ignore-not-found --wait=false >/dev/null 2>&1 || true
+clear_cluster() {
+  local ns name
+  local strip='{"metadata":{"finalizers":null}}'
 
-$KUBECTL delete certificates.cert-manager.io --all -n e2e-certs --ignore-not-found --wait=false >/dev/null 2>&1 || true
-
-for kind in wildcardcertificatepolicies keyvaultcertificatesyncs; do
-  while read -r ns name; do
-    [[ -z "${name:-}" ]] && continue
-    if [[ "$ns" == "<none>" ]]; then
-      $KUBECTL patch "$kind" "$name" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
-    else
-      $KUBECTL patch "$kind" "$name" -n "$ns" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
-    fi
-  done < <($KUBECTL get "$kind" -A --no-headers -o custom-columns=NS:.metadata.namespace,N:.metadata.name 2>/dev/null || true)
-done
-
-for ns in e2e-certs e2e-apps; do
-  for _ in $(seq 1 60); do
-    $KUBECTL get namespace "$ns" >/dev/null 2>&1 || break
-    sleep 2
+  for name in $($KUBECTL get wildcardcertificatepolicies -o name 2>/dev/null | grep '/e2e-' || true); do
+    $KUBECTL delete "$name" --wait=false >/dev/null 2>&1 || true
+    $KUBECTL patch "$name" --type=merge -p "$strip" >/dev/null 2>&1 || true
   done
-done
+
+  $KUBECTL delete namespace e2e-certs e2e-apps --ignore-not-found --wait=false >/dev/null
+  for ns in e2e-certs e2e-apps; do
+    for name in $($KUBECTL get keyvaultcertificatesyncs -n "$ns" -o name 2>/dev/null || true); do
+      $KUBECTL patch "$name" -n "$ns" --type=merge -p "$strip" >/dev/null 2>&1 || true
+    done
+    $KUBECTL wait --for=delete "namespace/$ns" --timeout=120s >/dev/null
+  done
+}
+
+if [[ "${1:-}" == "cleanup" ]]; then
+  unmap_hosts
+  hack/confirm-cluster.sh "the end-to-end clean-up"
+  clear_cluster
+  $KUBECTL delete namespace "$NAMESPACE" --ignore-not-found
+  $KUBECTL delete clusterrolebinding "${SA}-e2e" --ignore-not-found
+  exit 0
+fi
+
+# The suite installs its own cert-manager and Gateway API CRDs over whatever is
+# there, and its operator acts on every policy in the cluster.
+hack/confirm-cluster.sh "the end-to-end suite" --unused
+
+WORKDIR="$(mktemp -d)"
+hosts_changed=0
+on_exit() {
+  rm -rf "$WORKDIR"
+  if [[ "$hosts_changed" == "1" ]]; then unmap_hosts; fi
+}
+trap on_exit EXIT
+
+if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then
+  while read -r line; do
+    host="${line#* }"
+    if ! grep -qE "^127\.0\.0\.1[[:space:]]+$host\b" /etc/hosts 2>/dev/null; then
+      echo "==> Mapping $host to loopback until this run ends (needs write access to /etc/hosts)"
+      echo "$line" >> /etc/hosts
+      hosts_changed=1
+    fi
+  done <<<"$HOSTS_LINES"
+fi
+
+echo "==> Clearing anything left by a previous run"
+# The vault URL is generated per run, so a resource left behind would point the
+# operator at a dead endpoint.
+clear_cluster
 
 CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.21.1}"
 

@@ -87,8 +87,7 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 			KeyVault:             v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL()},
 		},
 	}
-	h.mustCreate(t, policy)
-	t.Cleanup(func() { _ = h.client.Delete(ctx, policy) })
+	h.mustCreatePolicy(t, policy)
 
 	certKey := client.ObjectKey{Namespace: certNamespace, Name: certName}
 
