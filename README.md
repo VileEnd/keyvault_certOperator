@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.4"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.3"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -103,59 +103,24 @@ narrower import-only role in `config/azure/keyvault-import-only-role.json` — t
 built-in officer role also permits delete and purge, and there is no built-in
 import-only role.
 
-The cluster needs `oidc_issuer_enabled` **and** `workload_identity_enabled`, and
-the vault needs RBAC authorization rather than access policies. Neither is a
-default.
+The cluster needs `oidc_issuer_enabled` **and** `workload_identity_enabled`: set
+both explicitly, because the default depends on the cluster's version and mode.
+The vault must use RBAC authorization, not access policies
+([check yours](docs/azure-setup.md#imports-fail-with-403-and-the-role-assignment-looks-correct)).
 
 ### 2. Install
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.4 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.3 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
+  --set 'azure.allowedVaults={my-vault}' \
   --set serviceAccount.name=keyvault-certoperator
 ```
 
-Or with kustomize, in one URL:
-
-```bash
-kubectl apply -f https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.1.4/install.yaml
-```
-
-From a clone, `./charts/keyvault-certoperator` and `make deploy IMG=<your-image>`
-both still work; that is the development path.
-
-> **Upgrading from a clone predating v0.1.1.** The CRDs used to sit in the
-> chart's `crds/` directory, which Helm installs once and never updates. They
-> are now ordinary templates, so `helm upgrade` keeps them current — but Helm
-> will not adopt objects it did not create, and refuses the upgrade by name:
->
-> ```
-> invalid ownership metadata; label validation error: missing key
-> "app.kubernetes.io/managed-by": must be set to "Helm"
-> ```
->
-> Hand them over once, and it proceeds:
->
-> ```bash
-> for crd in keyvaultcertificatesyncs wildcardcertificatepolicies; do
->   kubectl label    crd $crd.certsync.vileend.io app.kubernetes.io/managed-by=Helm --overwrite
->   kubectl annotate crd $crd.certsync.vileend.io \
->     meta.helm.sh/release-name=keyvault-certoperator \
->     meta.helm.sh/release-namespace=keyvault-certoperator-system --overwrite
-> done
-> ```
->
-> `helm uninstall` leaves the CRDs in place (`crds.keep`, on by default), since
-> deleting a CRD deletes every custom resource of that kind with it.
-
-> **Pin the ServiceAccount name.** The federated credential matches
-> `system:serviceaccount:<ns>:<name>` as a literal string, and the two install
-> paths disagree: Helm names it after the release, kustomize appends
-> `-controller-manager`. A mismatch fails at token exchange with AADSTS70021,
-> which never mentions that a name is wrong. The Terraform module's `helm_values`
-> output wires this for you.
+For Flux and kustomize, and to upgrade or go back, see
+**[docs/install.md](docs/install.md)**.
 
 ### 3. Declare a policy
 
@@ -246,7 +211,7 @@ A listener with **no** hostname matches everything the gateway receives. There
 is no concrete name to derive a certificate from, so it contributes nothing
 rather than a guess.
 
-Two operational notes:
+Operational notes:
 
 - Gateway API CRDs must be installed **before the operator starts** —
   controller-runtime cannot open an informer for a type the API server does not
@@ -259,10 +224,17 @@ Two operational notes:
   indistinguishable from a selector matching nothing or every source switched
   off — or when a source the policy **explicitly** enabled was unavailable at
   startup. Either case reports `Ready=False` with reason `PruneWithheld` and
-  deletes nothing, because deleting a generated `Certificate` destroys the
-  issued Secret and forces re-issuance against Let's Encrypt's duplicate limit.
+  deletes nothing, because a pruned certificate is no longer renewed or synced:
+  a listener that still uses it would one day serve an expired one.
   `issueZoneWildcards: true` removes the empty-pass case outright by making the
   plan independent of discovery.
+- Pruning leaves the issued Secret behind, because cert-manager keeps it unless
+  it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
+  policy; those that no `Certificate` names any more are leftovers:
+
+  ```bash
+  kubectl get secret -n <certificateNamespace> -l certsync.vileend.io/policy=<policy>
+  ```
 
 ### `KeyVaultCertificateSync` (namespaced)
 
@@ -310,10 +282,11 @@ needs to change for that.
 
 **Imports are not idempotent, so the operator checks first.** Every
 `ImportCertificate` call mints a new Key Vault version. Versions can never be
-deleted, more than 500 breaks the vault's backup operation, the throttle is 300
-per 10 seconds, and each new version is a candidate Application Gateway rotation
-within four hours. So each reconcile does one cheap `GetCertificate` and imports
-only on a real difference. In steady state the operator makes no writes at all.
+deleted, past 500 versions that certificate can no longer be backed up, the
+throttle is 300 per 10 seconds, and each new version is a candidate Application
+Gateway rotation within four hours. So each reconcile does one cheap
+`GetCertificate` and imports only on a real difference. In steady state the
+operator makes no writes at all.
 
 **The leaf thumbprint is not enough.** Key Vault's `X509Thumbprint` covers the
 leaf only. When a CA rotates its intermediates — Let's Encrypt has done this
@@ -334,12 +307,16 @@ optional: a required zone allowlist, a Public Suffix List check that makes
 `*.com` and `*.co.uk` unreachable, and a certificate cap. Anything skipped is
 reported in `status.skippedHosts` with a reason — never dropped silently.
 
-**Wildcards match exactly one label.** `*.x.com` covers `a.x.com` but neither
-`x.com` nor `a.b.x.com` — Application Gateway's own docs state this outright. The
-apex is added as its own SAN and a deeper host gets a wildcard for its immediate
-parent. A listener accepts at most **five host names**, and a listener serving
-several needs a **SAN certificate** covering them, so
-`status.applicationGateway.listeners` is pre-split to respect both rules.
+**A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
+but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a
+wildcard for its immediate parent. The bare domain is added once something in the
+cluster routes exactly that host; `issueZoneWildcards` alone does not add it.
+
+**A listener's wildcard matches any depth**, so
+[rule priority matters](docs/application-gateway.md#rules-that-bite). A listener
+accepts at most **five host names**, and one serving several needs a **SAN
+certificate** covering them, so `status.applicationGateway.listeners` is
+pre-split to respect both rules.
 
 **The certificate format follows Azure's stated requirements.** Full chain with
 the leaf first (the root is documented as optional, which is why Let's Encrypt's
@@ -388,9 +365,12 @@ make run           # against a local cluster, using az-CLI credentials
 points at a cluster on this machine, because they can damage a live one. For any
 other cluster, name its context: `make undeploy CLUSTER=my-context`.
 
-Requires Go 1.26 (the toolchain directive fetches it automatically). Everything
-else — controller-gen, setup-envtest, golangci-lint, kustomize — is installed
-into `./bin` on demand.
+You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
+Everything else — controller-gen, setup-envtest, golangci-lint, kustomize, helm —
+is installed into `./bin` on demand.
+
+To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
+chart from `./charts/keyvault-certoperator`.
 
 ### Test layers
 
@@ -428,8 +408,9 @@ HTTPS. It answers an unauthenticated request with a `WWW-Authenticate` challenge
 exactly as Key Vault does — which matters, because the SDK deliberately strips
 the request body for that first probe so certificate material is never sent to an
 endpoint it has not yet authenticated against. Serving the Entra endpoints too
-means the workload identity credential genuinely runs. The fake also parses every
-upload as PKCS#12, so an archive Key Vault would reject fails the test here.
+means the workload identity credential genuinely runs. The fake also checks that
+every upload parses as PKCS#12. That does not prove Key Vault would accept it;
+only a real vault can.
 
 It runs on `e2e-fake.vault.azure.net` mapped to loopback on port 443, because the
 SDK verifies the challenge resource against the vault host and that comparison
@@ -481,47 +462,36 @@ Application Gateway rotation, so a regression there degrades the vault quietly.
 
 ### Cutting a release
 
-From the Actions tab: run **Release**, give it the tag (`v0.1.3`) and tick
-**create_tag**. It does the whole thing in one run — creates the tag, builds and
-pushes the multi-arch image, publishes the chart to
-`oci://ghcr.io/vileend/charts`, and opens a GitHub release with `install.yaml`
-attached.
+1. Run `make set-version VERSION=x.y.z`. It writes the version into the chart, the
+   installer and every example.
+2. Write the section for that version in `CHANGELOG.md`.
+3. Merge both into `main`.
+4. In the Actions tab, run **Release** with the tag `vx.y.z`.
 
-Tagging lives inside that workflow rather than in one of its own, for two
-reasons. The tag is minted only *after* the tests pass and the tag is confirmed
-to agree with `Chart.yaml` — a tag is permanent, so it should not be spent on a
-commit that does not build. And a tag pushed by `GITHUB_TOKEN` does not start a
-new workflow run, so a separate tagging workflow would create the tag and
-publish nothing.
+The workflow runs the whole CI suite on that commit and builds the chart and the
+installer. Then it publishes: the image as `vx.y.z` and `x.y.z`, the chart, and
+last the tag and the GitHub release. At the end it checks all of it logged out,
+the way a user gets it.
 
-Pushing a tag by hand works too, and triggers the same workflow:
+Each step first looks at what exists, and never overwrites anything. If a run
+fails, start it again. If a release is wrong, do not repair it: release the next
+version.
 
-```bash
-git tag -a v0.1.3 -m v0.1.3 && git push origin v0.1.3
-```
-
-If publishing fails after the tag exists, re-run **Release** with the same tag
-and **create_tag** off, rather than deleting and re-pushing a released tag. The
-workflow definition comes from the default branch, so a fix there takes effect
-even though the tag's own tree still holds the old file.
-
-`v0.1.0` is such a tag and is deliberately left in place: its run created the
-tag and then failed on the image build, so it published nothing. The first
-release is `v0.1.1`.
+The image name `latest` stays on v0.1.3 for good. Old installations use it, and
+moving it would deploy a new version at their next restart.
 
 ## Uninstalling
 
 Delete the `WildcardCertificatePolicy` and `KeyVaultCertificateSync` resources
 **while the operator is still running**. They carry a finalizer that only the
 operator removes, so deleting them after it is gone leaves them — and any
-namespace containing them — stuck terminating. If that has already happened:
-
-```bash
-kubectl patch keyvaultcertificatesync <name> -n <ns> \
-  --type=merge -p '{"metadata":{"finalizers":null}}'
-```
+namespace containing them — stuck terminating.
+[Release them by hand](docs/azure-setup.md#uninstalling-hangs-on-delete) if that
+has already happened.
 
 The finalizer never blocks on Azure, and nothing is ever deleted from Key Vault.
+`helm uninstall` keeps the CRDs too (`crds.keep`), because deleting a CRD deletes
+every resource of that kind.
 
 ## Not in scope
 

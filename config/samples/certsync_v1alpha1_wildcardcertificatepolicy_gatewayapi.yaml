@@ -40,9 +40,10 @@ spec:
     # listener this is the only source that sees anything at all.
     gateways: true
 
-  # PerZone issues one SAN certificate covering the wildcard and the apex --
-  # "*.x.com" does not match "x.com", so the apex needs its own SAN. Both fit on
-  # one Application Gateway listener, which accepts up to 5 hostnames.
+  # PerZone issues one certificate per zone, with every name the zone needs.
+  # "*.x.com" does not cover the bare domain "x.com". That name is added once
+  # something in the cluster routes exactly "x.com"; issueZoneWildcards alone does
+  # not add it. One Application Gateway listener accepts up to 5 hostnames.
   grouping: PerZone
 
   # Referenced, never created. Must use a DNS-01 solver: wildcards cannot use
@@ -59,7 +60,8 @@ spec:
   # Retain is still the conservative choice. Prune is guarded -- it is withheld
   # when discovery planned nothing at all, or when a source this policy
   # explicitly enabled was unavailable at startup -- but Retain never deletes a
-  # generated Certificate in the first place, and losing one destroys the issued
-  # Secret. Note that issueZoneWildcards above already makes the plan
-  # independent of discovery, so the empty-pass case cannot arise here.
+  # generated Certificate in the first place, and without it nothing renews or
+  # syncs the certificate any more. Note that issueZoneWildcards above already
+  # makes the plan independent of discovery, so the empty-pass case cannot arise
+  # here.
   orphanPolicy: Retain
