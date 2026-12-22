@@ -126,10 +126,15 @@ func TestHostSourceRespectsTheDiscoveryToggles(t *testing.T) {
 	t.Parallel()
 	// HTTPRoutes are only watched when the Gateway API CRDs were present at
 	// startup, so the toggle has to genuinely suppress the read.
-	objects := []client.Object{
-		ingressWith("apps", "legacy", []string{"old.x.com"}, nil),
-		httpRouteWith("apps", "modern", "new.x.com"),
-		gatewayWith("envoy-gateway-system", "eg", "*.x.com"),
+	//
+	// Built anew for every client: the fake writes a resourceVersion into the
+	// objects it is given, and these subtests run in parallel.
+	objects := func() []client.Object {
+		return []client.Object{
+			ingressWith("apps", "legacy", []string{"old.x.com"}, nil),
+			httpRouteWith("apps", "modern", "new.x.com"),
+			gatewayWith("envoy-gateway-system", "eg", "*.x.com"),
+		}
 	}
 
 	tests := []struct {
@@ -150,7 +155,7 @@ func TestHostSourceRespectsTheDiscoveryToggles(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := fake.NewClientBuilder().WithScheme(routingScheme(t)).WithObjects(objects...).Build()
+			c := fake.NewClientBuilder().WithScheme(routingScheme(t)).WithObjects(objects()...).Build()
 			source := &kube.HostSource{
 				Reader:            c,
 				IncludeIngress:    tc.ingress,
