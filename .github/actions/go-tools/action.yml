@@ -1,7 +1,7 @@
 name: Go and pinned tools
 description: >
   Sets up the Go version the Dockerfile builds with and restores the tool
-  binaries the Makefile pins into ./bin. A Makefile tool target does nothing
+  binaries the Makefile installs into ./bin. A Makefile tool target does nothing
   when that version is already there -- which is where most of this pipeline's
   time used to go: golangci-lint and helm are compiled from source, and
   controller-gen is built by four separate jobs.
@@ -35,14 +35,17 @@ runs:
         go-version: ${{ steps.go.outputs.version }}
         cache: true
 
-    # Keyed on the Makefile because that is where every tool version is pinned.
-    # The older entries stay useful after a bump: the version is part of each
-    # file name, so only the tool that changed is built again. envtest's
-    # Kubernetes binaries live in bin/k8s and are covered by the same entry.
+    # Keyed on the files that pin the versions. The older entries stay useful
+    # after a bump: the version is part of each file name, so only the tool that
+    # changed is built again. envtest's Kubernetes binaries live in bin/k8s and are
+    # covered by the same entry.
+    #
+    # setup-envtest gets its version from go.mod, which is left out on purpose. It
+    # changes every week, and building that one tool again takes seconds.
     - uses: actions/cache@v6
       with:
         path: bin
-        key: tools-${{ github.job }}-${{ runner.os }}-go${{ steps.go.outputs.version }}-${{ hashFiles('Makefile') }}
+        key: tools-${{ github.job }}-${{ runner.os }}-go${{ steps.go.outputs.version }}-${{ hashFiles('Makefile', 'tools/go.mod') }}
         restore-keys: |
           tools-${{ github.job }}-${{ runner.os }}-go${{ steps.go.outputs.version }}-
 

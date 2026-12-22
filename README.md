@@ -367,8 +367,10 @@ points at a cluster on this machine, because they can damage a live one. For any
 other cluster, name its context: `make undeploy CLUSTER=my-context`.
 
 You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
-Everything else — controller-gen, setup-envtest, golangci-lint, kustomize, helm —
-is installed into `./bin` on demand.
+Everything else is installed into `./bin` on demand. `tools/go.mod` names the
+versions of controller-gen, golangci-lint, govulncheck, kustomize and helm. Envtest,
+the Gateway API and cert-manager follow `go.mod`, so the tests use what the operator
+is built with.
 
 To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
 chart from `./charts/keyvault-certoperator`.

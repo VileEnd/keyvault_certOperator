@@ -8,7 +8,7 @@ on:
   # request, so without a run on main every later one would rebuild the tools.
   push:
     branches: ["main"]
-    paths: ["go.sum", "Makefile", "Dockerfile", ".github/**"]
+    paths: ["go.mod", "go.sum", "tools/go.mod", "Makefile", "Dockerfile", ".github/**"]
   # Deliberately no path filter here. Required status checks gate pull
   # requests, and a PR that produces no check runs at all can never satisfy
   # them -- so a docs-only PR would block permanently.

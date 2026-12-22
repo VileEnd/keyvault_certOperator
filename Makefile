@@ -8,16 +8,26 @@ REPOSITORY := VileEnd/keyvault_certOperator
 # to try a change on a cluster.
 IMG ?= $(IMAGE):v$(VERSION)
 
-# Tool versions, pinned so CI and a developer machine agree.
-CONTROLLER_TOOLS_VERSION ?= v0.21.0
-ENVTEST_VERSION ?= v0.24.1
-ENVTEST_K8S_VERSION ?= 1.36
-GOLANGCI_LINT_VERSION ?= v2.15.0
-KUSTOMIZE_VERSION ?= v5.8.1
-HELM_VERSION ?= v4.3.3
+# Every version is pinned, so CI and a developer machine agree. These follow
+# go.mod: the tests have to use what the operator is built with.
+module-version = $(shell go list -m -f '{{.Version}}' $(1))
+ENVTEST_VERSION ?= $(call module-version,sigs.k8s.io/controller-runtime)
+GATEWAY_API_VERSION ?= $(call module-version,sigs.k8s.io/gateway-api)
+CERT_MANAGER_VERSION ?= $(call module-version,github.com/cert-manager/cert-manager)
+
+# These follow tools/go.mod, where Dependabot raises them.
+tool-version = $(shell go -C tools list -m -f '{{.Version}}' $(1))
+CONTROLLER_TOOLS_VERSION ?= $(call tool-version,sigs.k8s.io/controller-tools)
+GOLANGCI_LINT_VERSION ?= $(call tool-version,github.com/golangci/golangci-lint/v2)
+GOVULNCHECK_VERSION ?= $(call tool-version,golang.org/x/vuln)
+KUSTOMIZE_VERSION ?= $(call tool-version,sigs.k8s.io/kustomize/kustomize/v5)
+HELM_VERSION ?= $(call tool-version,helm.sh/helm/v4)
 # Helm 3 gets its last fixes on 2027-02-10. Until then the chart has to render
 # with it, and the upgrade test installs the previous release with it.
-HELM3_VERSION ?= v3.22.2
+HELM3_VERSION ?= $(call tool-version,helm.sh/helm/v3)
+
+# These three are raised by hand: Kubernetes here, Terraform and k3s below.
+ENVTEST_K8S_VERSION ?= 1.36
 
 # A placeholder client ID, so linting does not need a real Azure identity.
 CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
@@ -28,13 +38,9 @@ CHART_LINT_ALL := --set metrics.enabled=true --set metrics.service.create=true \
 # Terraform is no longer present on the GitHub runner image, so CI installs it
 # the same way a developer machine does.
 TERRAFORM_VERSION ?= 1.14.3
-GOVULNCHECK_VERSION ?= v1.7.0
 # Pinned so CI and a developer machine run the same Kubernetes, and so the
 # download is reproducible rather than whatever get.k3s.io serves today.
 K3S_VERSION ?= v1.36.3+k3s1
-# Pinned here rather than in each caller, so the e2e suite and the chart-install
-# job cannot end up testing against different Gateway API versions.
-GATEWAY_API_VERSION ?= v1.6.1
 
 LOCALBIN ?= $(shell pwd)/bin
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
@@ -112,12 +118,6 @@ check-manifests: manifests generate ## Fail if generated files are out of date.
 		git --no-pager diff -- config/ api/; \
 		exit 1; \
 	fi
-
-.PHONY: refresh-testdata
-refresh-testdata: ## Re-vendor the cert-manager CRD used by envtest.
-	@cmdir=$$(go list -m -f '{{.Dir}}' github.com/cert-manager/cert-manager) && \
-		cp "$$cmdir/deploy/crds/cert-manager.io_certificates.yaml" test/testdata/crds/ && \
-		chmod 644 test/testdata/crds/cert-manager.io_certificates.yaml
 
 ##@ Build
 
