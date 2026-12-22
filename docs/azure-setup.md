@@ -95,13 +95,23 @@ $ export SUBSCRIPTION_ID=... RESOURCE_GROUP=... CLUSTER_NAME=... KEYVAULT_NAME=.
 $ config/azure/setup.sh
 ```
 
-It enables the OIDC issuer and workload identity on the cluster, creates the
-identity, federates it, assigns the role, and prints the exact `helm upgrade`
-command to run — including `--set serviceAccount.name=...`, which is pinned so
-the name cannot drift from the federated subject.
+The script
 
-Set `USE_CUSTOM_ROLE=1` for the import-only role instead of Certificates
-Officer.
+1. turns on the OIDC issuer and workload identity, if the cluster has them off,
+2. creates the identity and lets the operator's ServiceAccount use it,
+3. gives it [a role that can only read and import](#the-operators-role),
+4. prints the `helm upgrade` command to run, with the client ID, the
+   ServiceAccount's name and the allowed vault filled in.
+
+You need the rights to do all this. Owner of the subscription has them.
+
+You can run it again at any time: what exists stays as it is, and only what is
+missing is added. For a second cluster in the same resource group, run it with that
+cluster's name. Azure then trusts both.
+
+If an earlier version of the script gave the identity Key Vault Certificates
+Officer, it keeps that role. The script adds the narrower one and prints the command
+that removes the broad one.
 
 ## What the pieces actually are
 
@@ -125,16 +135,24 @@ its next restart rather than at deploy time.
 
 ### The operator's role
 
-**Key Vault Certificates Officer**, scoped to the vault. It is the narrowest
-built-in role with `certificates/import`.
+The operator needs two rights on the vault, and no others:
 
-It also grants delete and purge, which this operator never uses. For true least
-privilege use the import-only role
-([`config/azure/keyvault-import-only-role.json`](../config/azure/keyvault-import-only-role.json),
-or `use_import_only_role = true` in Terraform), which grants exactly:
-
-- `Microsoft.KeyVault/vaults/certificates/import/action`
 - `Microsoft.KeyVault/vaults/certificates/read`
+- `Microsoft.KeyVault/vaults/certificates/import/action`
+
+No built-in role is that narrow. The narrowest one that can import, **Key Vault
+Certificates Officer**, can also delete and purge, which this operator never does.
+So use a role with just these two rights:
+[`keyvault-import-only-role.json`](../config/azure/keyvault-import-only-role.json).
+The setup script creates and assigns it, and so does the Terraform module with
+`use_import_only_role = true`. Without that line the module assigns Officer, and so
+does the script with `USE_CUSTOM_ROLE=0`.
+
+To create a role you need Owner or User Access Administrator. If you have neither,
+the script stops and prints the command that somebody who has one can run for you,
+once. A role's name can exist only once in a tenant. If another subscription uses it
+already, set `CUSTOM_ROLE_NAME` for the script, or `import_only_role_name` for the
+module.
 
 The read is load-bearing. `ImportCertificate` is **not idempotent**: every call
 mints a permanent version, versions can never be deleted, past 500 versions that
@@ -168,8 +186,8 @@ azure:
 A resource naming any other vault then fails immediately with
 `Ready=False, Reason=ConfigInvalid`, and nothing is issued for it. Names and full
 URLs are equivalent, so `my-vault` and `https://my-vault.vault.azure.net` both
-work. The Terraform module sets the list for you: `helm_values` carries the vault
-its role assignment is scoped to.
+work. The values from the Terraform module and the command that the setup script
+prints already name the vault that the operator's role is for.
 
 The list is empty by default, and empty means *any* vault that lets the
 operator's identity in. Your role assignment lets it into your vault, but it
@@ -285,7 +303,8 @@ $ az identity federated-credential list \
 
 **AADSTS700213** specifically means the *subject* did not match, which is this.
 **AADSTS700211** means the *issuer* did not — usually the cluster was recreated
-and its OIDC issuer URL changed.
+and its OIDC issuer URL changed. Run the setup script or `terraform apply` again,
+and Azure trusts the new one.
 
 ### It fails for the first few minutes after creating the identity, then works
 

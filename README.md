@@ -86,6 +86,9 @@ module "certoperator_identity" {
   location            = "westeurope"
   key_vault_id        = data.azurerm_key_vault.this.id
   oidc_issuer_url     = data.azurerm_kubernetes_cluster.this.oidc_issuer_url
+
+  # Only read and import. Without this the operator may also delete and purge.
+  use_import_only_role = true
 }
 ```
 
@@ -96,12 +99,11 @@ export SUBSCRIPTION_ID=... RESOURCE_GROUP=... CLUSTER_NAME=... KEYVAULT_NAME=...
 ./config/azure/setup.sh
 ```
 
-Either way you get a user-assigned managed identity, federated to the operator's
-ServiceAccount, holding **Key Vault Certificates Officer** scoped to the vault
-only. Set `USE_CUSTOM_ROLE=1` (or `use_import_only_role = true`) for the
-narrower import-only role in `config/azure/keyvault-import-only-role.json` — the
-built-in officer role also permits delete and purge, and there is no built-in
-import-only role.
+Either way you get a managed identity that trusts the operator's ServiceAccount. It
+may read and import certificates in this one vault, and nothing else. Azure has no
+built-in role that is so narrow, so both ways create one. For that you need Owner or
+User Access Administrator;
+[more about the role](docs/azure-setup.md#the-operators-role).
 
 The cluster needs `oidc_issuer_enabled` **and** `workload_identity_enabled`: set
 both explicitly, because the default depends on the cluster's version and mode.
