@@ -382,9 +382,10 @@ chart from `./charts/keyvault-certoperator`.
 | `internal/infra/azure` | The Azure SDK's own fake server transport, driving the real client pipeline | nothing |
 | `internal/infra/kube` | controller-runtime's fake client | nothing |
 | `internal/controller` | envtest: a real API server, both controllers, a fake vault | envtest binaries |
-
 | `test/e2e` | A real cluster, the real built binary, a real HTTPS Key Vault endpoint | a cluster (`make e2e`) |
 | `test/e2e` full stack | The above **plus cert-manager actually issuing** the certificate | a cluster + cert-manager (`make e2e-fullstack`) |
+| `test/e2e/install.sh` | The image, the chart and `install.yaml` as they get published, new and as an upgrade | Docker (`make test-install`) |
+| `hack` | The scripts that guard your cluster, set versions and publish releases | nothing |
 
 Everything except the controller and e2e suites runs with no cluster and no Azure
 account. The controller suite skips cleanly if the envtest binaries are missing,
@@ -448,17 +449,29 @@ public DNS, and what needs proving here is everything *after* issuance. The test
 asserts the certificate that reached Key Vault carries the wildcard and apex
 SANs, arrived as PKCS#12 with its issuing chain, and was imported exactly once.
 
-CI additionally installs the chart into k3s with the freshly built image and
-asserts the operator becomes ready **with no Azure reachable at all** — a
-deliberate design property, since probes that depended on Key Vault would turn an
-Azure outage into a CrashLoopBackOff — and that the hardened pod spec
-(`runAsNonRoot`, `readOnlyRootFilesystem`, no privilege escalation, the workload
-identity label) is actually in effect on the running pod.
-
 The assertion that matters most is in the controller suite: after the first
 import, a repeatedly-reconciled unchanged certificate must produce **zero**
 further imports. Key Vault versions are permanent and each one is a candidate
 Application Gateway rotation, so a regression there degrades the vault quietly.
+
+### Install and upgrade
+
+```bash
+make test-install   # needs Docker, and leaves your clusters alone
+```
+
+This builds the image, the chart and `install.yaml` under the names they get
+published as, and installs them with default settings, each time into its own k3s
+in a container. Then it does what a user does on an upgrade: it installs v0.1.3 and
+the newest release, creates a policy and a sync, and changes nothing but the
+version. The new program has to run, and both resources have to be the same as
+before.
+
+It also checks two things on the running pod. The operator becomes ready **with no
+Azure reachable at all**, because a probe that depended on Key Vault would turn an
+Azure outage into a CrashLoopBackOff. And the hardened pod spec (`runAsNonRoot`,
+`readOnlyRootFilesystem`, no privilege escalation, the workload identity label) is
+really in effect.
 
 ### Cutting a release
 
