@@ -355,6 +355,7 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 
 ```bash
 make test          # unit suites + envtest controller suite
+make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
 make lint
 make check-manifests   # fail if generated files drift

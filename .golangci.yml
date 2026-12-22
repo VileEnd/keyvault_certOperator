@@ -3,6 +3,10 @@ version: "2"
 run:
   timeout: 5m
   allow-parallel-runners: true
+  # Without its tag the end-to-end suite is invisible here. "go vet" is part of
+  # this, so CI does not run it a second time.
+  build-tags:
+    - e2e
 
 linters:
   default: none

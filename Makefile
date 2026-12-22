@@ -91,7 +91,13 @@ lint-fix: golangci-lint ## Run golangci-lint with --fix.
 	$(GOLANGCI_LINT) run --fix
 
 .PHONY: test
-test: manifests generate fmt vet setup-envtest ## Run all tests, including envtest.
+test: manifests generate fmt vet ## Run all tests, including envtest.
+	@$(MAKE) --no-print-directory test-race
+
+# What CI calls. Its other jobs already vet the code and compare the generated
+# files, and a second "go vet" took a third of the time of the slowest job.
+.PHONY: test-race
+test-race: setup-envtest ## Run all tests, without generating or vetting anything first.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 		go test -race $$(go list ./... | grep -v /test/e2e) -coverprofile cover.out
 

@@ -63,11 +63,9 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
-      # make test runs go vet as a prerequisite, which also compiles everything.
+      # Not "make test", which also vets the code. Lint does that.
       - name: Test
-        run: make test
-      # The end-to-end suite is behind a build tag, so vet it explicitly.
-      - run: go vet -tags e2e ./test/...
+        run: make test-race
 
   static:
     name: Generated files, chart and Terraform
