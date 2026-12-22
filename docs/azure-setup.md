@@ -45,8 +45,12 @@ module "certoperator_identity" {
   key_vault_id        = data.azurerm_key_vault.this.id
   oidc_issuer_url     = data.azurerm_kubernetes_cluster.this.oidc_issuer_url
 
+  # Only read and import. Without this the operator may also delete and purge.
+  use_import_only_role = true
+
   # Optional: grant the gateway's identity Key Vault Secrets User at the same time.
   application_gateway_principal_id = azurerm_user_assigned_identity.appgw.principal_id
+  grant_application_gateway_access = true
 }
 
 resource "helm_release" "certoperator" {
@@ -58,20 +62,29 @@ resource "helm_release" "certoperator" {
   chart      = "keyvault-certoperator"
   version    = "0.1.4"
 
-  dynamic "set" {
-    for_each = module.certoperator_identity.helm_values
-    content {
-      name  = set.key
-      value = set.value
-    }
-  }
+  values = [module.certoperator_identity.helm_values_yaml]
 }
 ```
 
-Feeding `helm_values` through rather than setting `azure.clientId` by hand is
-the whole point — it keeps the ServiceAccount name the chart creates identical
-to the one the federated credential expects. That mismatch is the most common
-way this setup fails; see [Troubleshooting](#troubleshooting).
+This needs v0.2.0 or newer. Older versions of the module know neither
+`helm_values_yaml` nor `grant_application_gateway_access`.
+
+- **`helm_values_yaml`** hands the client ID, the ServiceAccount's name and the
+  allowed vault to the chart. Do not write them by hand: a ServiceAccount name
+  that differs from the one Azure trusts is the most common way this setup fails;
+  see [Troubleshooting](#troubleshooting).
+- **`use_import_only_role`** creates a role of its own, because
+  [every built-in one](#the-operators-role) that can import can also delete. For
+  that you need Owner or User Access Administrator on the vault. On an existing
+  installation, switching replaces the role assignment: Key Vault refuses the
+  operator for some minutes, and it tries again until the new role works.
+- **`grant_application_gateway_access`** is needed when the same configuration
+  creates the gateway's identity. Without it the first plan stops with
+  `Invalid count argument`.
+
+The vault has to be in the subscription of the `azurerm` provider that the module
+gets. If the cluster is in another one,
+[pass the module the vault's provider](../terraform/README.md#prerequisites).
 
 Full module reference and a complete example: [`terraform/`](../terraform).
 

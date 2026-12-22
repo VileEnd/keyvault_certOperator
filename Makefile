@@ -226,11 +226,8 @@ tf-fmt: terraform ## Fail if the Terraform sources are not formatted.
 	$(TERRAFORM) fmt -check -recursive terraform/
 
 .PHONY: tf-validate
-tf-validate: terraform ## Validate the Terraform module and example against the real provider schema.
-	$(TERRAFORM) -chdir=terraform init -backend=false -input=false
-	$(TERRAFORM) -chdir=terraform validate
-	$(TERRAFORM) -chdir=terraform/examples/aks init -backend=false -input=false
-	$(TERRAFORM) -chdir=terraform/examples/aks validate
+tf-validate: terraform ## Test the Terraform module, its example and the guides with the oldest and the newest providers.
+	TERRAFORM=$(TERRAFORM) terraform/tests/run.sh
 
 # Prints one of the settings above, so scripts and CI use what this file says:
 # make -s print-K3S_VERSION

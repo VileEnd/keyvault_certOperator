@@ -4,10 +4,10 @@ terraform {
   required_providers {
     azurerm = {
       source = "hashicorp/azurerm"
-      # 4.x renamed the federated credential's parent argument from
-      # parent_id + resource_group_name to user_assigned_identity_id. The
-      # module uses the 4.x form, so an older provider will not plan.
-      version = ">= 4.0"
+      # 4.65 is the first version that knows user_assigned_identity_id on the
+      # federated credential, and 5.0 knows nothing else. There is no upper limit,
+      # because your own configuration has to be able to choose.
+      version = ">= 4.65.0"
     }
   }
 }
