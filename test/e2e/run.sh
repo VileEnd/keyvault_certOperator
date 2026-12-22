@@ -61,8 +61,20 @@ clear_cluster() {
   done
 }
 
+WORKDIR="$(mktemp -d)"
+on_exit() {
+  rm -rf "$WORKDIR"
+  if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then unmap_hosts || true; fi
+}
+trap on_exit EXIT
+
+# Everything below uses this copy, the tests included. That ties the check to the
+# cluster that changes: kubectl and the tests may have different default files,
+# and somebody may switch the current context while this runs.
+$KUBECTL config view --minify --raw --flatten > "$WORKDIR/copy-of-your-kubeconfig" || true
+export KUBECONFIG="$WORKDIR/copy-of-your-kubeconfig"
+
 if [[ "${1:-}" == "cleanup" ]]; then
-  unmap_hosts
   hack/confirm-cluster.sh "the end-to-end clean-up"
   clear_cluster
   $KUBECTL delete namespace "$NAMESPACE" --ignore-not-found
@@ -74,21 +86,12 @@ fi
 # there, and its operator acts on every policy in the cluster.
 hack/confirm-cluster.sh "the end-to-end suite" --unused
 
-WORKDIR="$(mktemp -d)"
-hosts_changed=0
-on_exit() {
-  rm -rf "$WORKDIR"
-  if [[ "$hosts_changed" == "1" ]]; then unmap_hosts; fi
-}
-trap on_exit EXIT
-
 if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then
   while read -r line; do
     host="${line#* }"
     if ! grep -qE "^127\.0\.0\.1[[:space:]]+$host\b" /etc/hosts 2>/dev/null; then
       echo "==> Mapping $host to loopback until this run ends (needs write access to /etc/hosts)"
       echo "$line" >> /etc/hosts
-      hosts_changed=1
     fi
   done <<<"$HOSTS_LINES"
 fi
@@ -184,7 +187,7 @@ echo "==> Building the manager"
 go build -o "$WORKDIR/manager" ./cmd/manager
 
 echo "==> Running the end-to-end suite"
-E2E_KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
+E2E_KUBECONFIG="$KUBECONFIG" \
 E2E_OPERATOR_KUBECONFIG="$OPERATOR_KUBECONFIG" \
 E2E_OPERATOR_BIN="$WORKDIR/manager" \
 E2E_CERT_MANAGER="${E2E_CERT_MANAGER:-0}" \
