@@ -90,11 +90,12 @@ trap on_exit EXIT
 
 if [[ -n "${E2E_UPGRADE_FROM:-}" && -z "${E2E_RELEASED_DIR:-}" ]]; then
   export E2E_RELEASED_DIR="$WORKDIR/released"
+  image="$(make -s print-IMAGE)"
   for version in $E2E_UPGRADE_FROM; do
     # Out of the published image, because that is the program people run.
     echo "==> Downloading the released manager $version"
     mkdir -p "$E2E_RELEASED_DIR/$version"
-    container="$(docker create "ghcr.io/vileend/keyvault-certoperator:$version")"
+    container="$(docker create "$image:$version")"
     docker cp "$container:/manager" "$E2E_RELEASED_DIR/$version/manager"
     docker rm "$container" >/dev/null
   done
