@@ -34,9 +34,26 @@ func newRepository(t *testing.T, server *fake.Server) *azure.Repository {
 	t.Helper()
 	return azure.NewRepository(func(vaultURL string) (*azcertificates.Client, error) {
 		return azcertificates.NewClient(vaultURL, &azfake.TokenCredential{}, &azcertificates.ClientOptions{
-			ClientOptions: azcore.ClientOptions{Transport: fake.NewServerTransport(server)},
+			ClientOptions: azcore.ClientOptions{Transport: checkedTransport{t, fake.NewServerTransport(server)}},
 		})
 	})
+}
+
+// apiVersion is the Key Vault API version the library asks for. A routine update
+// of the library can change it, and nothing here talks to a real vault. When this
+// fails, read what Azure changed and mention the new version in CHANGELOG.md.
+const apiVersion = "2026-04-01"
+
+type checkedTransport struct {
+	t    *testing.T
+	next *fake.ServerTransport
+}
+
+func (c checkedTransport) Do(req *http.Request) (*http.Response, error) {
+	if got := req.URL.Query().Get("api-version"); got != apiVersion {
+		c.t.Errorf("%s asks for Key Vault API version %q, want %q", req.Method, got, apiVersion)
+	}
+	return c.next.Do(req)
 }
 
 func TestSnapshotTreatsAMissingCertificateAsAbsent(t *testing.T) {
