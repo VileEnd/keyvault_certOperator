@@ -24,8 +24,12 @@ on:
   # A vulnerability is disclosed against code that has not changed, so nothing
   # above ever fires for it. Without this the first sign was a Dependabot pull
   # request failing, months after main had last been checked.
+  #
+  # The second one follows Dependabot, which opens its pull requests on Wednesday
+  # mornings. GitHub merges those by itself, and such a merge starts no run on main.
   schedule:
     - cron: "17 5 * * 1"
+    - cron: "41 9 * * 3"
 
 permissions:
   contents: read

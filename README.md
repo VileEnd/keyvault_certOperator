@@ -388,7 +388,7 @@ chart from `./charts/keyvault-certoperator`.
 | `test/e2e` | A real cluster, the real built binary, a real HTTPS Key Vault endpoint | a cluster (`make e2e`) |
 | `test/e2e` full stack | The above **plus cert-manager actually issuing** the certificate | a cluster + cert-manager (`make e2e-fullstack`) |
 | `test/e2e/install.sh` | The image, the chart and `install.yaml` as they get published, new and as an upgrade | Docker (`make test-install`) |
-| `hack` | The scripts that guard your cluster, set versions and publish releases | nothing |
+| `hack` | The scripts that guard your cluster, set versions, publish releases and judge updates, and the rules for the workflows | nothing |
 
 Everything except the controller and e2e suites runs with no cluster and no Azure
 account. The controller suite skips cleanly if the envtest binaries are missing,
@@ -475,6 +475,27 @@ Azure reachable at all**, because a probe that depended on Key Vault would turn 
 Azure outage into a CrashLoopBackOff. And the hardened pod spec (`runAsNonRoot`,
 `readOnlyRootFilesystem`, no privilege escalation, the workload identity label) is
 really in effect.
+
+### Updates
+
+Dependabot raises the versions of modules, tools, images, actions and Terraform
+providers. Patch and minor updates merge by themselves once all required checks
+pass. The others are assigned to the owner:
+
+- Major versions.
+- GitHub Actions, once a month. An action runs with this repository's permissions,
+  so somebody has to look at it first.
+- A new minor version of controller-runtime or go-pkcs12, even if another module
+  brings it along. Both are below 1.0, where a minor version may change how the
+  operator behaves.
+- controller-gen, because it writes the CRDs. Run `make helm-manifests generate` on
+  that branch, read what changes, and commit it.
+
+`hack/dependabot-automerge.sh` decides this. Three versions are raised by hand in the
+`Makefile`: Kubernetes for envtest, k3s and Terraform.
+
+A vulnerability can become known without any change here. So CI also runs on `main`
+every Monday and Wednesday.
 
 ### Cutting a release
 
