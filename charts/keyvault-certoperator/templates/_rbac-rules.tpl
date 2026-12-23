@@ -12,7 +12,6 @@ from is what let the chart fall behind the operator once already.
   resources:
   - namespaces
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
@@ -22,7 +21,6 @@ from is what let the chart fall behind the operator once already.
   verbs:
   - create
   - delete
-  - get
   - list
   - update
   - watch
@@ -33,7 +31,6 @@ from is what let the chart fall behind the operator once already.
   verbs:
   - create
   - delete
-  - get
   - list
   - patch
   - update
@@ -42,27 +39,19 @@ from is what let the chart fall behind the operator once already.
   - certsync.vileend.io
   resources:
   - keyvaultcertificatesyncs/status
+  - wildcardcertificatepolicies/finalizers
   - wildcardcertificatepolicies/status
   verbs:
-  - get
-  - patch
   - update
 - apiGroups:
   - certsync.vileend.io
   resources:
   - wildcardcertificatepolicies
   verbs:
-  - get
   - list
   - patch
   - update
   - watch
-- apiGroups:
-  - certsync.vileend.io
-  resources:
-  - wildcardcertificatepolicies/finalizers
-  verbs:
-  - update
 - apiGroups:
   - events.k8s.io
   resources:
@@ -76,7 +65,6 @@ from is what let the chart fall behind the operator once already.
   - gateways
   - httproutes
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
@@ -84,7 +72,6 @@ from is what let the chart fall behind the operator once already.
   resources:
   - ingresses
   verbs:
-  - get
   - list
   - watch
 {{- end }}
@@ -96,7 +83,6 @@ from is what let the chart fall behind the operator once already.
   resources:
   - secrets
   verbs:
-  - get
   - list
   - watch
 {{- end }}

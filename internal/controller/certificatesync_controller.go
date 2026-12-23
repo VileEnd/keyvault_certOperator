@@ -74,9 +74,9 @@ type KeyVaultCertificateSyncReconciler struct {
 	SecretNamespaces []string
 }
 
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs,verbs=list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/status,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile brings one certificate into Key Vault.

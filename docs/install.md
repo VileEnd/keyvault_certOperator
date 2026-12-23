@@ -163,8 +163,8 @@ kubectl get kvcs -A
   what is in Key Vault stays as it is.
 - With kustomize, add `--secret-namespaces=cert-system` the way `--allowed-vaults` is
   added above. Then take `secrets` out of the ClusterRole
-  `keyvault-certoperator-manager-role`, and allow `get`, `list` and `watch` on them
-  with a Role in each of the namespaces.
+  `keyvault-certoperator-manager-role`, and allow `list` and `watch` on them with a Role
+  in each of the namespaces.
 
 ## Upgrade
 
