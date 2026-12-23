@@ -158,14 +158,24 @@ the new role works, which can take ten minutes; the operator tries again until
 then, and nothing that is in the vault changes.
 
 Terraform removes the old assignment before it knows whether it can create the new
-role. So set `use_import_only_role = true`, and create the role by itself first. If
-that fails, for example because you may not create roles, the operator still has its
-old one:
+role. So set `use_import_only_role = true`, and create the role by itself first:
 
 ```bash
 terraform apply -target='module.certoperator_identity.azurerm_role_definition.importer'
+```
+
+If that fails, for example because you may not create roles, set it back to `false`. The
+operator still has its old role, and the next `terraform apply` would take it away.
+
+Otherwise wait a few minutes, because a new role is not known everywhere in Azure at
+once. Then replace the assignment:
+
+```bash
 terraform apply
 ```
+
+If that fails because the role does not exist, run it again soon. Until it works, the
+operator has no role at all.
 
 ## Both sides of the scoping
 
