@@ -239,7 +239,8 @@ func TestReleaseJobsWaitForEachOther(t *testing.T) {
 }
 
 // What gets published is built from the commit that CI has tested, and from nothing else.
-// No step may be left out or fail, because the next one would go on without it.
+// No step may be left out or fail, because the next one would go on without it. That goes
+// for the steps of CI as well.
 func TestReleasePublishesWhatCITested(t *testing.T) {
 	t.Parallel()
 
@@ -257,6 +258,20 @@ func TestReleasePublishesWhatCITested(t *testing.T) {
 	if ci := release.Jobs["ci"]; ci.Uses != "./.github/workflows/ci.yaml" || ci.With["ref"] != commit {
 		t.Errorf("%s tests %v, want CI for %s", ci.Uses, ci.With["ref"], commit)
 	}
+	var ci workflow
+	readYAML(t, "../.github/workflows/ci.yaml", &ci)
+	for id, job := range ci.Jobs {
+		if job.If != "" || job.ContinueOnError != nil || slices.ContainsFunc(job.Steps, func(s step) bool {
+			return s.ContinueOnError != nil || s.If != nil && s.If != "failure()" || s.isCheckout() && s.With["ref"] != "${{ inputs.ref }}"
+		}) {
+			t.Errorf("the job %q of CI may fail or be left out, or tests another commit", id)
+		}
+	}
+	if !slices.ContainsFunc(ci.Jobs["test"].Steps, func(s step) bool { return s.Run == "make test-race" }) {
+		t.Error("CI does not run the tests")
+	}
+
+	oneCommand := regexp.MustCompile(`^(make|hack/release\.sh) \w+$`)
 	for id, job := range release.Jobs {
 		if job.ContinueOnError != nil || job.Env != nil {
 			t.Errorf("the job %q may fail, or gives variables to all of its steps", id)
@@ -268,6 +283,9 @@ func TestReleasePublishesWhatCITested(t *testing.T) {
 			what := id + ": " + step.Uses + step.Run
 			if step.If != nil || step.ContinueOnError != nil {
 				t.Errorf("%s: may be left out or fail", what)
+			}
+			if step.Run != "" && !oneCommand.MatchString(step.Run) {
+				t.Errorf("%s: is not just one command of ours", what)
 			}
 			if id != "plan" && step.isCheckout() && step.With["ref"] != commit {
 				t.Errorf("%s: takes %v, want %s", what, step.With["ref"], commit)
