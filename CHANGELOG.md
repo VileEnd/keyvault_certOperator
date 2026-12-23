@@ -90,8 +90,8 @@ One bad entry no longer harms the others.
 - Look for `keptNames` in the status of your policies. Version 0.1.x takes these names
   off their certificate at once. If a listener still uses that certificate for one of
   them, point it at the one that `status.applicationGateway` names for it.
-- With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x deletes certificates
-  that 0.2.0 keeps, because their replacement is not in Key Vault yet.
+- With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x also deletes
+  certificates that have no replacement in Key Vault.
 
 ## 0.1.4
 
