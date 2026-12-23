@@ -211,35 +211,44 @@ func wildcards(count int, zone string) []string {
 func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 	t.Parallel()
 	names := wildcards(domain.MaxDNSNamesPerCertificate-1, "x.com")
+	full := append(slices.Clone(names), "*.old.x.com")
+	good := covering("zone:x.com", required(served("wildcard-x-com", full...)))
+	renewing, expired := good, left("wildcard-x-com", full...)
+	renewing.RenewalTime, expired.NotAfter = now, now.AddDate(0, 0, -1)
 	waits := func(name string) []domain.SkippedHost {
 		return []domain.SkippedHost{{Host: name, Reason: domain.ReasonMaxDNSNames}}
 	}
+	oneZone, twoZones := []string{"x.com"}, []string{"x.com", "old.x.com"}
 	tests := []struct {
-		name      string
-		zones     []string
-		hosts     []string // Besides the 99.
-		atRenewal bool
-		last      string // The name in the last place.
-		skipped   []domain.SkippedHost
+		name     string
+		existing []domain.ExistingCertificate
+		zones    []string
+		hosts    []string // Besides the 99.
+		last     string   // The name in the last place.
+		skipped  []domain.SkippedHost
 	}{
-		{"a route is gone for a moment", []string{"x.com"}, []string{"*.new.x.com"}, false, "*.old.x.com", waits("*.new.x.com")},
-		{"a route is gone at the renewal", []string{"x.com"}, []string{"*.new.x.com"}, true, "*.new.x.com", nil},
-		{"one gets its own zone", []string{"x.com", "old.x.com"}, []string{"*.old.x.com", "*.new.x.com"}, false, "*.old.x.com", waits("*.new.x.com")},
-		{"one has its own zone at the renewal", []string{"x.com", "old.x.com"}, []string{"*.old.x.com", "*.new.x.com"}, true, "*.new.x.com", nil},
-		{"the zone's own wildcard is new", []string{"x.com"}, []string{"*.old.x.com", "*.x.com"}, false, "*.old.x.com", waits("*.x.com")},
+		{"a route is gone for a moment", []domain.ExistingCertificate{good}, oneZone,
+			[]string{"*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"a route is gone at the renewal", []domain.ExistingCertificate{renewing}, oneZone,
+			[]string{"*.new.x.com"}, "*.new.x.com", nil},
+		{"one gets its own zone", []domain.ExistingCertificate{good}, twoZones,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"one is on another certificate at the renewal, but a listener may still use this one",
+			[]domain.ExistingCertificate{renewing, served("wildcard-old-x-com", "*.old.x.com")}, twoZones,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"the zone's own wildcard is new", []domain.ExistingCertificate{good}, oneZone,
+			[]string{"*.old.x.com", "*.x.com"}, "*.old.x.com", waits("*.x.com")},
+		{"it was pruned and has expired", []domain.ExistingCertificate{expired}, oneZone,
+			[]string{"*.new.x.com"}, "*.new.x.com", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			have := covering("zone:x.com", required(served("wildcard-x-com", append(slices.Clone(names), "*.old.x.com")...)))
-			if tc.atRenewal {
-				have.RenewalTime = now
-			}
 			got := plan(t, domain.PlanInput{
 				Zones: tc.zones, Hosts: append(slices.Clone(names), tc.hosts...), DiscoveryComplete: true,
-				Existing: []domain.ExistingCertificate{have},
+				Existing: tc.existing,
 			})
-			i := slices.IndexFunc(got.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == have.Name })
+			i := slices.IndexFunc(got.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == good.Name })
 			if all := got.Certificates[i].AllNames(); !slices.Equal(all, append(slices.Clone(names), tc.last)) {
 				t.Errorf("the certificate has %d names, and the last one is %s, want %s", len(all), all[len(all)-1], tc.last)
 			}
@@ -455,6 +464,9 @@ func TestBuildPlanNeverLosesANameInUse(t *testing.T) {
 					routed[name] = true
 				}
 			}
+			for _, skipped := range first.Skipped {
+				routed[skipped.Host] = true
+			}
 
 			for _, cert := range first.Certificates {
 				names := cert.AllNames()
@@ -463,12 +475,11 @@ func TestBuildPlanNeverLosesANameInUse(t *testing.T) {
 				}
 				have := certificates[cert.Name]
 				soon := !have.RenewalTime.After(clock.Add(time.Hour))
-				full := len(names) == domain.MaxDNSNamesPerCertificate
 				for _, name := range have.Issued {
 					if slices.Contains(names, name) || !inZones(name, cluster.zones) {
 						continue
 					}
-					if routed[name] && !full || !in.DiscoveryComplete || !soon {
+					if routed[name] || !in.DiscoveryComplete || !soon {
 						t.Fatalf("seed %d, pass %d: %s lost %s, which is in use", seed, pass, cert.Name, name)
 					}
 				}

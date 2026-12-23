@@ -146,10 +146,10 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 		}
 	}
 
-	// When there is not enough room, the routed ones matter more. What is planned comes
-	// before all of them, but a new name has to wait until the renewal.
+	// When there is not enough room, the routed ones matter more. A new name has to wait
+	// until one of them leaves, unless nobody can use the certificate any more.
 	first := shared(cert, have)
-	if mayLose {
+	if have.Gone && in.Now.After(have.NotAfter) {
 		first = len(cert.DNSNames)
 	}
 	kept = append(kept, unrouted...)
