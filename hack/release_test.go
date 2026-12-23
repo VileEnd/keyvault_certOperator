@@ -11,8 +11,8 @@ import (
 )
 
 // releaseStub stands in for every command that release.sh reaches the world with.
-// It is linked as curl, docker, gh, git, helm and make, answers from files in the
-// current directory, and writes down everything that would publish something.
+// It plays curl, docker, gh, git, helm and make, answers from files in the current
+// directory, and writes down everything that would publish something.
 const releaseStub = `#!/bin/sh
 name="${0##*/}"
 case "$name $*" in
@@ -53,33 +53,27 @@ esac
 `
 
 type release struct {
-	t         *testing.T
-	dir, path string
+	t             *testing.T
+	dir, programs string
 }
 
 // newReleases returns a function that prepares a checkout of version 1.2.3, of
-// which nothing is published yet.
+// which nothing is published yet. Call it before t.Parallel, see stubs.
 func newReleases(t *testing.T) func(*testing.T) release {
 	t.Helper()
 	script, err := os.ReadFile("release.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Written once, before anything runs, see TestConfirmCluster.
-	bin := t.TempDir()
-	stub := filepath.Join(bin, "stub")
-	if err := os.WriteFile(stub, []byte(releaseStub), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	programs := map[string]string{}
 	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make"} {
-		if err := os.Symlink(stub, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
+		programs[name] = releaseStub
 	}
+	dir := stubs(t, programs)
 
 	return func(t *testing.T) release {
 		t.Helper()
-		r := release{t: t, dir: t.TempDir(), path: bin}
+		r := release{t: t, dir: t.TempDir(), programs: dir}
 		for name, content := range map[string]string{
 			"hack/release.sh":                         string(script),
 			"charts/keyvault-certoperator/Chart.yaml": "name: x\nversion: 1.2.3\n",
@@ -98,7 +92,7 @@ func newReleases(t *testing.T) func(*testing.T) release {
 		if err := os.Mkdir(filepath.Join(r.dir, "bin"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(stub, filepath.Join(r.dir, "bin", "helm")); err != nil {
+		if err := os.Symlink(filepath.Join(dir, "helm"), filepath.Join(r.dir, "bin", "helm")); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -128,8 +122,7 @@ func (r release) read(name string) string {
 func (r release) run(step string, env ...string) (string, error) {
 	cmd := exec.Command("bash", "hack/release.sh", step)
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), "PATH="+r.path+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TAG=v1.2.3", "COMMIT=new", "GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
+	cmd.Env = append(withStubs(r.programs), "TAG=v1.2.3", "COMMIT=new", "GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
 		"DEFAULT_BRANCH=main", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=new",
 		"GITHUB_OUTPUT="+filepath.Join(r.dir, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(r.dir, "summary"))
 	cmd.Env = append(cmd.Env, env...)
@@ -147,6 +140,7 @@ func digestOf(manifest string) string {
 }
 
 func TestReleasePlan(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	tests := []struct {
@@ -181,7 +175,6 @@ func TestReleasePlan(t *testing.T) {
 			files: map[string]string{"registry/down": ""}, stopped: "ghcr.io answered 503"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,6 +204,7 @@ func TestReleasePlan(t *testing.T) {
 }
 
 func TestReleasePublish(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	const (
@@ -272,7 +266,6 @@ func TestReleasePublish(t *testing.T) {
 		}(), stopped: "more than one GitHub release"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -318,6 +311,7 @@ func TestReleasePublish(t *testing.T) {
 }
 
 func TestReleaseVerify(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	good := map[string]string{
@@ -340,7 +334,6 @@ func TestReleaseVerify(t *testing.T) {
 		{name: "another installer", files: map[string]string{"published/install.yaml": "other\n"}, fails: true},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

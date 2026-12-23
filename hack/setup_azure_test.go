@@ -116,18 +116,10 @@ func (a azure) setup(env ...string) (string, error) {
 }
 
 // newAzure returns a function that prepares a subscription where the operator was
-// never set up, apart from the given files. Call it before t.Parallel: nothing else
-// runs then, see TestConfirmCluster for why that matters.
+// never set up, apart from the given files. Call it before t.Parallel, see stubs.
 func newAzure(t *testing.T) func(*testing.T, map[string]string) azure {
 	t.Helper()
-	bin := t.TempDir()
-	stub := filepath.Join(bin, "az")
-	if err := os.WriteFile(stub, []byte(azStub), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(stub, filepath.Join(bin, "sleep")); err != nil {
-		t.Fatal(err)
-	}
+	programs := stubs(t, map[string]string{"az": azStub, "sleep": azStub})
 
 	return func(t *testing.T, given map[string]string) azure {
 		t.Helper()
@@ -146,8 +138,7 @@ func newAzure(t *testing.T) func(*testing.T, map[string]string) azure {
 				t.Fatal(err)
 			}
 		}
-		return azure{t: t, dir: dir, env: append(os.Environ(),
-			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		return azure{t: t, dir: dir, env: append(withStubs(programs),
 			"SUBSCRIPTION_ID=sub", "RESOURCE_GROUP=rg", "CLUSTER_NAME=blue", "KEYVAULT_NAME=my-vault")}
 	}
 }

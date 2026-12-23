@@ -21,6 +21,7 @@ esac
 `
 
 func TestDependabotAutomerge(t *testing.T) {
+	programs := stubs(t, map[string]string{"gh": ghStub})
 	t.Parallel()
 
 	const (
@@ -94,15 +95,9 @@ func TestDependabotAutomerge(t *testing.T) {
 		{name: "it still is", ecosystem: "go_modules", kind: patch, merging: true},
 	}
 
-	// Written once, before anything runs, see TestConfirmCluster.
-	stubs := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubs, "gh"), []byte(ghStub), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	run := func(answers, ecosystem, kind string) (string, []string, error) {
 		cmd := exec.Command("bash", "dependabot-automerge.sh")
-		cmd.Env = append(os.Environ(), "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
-			"ANSWERS="+answers, "PR=7", "HEAD=abc", "ECOSYSTEM="+ecosystem, "UPDATE_TYPE="+kind,
+		cmd.Env = append(withStubs(programs), "ANSWERS="+answers, "PR=7", "HEAD=abc", "ECOSYSTEM="+ecosystem, "UPDATE_TYPE="+kind,
 			"GITHUB_SERVER_URL=https://github.com", "GITHUB_REPOSITORY=O/Repo", "GITHUB_REPOSITORY_OWNER=O",
 			"GITHUB_STEP_SUMMARY="+filepath.Join(answers, "summary"))
 		out, err := cmd.CombinedOutput()

@@ -24,6 +24,7 @@ esac
 // CI keeps bin/ between runs. A new version in go.mod or tools/go.mod has to win
 // over the program that is already there, or an update looks tested and is not.
 func TestANewVersionReplacesTheTool(t *testing.T) {
+	programs := stubs(t, map[string]string{"go": goStub})
 	t.Parallel()
 
 	tests := []struct{ tool, file, module string }{
@@ -34,12 +35,6 @@ func TestANewVersionReplacesTheTool(t *testing.T) {
 		{"helm3", "tools/go.mod", "helm.sh/helm/v3"},
 		{"kustomize", "tools/go.mod", "sigs.k8s.io/kustomize/kustomize/v5"},
 		{"setup-envtest", "go.mod", "sigs.k8s.io/controller-runtime"},
-	}
-
-	// Written once, before anything runs, see TestConfirmCluster.
-	stubs := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubs, "go"), []byte(goStub), 0o700); err != nil {
-		t.Fatal(err)
 	}
 
 	for _, tc := range tests {
@@ -64,7 +59,7 @@ func TestANewVersionReplacesTheTool(t *testing.T) {
 				t.Helper()
 				cmd := exec.Command("make", tc.tool)
 				cmd.Dir = dir
-				cmd.Env = append(os.Environ(), "MAKEFLAGS=", "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+				cmd.Env = append(withStubs(programs), "MAKEFLAGS=")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("make %s: %v\n%s", tc.tool, err, out)
 				}
