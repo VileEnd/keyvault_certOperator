@@ -382,24 +382,27 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	}
 
 	// "b.com" sorts before both, so truncating the sorted plan would drop
-	// "wildcard-z-com" -- the certificate the cluster is already serving.
-	plan, err := domain.BuildPlan(domain.PlanInput{
-		Zones:              []string{"m.com", "z.com", "b.com"},
-		MaxCertificates:    cap,
-		IssueZoneWildcards: true,
-		Existing:           []domain.ExistingCertificate{{Name: issued[0]}, {Name: issued[1]}},
-	})
-	if err != nil {
-		t.Fatalf("BuildPlan: %v", err)
-	}
+	// "wildcard-z-com" -- the certificate the cluster is already serving. It may be
+	// serving one that was pruned as well.
+	for _, last := range []domain.ExistingCertificate{{Name: issued[1]}, left(issued[1], "*.z.com")} {
+		plan, err := domain.BuildPlan(domain.PlanInput{
+			Zones:              []string{"m.com", "z.com", "b.com"},
+			MaxCertificates:    cap,
+			IssueZoneWildcards: true,
+			Existing:           []domain.ExistingCertificate{{Name: issued[0]}, last},
+		})
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
 
-	got := requestNames(plan.Certificates)
-	if !reflect.DeepEqual(got, issued) {
-		t.Errorf("certificates = %v, want the already-issued %v", got, issued)
-	}
-	want := []domain.SkippedHost{{Host: "*.b.com", Reason: domain.ReasonMaxCertificates}}
-	if !reflect.DeepEqual(plan.Skipped, want) {
-		t.Errorf("skipped = %+v, want %+v", plan.Skipped, want)
+		got := requestNames(plan.Certificates)
+		if !reflect.DeepEqual(got, issued) {
+			t.Errorf("certificates = %v, want the already-issued %v", got, issued)
+		}
+		want := []domain.SkippedHost{{Host: "*.b.com", Reason: domain.ReasonMaxCertificates}}
+		if !reflect.DeepEqual(plan.Skipped, want) {
+			t.Errorf("skipped = %+v, want %+v", plan.Skipped, want)
+		}
 	}
 }
 
@@ -438,16 +441,23 @@ func requestNames(certs []domain.CertificateRequest) []string {
 // names the request is refused and the whole zone stops renewing.
 func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 	t.Parallel()
-	served := []string{"*.shop.x.com", "*.zz-last.x.com"}
+	inUse := []string{"*.shop.x.com", "*.zz-last.x.com"}
 	hosts := []string{"a.shop.x.com", "a.zz-last.x.com", "x.com", "a.x.com"}
+	var flood []string
 	for i := range 150 {
+		flood = append(flood, fmt.Sprintf("*.flood-%03d.x.com", i))
 		hosts = append(hosts, fmt.Sprintf("a.flood-%03d.x.com", i))
 	}
 
-	for _, have := range []domain.ExistingCertificate{{Name: "wildcard-x-com", DNSNames: served}, left("wildcard-x-com", served...)} {
+	for _, existing := range [][]domain.ExistingCertificate{
+		{{Name: "wildcard-x-com", DNSNames: inUse}},
+		{left("wildcard-x-com", inUse...)},
+		// The others have had certificates as well, but nobody has needed those lately.
+		{required(served("wildcard-x-com", inUse...)), served("wildcard-flood-x-com", flood...)},
+		{served("wildcard-x-com", inUse...), left("wildcard-flood-x-com", flood...)},
+	} {
 		plan, err := domain.BuildPlan(domain.PlanInput{
-			Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10,
-			Existing: []domain.ExistingCertificate{have},
+			Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, Existing: existing,
 		})
 		if err != nil {
 			t.Fatalf("BuildPlan: %v", err)
@@ -462,7 +472,7 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 
 		// What is already served keeps its place. "*.zz-last.x.com" sorts after
 		// every flood name, so a cap that simply truncated would have dropped it.
-		for _, want := range append([]string{"*.x.com", "x.com"}, served...) {
+		for _, want := range append([]string{"*.x.com", "x.com"}, inUse...) {
 			if !slices.Contains(names, want) {
 				t.Errorf("%q was dropped from the certificate", want)
 			}

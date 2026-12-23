@@ -38,7 +38,7 @@ const (
 	// OrphanPrune deletes the cert-manager Certificate and the sync resource, once
 	// Key Vault holds the certificates that are now planned for its hostnames.
 	// The Key Vault certificate itself is never deleted under either policy, and as
-	// long as the Secret exists, no other certificate gets the name.
+	// long as the Secret exists, no other certificate of this policy gets the name.
 	OrphanPrune OrphanPolicy = "Prune"
 )
 

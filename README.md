@@ -238,7 +238,8 @@ Operational notes:
   lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
   it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
-  policy; those that no `Certificate` names any more are leftovers:
+  policy; those that no `Certificate` names any more are leftovers. Each still
+  reserves its name, so delete one only if no listener uses that name:
 
   ```bash
   kubectl get secret -n <certificateNamespace> -l certsync.vileend.io/policy=<policy>

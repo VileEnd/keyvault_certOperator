@@ -42,3 +42,7 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 | `azure.allowedVaults: ["my-vault"]` | A sync resource that sends a certificate, with its private key, to [somebody else's vault](docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to). |
 | `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
 | The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. The setup script assigns this role from 0.2.0 on. In Terraform, set `use_import_only_role = true`. |
+
+Let nobody else write into the `certificateNamespace` of a policy. Whoever may create
+Secrets, Certificates or sync resources there decides which names the certificates get,
+and so what they replace in Key Vault.

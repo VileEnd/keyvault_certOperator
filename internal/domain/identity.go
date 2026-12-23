@@ -69,8 +69,10 @@ func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate
 				continue
 			}
 			matches = append(matches, match{cert: i, name: have.Name, rank: []int64{
-				unless(have.Covers == cert.Covers),
+				// The last list comes first, because people were told to use what is on it. An
+				// older version may have given another one the name since this was written down.
 				int64(standing(have)),
+				unless(have.Covers == cert.Covers),
 				-lastUse,
 				unless(have.Name == cert.Name),
 				int64(-shared(cert, have)),
