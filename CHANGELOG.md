@@ -18,7 +18,9 @@ It tells you when something is wrong, and where to look.
 - **The alerts name the right resource.** They printed the namespace of the operator
   instead of the one the resource is in.
 - **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
-  it under another job name than the chart's, this critical alert never went away.
+  it under another job name than the chart's, this critical alert never went away. It
+  looks at `controller_runtime_max_concurrent_reconciles`, so let that metric through if
+  your scraper filters.
 - **A new pod no longer turns an alert about expiry or a stale sync into two,** and does
   not make it wait from the beginning again. These alerts lose the labels `pod` and
   `instance`.
