@@ -173,7 +173,7 @@ for a commented example.
 |---|---|---|
 | `zones` | — | **Required allowlist.** Nothing outside these zones is ever issued. |
 | `maxCertificates` | `10` | Overflow is reported in status, not issued. |
-| *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`, and names already issued keep their place. |
+| *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`. Names already issued keep their place, so a new one may have to wait for the next renewal. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
 | `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
 | `discovery.gateways` | `true` | Gateway listener hostnames. The same goes for them. See below. |
