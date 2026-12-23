@@ -61,6 +61,9 @@ type LeafOptions struct {
 	NotBefore time.Time
 	NotAfter  time.Time
 	KeyType   KeyType
+	// SubjectSerial is the serialNumber attribute of the subject, which is not
+	// the serial number of the certificate.
+	SubjectSerial string
 }
 
 // NewRootCA creates a self-signed certificate authority.
@@ -111,7 +114,7 @@ func (a *Authority) Issue(t *testing.T, opts LeafOptions) *Leaf {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial(t),
-		Subject:               pkix.Name{CommonName: cn},
+		Subject:               pkix.Name{CommonName: cn, SerialNumber: opts.SubjectSerial},
 		DNSNames:              opts.DNSNames,
 		NotBefore:             opts.NotBefore,
 		NotAfter:              opts.NotAfter,

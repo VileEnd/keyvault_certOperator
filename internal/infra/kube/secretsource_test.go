@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	"github.com/cert-manager/cert-manager/pkg/util/pki"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -147,6 +149,68 @@ func TestSecretSourceKeepsNotFoundDetectable(t *testing.T) {
 	// The message should point at the most common cause of an "invisible" Secret.
 	if !contains(err.Error(), "certsync.vileend.io/managed") {
 		t.Errorf("err = %q, want it to mention the managed label", err)
+	}
+}
+
+// With the annotation cert-manager.io/issue-temporary-certificate, cert-manager
+// fills the Secret with a certificate of its own until the real one is issued.
+func TestSecretSourceTreatsATemporaryCertificateAsNotIssued(t *testing.T) {
+	t.Parallel()
+	const issuer, serial = "cert-manager.local", "1234567890"
+	names := []string{"*.x.com"}
+	normal := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{DNSNames: names})
+	normalWithSerial := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{DNSNames: names, SubjectSerial: serial})
+	privateCA := testutil.NewRootCA(t, issuer)
+	fromPrivateCA := privateCA.Issue(t, testutil.LeafOptions{DNSNames: names})
+	olderTemporary := privateCA.Issue(t, testutil.LeafOptions{DNSNames: names, SubjectSerial: serial})
+
+	// The real thing, so that a cert-manager which marks it differently fails here.
+	temporary, err := pki.GenerateLocallySignedTemporaryCertificate(
+		&cmapi.Certificate{Spec: cmapi.CertificateSpec{CommonName: names[0], DNSNames: names}},
+		normal.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// What cert-manager writes about where a certificate came from.
+	issued := map[string]string{cmapi.CertificateNameKey: "wildcard", cmapi.IssuerNameAnnotationKey: "letsencrypt"}
+	noIssuer := map[string]string{cmapi.CertificateNameKey: "wildcard"}
+
+	tests := []struct {
+		name        string
+		certPEM     []byte
+		key         *testutil.Leaf
+		annotations map[string]string
+		temporary   bool
+	}{
+		{"temporary", temporary, normal, noIssuer, true},
+		{"temporary, from before cert-manager 1.13", olderTemporary.LeafOnlyPEM(t), olderTemporary, issued, true},
+		{"issued by a private CA of that name", fromPrivateCA.CertPEM(t), fromPrivateCA, issued, false},
+		{"put there by hand, from a private CA of that name", fromPrivateCA.CertPEM(t), fromPrivateCA, nil, false},
+		{"a normal one with that serial number", normalWithSerial.CertPEM(t), normalWithSerial, issued, false},
+		{"a normal one whose issuer cert-manager does not name", normal.CertPEM(t), normal, noIssuer, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			secret := newSecret(corev1.SecretTypeTLS, map[string][]byte{
+				corev1.TLSCertKey: tc.certPEM, corev1.TLSPrivateKeyKey: tc.key.KeyPEM(t, testutil.PKCS8),
+			})
+			secret.Annotations = tc.annotations
+			client := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(secret).Build()
+
+			_, err := kube.NewSecretSource(client).Load(t.Context(), secretRef())
+			if !tc.temporary {
+				if err != nil {
+					t.Errorf("Load: %v, want the certificate", err)
+				}
+				return
+			}
+			// The same signal as for a Secret that is not there yet.
+			if !apierrors.IsNotFound(err) || !contains(err.Error(), "temporary certificate") {
+				t.Errorf("err = %v, want a not-found error that names the temporary certificate", err)
+			}
+		})
 	}
 }
 
