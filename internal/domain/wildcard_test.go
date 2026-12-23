@@ -454,7 +454,7 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 		{left("wildcard-x-com", inUse...)},
 		// The others have had certificates as well, but nobody has needed those lately.
 		{required(served("wildcard-x-com", inUse...)), served("wildcard-flood-x-com", flood...)},
-		{served("wildcard-x-com", inUse...), left("wildcard-flood-x-com", flood...)},
+		{left("wildcard-flood-x-com", append(flood, inUse...)...), served("wildcard-x-com", inUse...)},
 	} {
 		plan, err := domain.BuildPlan(domain.PlanInput{
 			Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, Existing: existing,
