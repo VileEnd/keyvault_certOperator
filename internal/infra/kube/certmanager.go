@@ -214,7 +214,8 @@ func Readiness(cert *cmapi.Certificate) *metav1.Condition {
 	if failed := cert.Status.LastFailureTime; failed != nil {
 		out.Message += "; the last attempt failed at " + failed.UTC().Format(time.RFC3339)
 		if issuing := condition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.Status == cmmeta.ConditionFalse {
-			out.Message += ": " + issuing.Message
+			// The CA's words, and a command may follow. In quotes both stay apart.
+			out.Message += fmt.Sprintf(": %q", issuing.Message)
 		}
 	}
 	return out

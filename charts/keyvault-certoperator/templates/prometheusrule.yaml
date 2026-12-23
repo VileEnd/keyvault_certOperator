@@ -1,9 +1,10 @@
 {{- if and (.Values.metrics).enabled (.Values.metrics.prometheusRule).enabled }}
 {{- /*
 Every pod that is scraped can put any text into a label, and people paste the commands
-below into a shell. So nothing gets into an alert that cannot be part of a name.
+below into a shell. So nothing gets into an alert that cannot be part of a name, and a
+"-" at the start, which would make it an option of the command, does not either.
 */}}
-{{- $clean := `| reReplaceAll "[^a-zA-Z0-9._-]" "_" }}` }}
+{{- $clean := `| reReplaceAll "^-|[^a-zA-Z0-9._-]" "_" }}` }}
 {{- $name := printf "{{ $labels.name %s" $clean }}
 {{- $certificate := printf "{{ $labels.certificate %s" $clean }}
 {{- $policy := printf "{{ $labels.policy %s" $clean }}

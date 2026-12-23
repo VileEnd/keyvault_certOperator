@@ -180,7 +180,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-There is on the way from 0.4.0 to anything older, and from 0.2.0 to 0.1.x.
+So far there is for every step from 0.4.0 down to 0.1.x.
 
 ## Check afterwards
 

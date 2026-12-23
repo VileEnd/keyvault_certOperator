@@ -36,16 +36,13 @@ func TestNoLogLevelShowsAPrivateKey(t *testing.T) {
 	}
 
 	for _, level := range []string{"7", "8", "10", "300"} {
-		var out strings.Builder
-		flags := flag.NewFlagSet("", flag.ContinueOnError)
-		options := zap.Options{DestWriter: &out}
-		options.BindFlags(flags)
-		if err := flags.Parse([]string{"--zap-log-level=" + level}); err != nil {
+		options, err := parseFlags(flag.NewFlagSet("", flag.ContinueOnError), []string{"--zap-log-level=" + level})
+		if err != nil {
 			t.Fatal(err)
 		}
-		limitLogLevel(flags)
-
-		log := zap.New(zap.UseFlagOptions(&options))
+		var out strings.Builder
+		options.DestWriter = &out
+		log := zap.New(zap.UseFlagOptions(options))
 		if _, err := client.CoreV1().Secrets("certs").Get(logf.IntoContext(t.Context(), log), "tls", metav1.GetOptions{}); err != nil {
 			t.Fatal(err)
 		}

@@ -3,6 +3,7 @@ package v1alpha1_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"sigs.k8s.io/yaml"
@@ -10,8 +11,14 @@ import (
 
 // kubectl shows a date as the time that has passed since then, and one that is still
 // to come as "<invalid>". So every valid certificate had an invalid expiry.
-func TestColumnsShowOnlyThePastAsAge(t *testing.T) {
+func TestColumns(t *testing.T) {
 	t.Parallel()
+	want := map[string][]string{
+		"certsync.vileend.io_keyvaultcertificatesyncs.yaml": {"Vault Certificate", "Ready", "Not After", "Age", "Reason"},
+		"certsync.vileend.io_wildcardcertificatepolicies.yaml": {
+			"Zones", "Certificates", "Hosts", "Ready", "Age", "Certs Ready", "Reason", "Skipped",
+		},
+	}
 	files, err := filepath.Glob("../../config/crd/bases/*.yaml")
 	if err != nil || len(files) != 2 {
 		t.Fatalf("found %v, %v; want the CRDs of both kinds", files, err)
@@ -32,13 +39,15 @@ func TestColumnsShowOnlyThePastAsAge(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, version := range crd.Spec.Versions {
-			if len(version.AdditionalPrinterColumns) == 0 {
-				t.Errorf("%s has no columns", file)
-			}
+			var names []string
 			for _, column := range version.AdditionalPrinterColumns {
+				names = append(names, column.Name)
 				if column.Type == "date" && column.JSONPath != ".metadata.creationTimestamp" {
 					t.Errorf("%s: column %q shows %s as a date", filepath.Base(file), column.Name, column.JSONPath)
 				}
+			}
+			if want := want[filepath.Base(file)]; !slices.Equal(names, want) {
+				t.Errorf("%s has the columns %q, want %q", filepath.Base(file), names, want)
 			}
 		}
 	}

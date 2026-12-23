@@ -91,6 +91,10 @@ func updateStatus(ctx context.Context, c client.Client, obj client.Object) error
 	return nil
 }
 
+// maxConditionMessage is the most that the API server takes. It refuses a status with a
+// longer message as a whole.
+const maxConditionMessage = 32768
+
 func setCondition(conditions *[]metav1.Condition, conditionType, reason, message string,
 	status metav1.ConditionStatus, generation int64,
 ) {
@@ -100,7 +104,7 @@ func setCondition(conditions *[]metav1.Condition, conditionType, reason, message
 		Type:               conditionType,
 		Status:             status,
 		Reason:             reason,
-		Message:            message,
+		Message:            shorten(message, maxConditionMessage),
 		ObservedGeneration: generation,
 	})
 }

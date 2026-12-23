@@ -2,6 +2,7 @@
 package azure
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -114,11 +115,9 @@ func parseAddress(nameOrURL string, cloud Cloud) (address, error) {
 
 	if strings.Contains(value, "://") {
 		parsed, err := url.Parse(value)
-		if err != nil {
-			return address{}, fmt.Errorf("parsing key vault URL %q: %w", value, err)
-		}
-		if parsed.Scheme != "https" || parsed.Host == "" {
-			return address{}, fmt.Errorf("key vault URL %q must be an https URL with a host", value)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			// The URL can hold a password, and the error of Parse repeats it.
+			return address{}, errors.New("the key vault URL must look like https://my-vault.vault.azure.net")
 		}
 		// The host has to actually be a Key Vault. Without this the field
 		// accepts any https URL, so anyone able to write the resource could
@@ -131,9 +130,8 @@ func parseAddress(nameOrURL string, cloud Cloud) (address, error) {
 		// and is not necessarily set alongside an explicit URL.
 		name, suffix, ok := splitVaultHost(parsed.Hostname())
 		if !ok {
-			return address{}, fmt.Errorf(
-				"key vault URL %q does not name a Key Vault host; expected one ending in %s",
-				value, strings.Join(slices.Sorted(maps.Values(vaultSuffixes)), ", "))
+			return address{}, fmt.Errorf("%q in the key vault URL is no Key Vault host; expected one ending in %s",
+				parsed.Hostname(), strings.Join(slices.Sorted(maps.Values(vaultSuffixes)), ", "))
 		}
 		port := parsed.Port()
 		if port == "443" {

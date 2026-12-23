@@ -928,7 +928,7 @@ func TestASyncKeepsTheNameItHas(t *testing.T) {
 
 	for current, want := range map[string]string{"": "a-x-com", "shop-x-com": "shop-x-com"} {
 		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "by-hand", Name: "keeps-" + want}}
-		sync.Spec.KeyVault.Name = "my-vault"
+		sync.Spec.KeyVault.Name, sync.Spec.Source.SecretRef.Name = "my-vault", "any"
 		sync.Status.CertificateName = current
 		c, vault := newCluster(t, interceptor.Funcs{}, sync), &emptyVault{}
 		r := &KeyVaultCertificateSyncReconciler{

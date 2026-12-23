@@ -181,6 +181,17 @@ func TestGeneratedSyncPolicy(t *testing.T) {
 	}
 }
 
+// The API server refuses a status with a longer message, and the resource then goes on
+// saying what it said before. A proxy between here and Key Vault can answer with a page.
+func TestAMessageFitsIntoACondition(t *testing.T) {
+	t.Parallel()
+	var conditions []metav1.Condition
+	setFalse(&conditions, v1alpha1.ConditionReady, ReasonVaultError, strings.Repeat("x", 40_000), 1)
+	if got := len(conditions[0].Message); got != 32768 {
+		t.Errorf("the message has %d bytes, want 32768", got)
+	}
+}
+
 func TestShortenKeepsAnEventWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"", "short", strings.Repeat("x", maxEventNote)} {

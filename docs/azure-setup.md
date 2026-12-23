@@ -76,8 +76,8 @@ This needs v0.2.0 or newer. Older versions of the module know neither
 - **`use_import_only_role`** creates a role of its own, because
   [every built-in one](#the-operators-role) that can import can also delete. For
   that you need Owner or User Access Administrator on the vault. On an existing
-  installation, switching replaces the role assignment: Key Vault refuses the
-  operator for some minutes, and it tries again until the new role works.
+  installation, [switch in two steps](../terraform/README.md#which-role). Key Vault
+  refuses the operator for some minutes, and it tries again until the new role works.
 - **`grant_application_gateway_access`** is needed when the same configuration
   creates the gateway's identity. Without it the first plan stops with
   `Invalid count argument`.

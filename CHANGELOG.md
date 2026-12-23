@@ -51,7 +51,7 @@ with `Prune` it deletes the one that your listener uses.
 It tells you when something is wrong, and where to look.
 
 **Do you use the chart's alerts?** If something is broken already, the first ones fire
-about six minutes after the upgrade, and the last ones after about an hour.
+about six minutes after the upgrade, and the last ones within two hours.
 
 **New**
 
@@ -91,11 +91,16 @@ about six minutes after the upgrade, and the last ones after about an hour.
   write whole Secrets into its log. The flag now stops at 7. The chart had no value for
   it, so this only concerns you if you patched it into the Deployment. If you did, renew
   the certificates with new keys.
+- **Messages do not repeat what they should not.** The error about a wrong `vaultURL`
+  showed the whole address, with a password if there was one in it. And a sync could
+  bring any text into its message through `secretRef.name`. A name that no Secret can
+  have is now `SourceInvalid`, without the name.
 
 **Fixed: status**
 
 - **Ready no longer stays True while Key Vault cannot be reached.** A pass that ran out
-  of time could not write its result either.
+  of time could not write its result, and neither could one with a very long error, such
+  as the page of a proxy.
 - **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
   certificate.
 - **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
@@ -134,6 +139,7 @@ about six minutes after the upgrade, and the last ones after about an hour.
   `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
   never log in there. It now means the same vault as the plain name, and so does an
   entry in `allowedVaults`. A private endpoint only changes DNS, so the name is enough.
+  A `vaultURL` that ends in `:443` had the same problem, and works as well.
 - **An import is sent again only when Key Vault is throttling.** After a server error or
   a lost connection it was sent up to three more times, although Key Vault may have
   stored it already. Each of them could add a version, and a version stays for good.
@@ -151,6 +157,10 @@ about six minutes after the upgrade, and the last ones after about an hour.
   orders no certificates. Before, the operator tried it again and again.
 - The event about a mistake in a policy has the reason `ConfigInvalid`, like its
   condition. It was `DiscoveryFailed`.
+
+**Before you go back to 0.2.0 or older**, replace a `vaultURL` with `vaultcore`,
+`privatelink.vaultcore` or `:443` in it by `keyVault.name`. Older versions cannot log in
+there, so nothing would renew the certificates in Key Vault.
 
 ## 0.2.0
 
