@@ -249,7 +249,7 @@ manage certificates yourself.
 | Field | Default | Notes |
 |---|---|---|
 | `source.secretRef.name` | — | A `kubernetes.io/tls` Secret in the **same namespace**. |
-| `keyVault.name` / `keyVault.vaultURL` | — | Exactly one. `vaultURL` for sovereign clouds or private endpoints. |
+| `keyVault.name` / `keyVault.vaultURL` | — | Exactly one. The name is right with a private endpoint too, which only changes DNS. `vaultURL` names the cloud as well. |
 | `keyVault.certificateName` | derived | Derived from the SANs, e.g. `*.x.com` → `wildcard-x-com`. Once chosen, it stays as long as one of the SANs leads to it. |
 | `syncPolicy.resyncInterval` | `1h` | Catches drift applied to Key Vault out of band. At least `1m`. A value that cannot be read, such as `1d`, counts as `1h` and causes a Warning event. |
 | `syncPolicy.pkcs12Profile` | `legacy` | `legacy`, `passwordless` or `modern`. |

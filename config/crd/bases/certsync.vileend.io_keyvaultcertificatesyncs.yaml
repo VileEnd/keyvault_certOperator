@@ -94,15 +94,17 @@ spec:
                     type: string
                   name:
                     description: |-
-                      Name is the Key Vault's short name, resolved against Cloud. Mutually
+                      Name is the Key Vault's short name, resolved against Cloud. It is also right
+                      for a vault with a private endpoint, which only changes DNS. Mutually
                       exclusive with VaultURL.
                     maxLength: 24
                     minLength: 3
                     type: string
                   vaultURL:
                     description: |-
-                      VaultURL is the vault's full base URL. Use this for sovereign clouds or a
-                      private endpoint. Mutually exclusive with Name.
+                      VaultURL is the vault's full base URL, such as
+                      https://my-vault.vault.azure.net. It names the vault and its cloud at once.
+                      Mutually exclusive with Name.
                     pattern: ^https://.+$
                     type: string
                 type: object

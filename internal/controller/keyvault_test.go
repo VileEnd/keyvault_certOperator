@@ -77,10 +77,12 @@ func TestApplyOutcomeReportsEveryWarning(t *testing.T) {
 // oneVault is a Key Vault with one certificate in it. A test says what it holds.
 type oneVault struct {
 	holds   domain.VaultSnapshot
+	reads   int
 	imports int
 }
 
 func (v *oneVault) Snapshot(context.Context, app.VaultRef) (domain.VaultSnapshot, error) {
+	v.reads++
 	return v.holds, nil
 }
 
@@ -113,6 +115,20 @@ func tlsSecret(t *testing.T, leaf *testutil.Leaf) *corev1.Secret {
 	}
 }
 
+// syncOf is a resource that syncs the Secret certs/tls to vaultURL.
+func syncOf(vaultURL string) *v1alpha1.KeyVaultCertificateSync {
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: "sync"}}
+	sync.Spec.Source.SecretRef.Name = "tls"
+	sync.Spec.KeyVault.VaultURL = vaultURL
+	return sync
+}
+
+func (c *cluster) syncsTo(vault *oneVault) *KeyVaultCertificateSyncReconciler {
+	return &KeyVaultCertificateSyncReconciler{
+		Client: c, Recorder: c.recorder, Source: kube.NewSecretSource(c), Vault: vault, Clock: app.RealClock{},
+	}
+}
+
 // What one pass writes to status is what the next one compares Key Vault with.
 func TestASyncTellsWhatHappenedInKeyVaultSinceTheLastPass(t *testing.T) {
 	t.Parallel()
@@ -120,14 +136,10 @@ func TestASyncTellsWhatHappenedInKeyVaultSinceTheLastPass(t *testing.T) {
 	options := testutil.LeafOptions{DNSNames: []string{"*.x.com"}, NotAfter: time.Now().Add(90 * 24 * time.Hour)}
 	ours, theirs, renewed := ca.Issue(t, options), ca.Issue(t, options), ca.Issue(t, options)
 
-	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: "sync"}}
-	sync.Spec.Source.SecretRef.Name = "tls"
-	sync.Spec.KeyVault.Name = "my-vault"
+	sync := syncOf("https://my-vault.vault.azure.net")
 	c := newCluster(t, interceptor.Funcs{}, sync, tlsSecret(t, ours))
 	vault := &oneVault{}
-	syncs := &KeyVaultCertificateSyncReconciler{
-		Client: c, Recorder: c.recorder, Source: kube.NewSecretSource(c), Vault: vault, Clock: app.RealClock{},
-	}
+	syncs := c.syncsTo(vault)
 
 	steps := []struct {
 		name    string
@@ -171,5 +183,30 @@ func TestASyncTellsWhatHappenedInKeyVaultSinceTheLastPass(t *testing.T) {
 		if got := strings.Join(warned, " "); got != step.event {
 			t.Errorf("%s: warned about %q, want %q", step.name, got, step.event)
 		}
+	}
+}
+
+// Every try would end in the same failure, so the resource says what is wrong with
+// it, and nothing is asked.
+func TestASyncRefusesAnAddressThatNoVaultHas(t *testing.T) {
+	t.Parallel()
+	sync := syncOf("https://my-vault.westeurope.vault.azure.net")
+	leaf := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}})
+	c := newCluster(t, interceptor.Funcs{}, sync, tlsSecret(t, leaf))
+	vault := &oneVault{}
+
+	key := client.ObjectKeyFromObject(sync)
+	if _, err := c.syncsTo(vault).Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Errorf("Reconcile: %v, want no retry", err)
+	}
+	if err := c.Get(t.Context(), key, sync); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != ReasonConfigInvalid {
+		t.Errorf("Ready = %+v, want False because of %s", ready, ReasonConfigInvalid)
+	}
+	if vault.reads != 0 {
+		t.Errorf("Key Vault was asked %d times, want never", vault.reads)
 	}
 }

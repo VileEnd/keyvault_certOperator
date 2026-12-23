@@ -140,7 +140,7 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 func (r *KeyVaultCertificateSyncReconciler) sync(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) (app.SyncOutcome, error) {
-	vaultURL, err := azure.VaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
+	vaultURL, err := azure.ResourceVaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.SyncOutcome{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)
 	}

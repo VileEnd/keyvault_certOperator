@@ -238,15 +238,18 @@ allowlist entry resolves to a host no resource can ever match, and
 `ErrVaultNotAllowed` is deliberately not retryable, so every certificate fails
 permanently with `ConfigInvalid`.
 
-A resource may still override it — `spec.keyVault.cloud` wins where it is set —
-and `spec.keyVault.vaultURL` bypasses the question entirely, which is what a
-private endpoint needs anyway.
+A resource may still override it: `spec.keyVault.cloud` wins where it is set, and
+`spec.keyVault.vaultURL` names the cloud itself.
 
 ### Networking
 
 If the vault has network ACLs, add the gateway's subnet **explicitly** — with
 the `Microsoft.KeyVault` service endpoint — or use a private endpoint with the
 `privatelink.vaultcore.azure.net` zone linked.
+
+A private endpoint only changes where the vault's name leads to. The name stays, so
+`keyVault.name` and `allowedVaults` are the same with and without one. A URL that
+ends in `vaultcore.azure.net` counts as the same vault.
 
 Do not rely on the trusted-services bypass. Microsoft's own documentation
 disagrees with itself about whether Application Gateway qualifies, and the more
@@ -365,6 +368,10 @@ and cert-manager has no knowledge of this operator.
 The vault is outside `azure.allowedVaults`. Either the resource names the wrong
 vault, or the allowlist is missing one the identity legitimately holds a role
 on. The condition message names both the vault requested and the permitted set.
+
+If the message is about the name or the URL itself, no vault can have that address.
+It is `https://<name>.vault.azure.net`, or the host of your cloud, and the name has
+3 to 24 letters, digits and hyphens.
 
 ### A resource reports VaultCertificateNotOwned
 
