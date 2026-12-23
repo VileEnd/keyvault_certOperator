@@ -126,7 +126,7 @@ echo "==> Clearing anything left by a previous run"
 # operator at a dead endpoint.
 clear_cluster
 
-CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.21.1}"
+CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-$(make -s print-CERT_MANAGER_VERSION)}"
 
 if [[ "${E2E_CERT_MANAGER:-0}" == "1" ]]; then
   echo "==> Installing cert-manager ${CERT_MANAGER_VERSION}"
@@ -160,16 +160,23 @@ GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-$(make -s print-GATEWAY_API_VERSION)
 # cannot open an informer for a type the API server does not serve, so the
 # Gateway and HTTPRoute watches are decided once at startup.
 echo "==> Installing Gateway API ${GATEWAY_API_VERSION} (standard channel)"
-$KUBECTL apply -f \
+# On the server's side, because the largest CRD hardly fits into the annotation
+# that kubectl would write otherwise. By force, because whoever installed it before
+# may have done it the other way.
+$KUBECTL apply --server-side --force-conflicts -f \
   "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml" >/dev/null
 $KUBECTL wait --for=condition=Established --timeout=120s \
   crd/gateways.gateway.networking.k8s.io crd/httproutes.gateway.networking.k8s.io >/dev/null
 
 echo "==> Installing CRDs"
 $KUBECTL apply -f config/crd/bases/ >/dev/null
-# The operator creates cert-manager Certificates. Only the CRD is needed; the
-# cert-manager controller itself is not exercised here.
-$KUBECTL apply -f test/testdata/crds/ >/dev/null
+if [[ "${E2E_CERT_MANAGER:-0}" != "1" ]]; then
+  # The operator creates cert-manager Certificates. Nothing issues them here, so
+  # their CRD is enough.
+  go mod download github.com/cert-manager/cert-manager
+  $KUBECTL apply -f \
+    "$(go list -m -f '{{.Dir}}' github.com/cert-manager/cert-manager)/deploy/crds/cert-manager.io_certificates.yaml" >/dev/null
+fi
 
 echo "==> Creating the operator's ServiceAccount and RBAC"
 $KUBECTL create namespace "$NAMESPACE" --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null

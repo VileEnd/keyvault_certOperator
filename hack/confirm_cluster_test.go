@@ -3,6 +3,7 @@
 package hack_test
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,17 +27,7 @@ esac 2>/dev/null
 // The guard stands between "make undeploy" and a live cluster. Every case that
 // is not clearly a cluster on this machine has to stop.
 func TestConfirmCluster(t *testing.T) {
-	write := func(t *testing.T, path, content string, mode os.FileMode) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(content), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Written before anything runs in parallel: a process that another test starts
-	// at the wrong moment holds it open for writing, and running it then fails with
-	// "text file busy".
-	stub := filepath.Join(t.TempDir(), "kubectl")
-	write(t, stub, kubectlStub, 0o700)
+	kubectl := filepath.Join(stubs(t, map[string]string{"kubectl": kubectlStub}), "kubectl")
 	t.Parallel()
 
 	const (
@@ -96,9 +87,12 @@ func TestConfirmCluster(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			write(t, filepath.Join(dir, "context"), "current\n", 0o600)
-			for name, content := range tc.answers {
-				write(t, filepath.Join(dir, name), content, 0o600)
+			answers := map[string]string{"context": "current\n"}
+			maps.Copy(answers, tc.answers)
+			for name, content := range answers {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			args := []string{"make undeploy"}
@@ -107,7 +101,7 @@ func TestConfirmCluster(t *testing.T) {
 			}
 			cmd := exec.Command("./confirm-cluster.sh", args...)
 			cmd.Env = append(os.Environ(),
-				"KUBECTL="+stub, "ANSWERS="+dir, "CLUSTER="+tc.cluster)
+				"KUBECTL="+kubectl, "ANSWERS="+dir, "CLUSTER="+tc.cluster)
 			out, err := cmd.CombinedOutput()
 
 			if tc.refused == "" {

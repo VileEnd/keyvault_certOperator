@@ -86,6 +86,9 @@ module "certoperator_identity" {
   location            = "westeurope"
   key_vault_id        = data.azurerm_key_vault.this.id
   oidc_issuer_url     = data.azurerm_kubernetes_cluster.this.oidc_issuer_url
+
+  # Only read and import. Without this the operator may also delete and purge.
+  use_import_only_role = true
 }
 ```
 
@@ -96,12 +99,11 @@ export SUBSCRIPTION_ID=... RESOURCE_GROUP=... CLUSTER_NAME=... KEYVAULT_NAME=...
 ./config/azure/setup.sh
 ```
 
-Either way you get a user-assigned managed identity, federated to the operator's
-ServiceAccount, holding **Key Vault Certificates Officer** scoped to the vault
-only. Set `USE_CUSTOM_ROLE=1` (or `use_import_only_role = true`) for the
-narrower import-only role in `config/azure/keyvault-import-only-role.json` — the
-built-in officer role also permits delete and purge, and there is no built-in
-import-only role.
+Either way you get a managed identity that trusts the operator's ServiceAccount. It
+may read and import certificates in this one vault, and nothing else. Azure has no
+built-in role that is so narrow, so both ways create one. For that you need Owner or
+User Access Administrator;
+[more about the role](docs/azure-setup.md#the-operators-role).
 
 The cluster needs `oidc_issuer_enabled` **and** `workload_identity_enabled`: set
 both explicitly, because the default depends on the cluster's version and mode.
@@ -355,6 +357,7 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 
 ```bash
 make test          # unit suites + envtest controller suite
+make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
 make lint
 make check-manifests   # fail if generated files drift
@@ -366,8 +369,10 @@ points at a cluster on this machine, because they can damage a live one. For any
 other cluster, name its context: `make undeploy CLUSTER=my-context`.
 
 You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
-Everything else — controller-gen, setup-envtest, golangci-lint, kustomize, helm —
-is installed into `./bin` on demand.
+Everything else is installed into `./bin` on demand. `tools/go.mod` names the
+versions of controller-gen, golangci-lint, govulncheck, kustomize and helm. Envtest,
+the Gateway API and cert-manager follow `go.mod`, so the tests use what the operator
+is built with.
 
 To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
 chart from `./charts/keyvault-certoperator`.
@@ -385,7 +390,7 @@ chart from `./charts/keyvault-certoperator`.
 | `test/e2e` | A real cluster, the real built binary, a real HTTPS Key Vault endpoint | a cluster (`make e2e`) |
 | `test/e2e` full stack | The above **plus cert-manager actually issuing** the certificate | a cluster + cert-manager (`make e2e-fullstack`) |
 | `test/e2e/install.sh` | The image, the chart and `install.yaml` as they get published, new and as an upgrade | Docker (`make test-install`) |
-| `hack` | The scripts that guard your cluster, set versions and publish releases | nothing |
+| `hack` | The scripts that guard your cluster, set versions, publish releases and judge updates, and the rules for the workflows | nothing |
 
 Everything except the controller and e2e suites runs with no cluster and no Azure
 account. The controller suite skips cleanly if the envtest binaries are missing,
@@ -473,6 +478,28 @@ Azure outage into a CrashLoopBackOff. And the hardened pod spec (`runAsNonRoot`,
 `readOnlyRootFilesystem`, no privilege escalation, the workload identity label) is
 really in effect.
 
+### Updates
+
+Dependabot raises the versions of modules, tools, images, actions and Terraform
+providers. Patch and minor updates merge by themselves once all required checks
+pass. The others are assigned to the owner:
+
+- Major versions.
+- GitHub Actions, once a month. An action runs with this repository's permissions,
+  so somebody has to look at it first.
+- A new minor version of controller-runtime or go-pkcs12, even if another module
+  brings it along. Both are below 1.0, where a minor version may change how the
+  operator behaves.
+- controller-gen, because it writes the CRDs. Run `make helm-manifests generate` on
+  that branch, read what changes, and commit it.
+
+`hack/dependabot-automerge.sh` decides this. Three versions are raised by hand in the
+`Makefile`: Kubernetes for envtest, k3s and Terraform.
+
+A vulnerability can become known without any change here. So CI also runs on `main`
+every Monday and Wednesday, and **Scan the newest release** checks every Thursday what
+people have installed. If that one fails, a new release is due.
+
 ### Cutting a release
 
 1. Run `make set-version VERSION=x.y.z`. It writes the version into the chart, the
@@ -481,10 +508,18 @@ really in effect.
 3. Merge both into `main`.
 4. In the Actions tab, run **Release** with the tag `vx.y.z`.
 
-The workflow runs the whole CI suite on that commit and builds the chart and the
-installer. Then it publishes: the image as `vx.y.z` and `x.y.z`, the chart, and
-last the tag and the GitHub release. At the end it checks all of it logged out,
-the way a user gets it.
+The workflow runs the whole CI suite on that commit and builds the chart, the
+installer and the image. It signs the image, and only then publishes: the image as
+`vx.y.z` and `x.y.z`, the chart, and last the tag and the GitHub release. At the end it
+checks all of it logged out, the way a user gets it.
+
+The signature exists from 0.2.0 on. It proves that this workflow built the image, and
+from which commit. Anybody can check it:
+
+```bash
+gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:vx.y.z \
+  --repo VileEnd/keyvault_certOperator
+```
 
 Each step first looks at what exists, and never overwrites anything. If a run
 fails, open it and choose **Re-run failed jobs**. A new run would take the newest

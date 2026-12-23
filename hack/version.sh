@@ -6,6 +6,7 @@
 # Usage: version.sh print          the version Chart.yaml declares
 #        version.sh set <x.y.z>    write a version everywhere
 #        version.sh check          fail if a place disagrees with Chart.yaml
+#        version.sh newest         the newest release
 #        version.sh upgrade-from   the releases an upgrade is tested from
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,6 +35,13 @@ with_version() {
   sed -E -e "s#($BEHIND)$VERSION#\1$1#g" -e "s#^( +newTag: ).*#\1v$1#" "$2"
 }
 
+# Prints the tags of all releases.
+releases() {
+  local tags
+  tags="$(git ls-remote --tags --refs origin 'v*')"
+  sed -nE 's#.*/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<<"$tags"
+}
+
 case "${1:-}" in
   print)
     current
@@ -60,18 +68,19 @@ case "${1:-}" in
     fi
     exit "$status"
     ;;
+  newest)
+    releases | sort -V | tail -n 1 | grep .
+    ;;
   upgrade-from)
     version="$(current)"
-    tags="$(git ls-remote --tags --refs origin 'v*')"
     # The oldest one we promise it for, and the one before this version.
     {
       echo v0.1.3
-      sed -nE 's#.*/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' <<<"$tags" |
-        sort -V - <(echo "v$version") | sed "/^v$version\$/,\$d" | tail -n 1
+      releases | sort -V - <(echo "v$version") | sed "/^v$version\$/,\$d" | tail -n 1
     } | sort -uV
     ;;
   *)
-    echo "Usage: version.sh print | set <x.y.z> | check | upgrade-from" >&2
+    echo "Usage: version.sh print | set <x.y.z> | check | newest | upgrade-from" >&2
     exit 1
     ;;
 esac

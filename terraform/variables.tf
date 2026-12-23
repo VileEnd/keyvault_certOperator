@@ -13,9 +13,12 @@ variable "key_vault_id" {
     Resource ID of an existing Key Vault. The role assignment is scoped to this
     vault and nothing wider -- never to the resource group or subscription.
 
-    The vault must have RBAC authorization enabled (enable_rbac_authorization =
-    true). With the legacy access-policy model these role assignments have no
-    effect and every import fails with a 403 that does not explain why.
+    The vault must use RBAC (rbac_authorization_enabled = true). With the legacy
+    access-policy model these role assignments have no effect and every import
+    fails with a 403 that does not explain why.
+
+    It has to be in the subscription of the azurerm provider that this module
+    gets. The cluster may be in another one.
   EOT
   type        = string
 
@@ -31,7 +34,8 @@ variable "oidc_issuer_url" {
     azurerm_kubernetes_cluster.this.oidc_issuer_url.
 
     The cluster needs oidc_issuer_enabled = true and workload_identity_enabled
-    = true. Neither is on by default.
+    = true. Set both explicitly: the default depends on the cluster's version and
+    mode.
   EOT
   type        = string
 
@@ -63,7 +67,7 @@ variable "service_account_name" {
     The default matches the Helm chart when the release is named
     keyvault-certoperator. The kustomize manifests under config/ create
     "keyvault-certoperator-controller-manager" instead. Pin it either way with
-    the service_account_name output, which is wired into helm_values.
+    the service_account_name output, which is wired into helm_values_yaml.
   EOT
   type        = string
   default     = "keyvault-certoperator"
@@ -71,16 +75,33 @@ variable "service_account_name" {
 
 variable "use_import_only_role" {
   description = <<-EOT
-    Create and assign a custom role carrying only certificates/import, instead
-    of the built-in Key Vault Certificates Officer.
+    Create and assign a custom role that can only read and import certificates,
+    instead of the built-in Key Vault Certificates Officer. Recommended.
 
-    Officer is the only built-in role that includes import, but it also grants
-    delete and purge, which this operator never uses. The custom role is the
-    true least privilege; it needs permission to create role definitions at the
-    subscription scope, which not every pipeline identity has.
+    Officer is the narrowest built-in role that includes import, but it also
+    grants delete and purge, which this operator never uses. Creating the custom
+    role needs Microsoft.Authorization/roleDefinitions/write on the vault, which
+    not every pipeline identity has.
+
+    It is off by default, because switching replaces the role assignment. Key
+    Vault then refuses the operator for a few minutes, and the operator tries
+    again until the new role works. On an existing installation, create the role
+    first: "Which role" in the README of this module says how.
   EOT
   type        = bool
   default     = false
+}
+
+variable "import_only_role_name" {
+  description = <<-EOT
+    Name of the custom role. Null means "Key Vault Certificate Importer
+    (<identity_name>)".
+
+    Azure allows a role name only once per tenant. Set this if you use the module
+    several times with the same identity_name, for example once per environment.
+  EOT
+  type        = string
+  default     = null
 }
 
 variable "application_gateway_principal_id" {
@@ -91,8 +112,24 @@ variable "application_gateway_principal_id" {
     This must be a different identity from the operator's. The gateway reads
     /secrets/, the operator writes /certificates/; sharing one identity gives
     each of them permissions it has no use for.
+
+    If the same configuration creates that identity, also set
+    grant_application_gateway_access = true.
   EOT
   type        = string
+  default     = null
+}
+
+variable "grant_application_gateway_access" {
+  description = <<-EOT
+    Whether to grant the role to application_gateway_principal_id. Null means yes
+    if that is set.
+
+    Terraform must know this before it creates anything. An ID that comes from an
+    identity in the same configuration does not exist yet at that point, and the
+    plan stops with "Invalid count argument" unless this is set.
+  EOT
+  type        = bool
   default     = null
 }
 

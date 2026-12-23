@@ -1,6 +1,8 @@
 package hack_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,18 +11,24 @@ import (
 )
 
 // releaseStub stands in for every command that release.sh reaches the world with.
-// It is linked as curl, docker, gh, git, helm and make, answers from files in the
-// current directory, and writes down everything that would publish something.
+// It plays curl, docker, gh, git, helm and make, answers from files in the current
+// directory, and writes down everything that would publish something.
 const releaseStub = `#!/bin/sh
 name="${0##*/}"
+# Every line of "late" is a program that gets a "not found" once, for something that the
+# registry has already accepted.
+late() {
+  [ "$(head -n 1 late)" = "$name" ] && tail -n +2 late > rest && mv rest late &&
+    echo "$name: not found" >&2
+}
 case "$name $*" in
   "make -s print-IMAGE") echo ghcr.io/o/operator ;;
   "make -s print-CHARTS") echo oci://ghcr.io/o/charts ;;
   "make -s print-CHART_LINT_FLAGS") echo --set a=b ;;
 
   "git ls-remote "*) cat tag ;;
-  "git cat-file "*) ;;
-  "git show "*) cat "${2#*:}" ;;
+  # A directory named like a commit holds the files that were different in it.
+  "git show "*) cat "${2%%:*}/${2#*:}" 2>/dev/null || cat "${2#*:}" ;;
 
   "curl "*ghcr.io/token*) echo '{"token":"t"}' ;;
   "curl "*ghcr.io/v2/*)
@@ -28,7 +36,7 @@ case "$name $*" in
     out="$3" url="$(printf '%s\n' "$@" | tail -n 1)"
     file="registry/$(echo "${url#https://ghcr.io/v2/}" | sed 's|/manifests/|:|; s|/|_|g')"
     if [ -e registry/down ]; then printf 503
-    elif [ -e "$file" ]; then cat "$file" > "$out"; printf 200
+    elif [ -e "$file" ] && ! late; then cat "$file" > "$out"; printf 200
     else printf 404; fi ;;
   "curl "*/install.yaml) cat published/install.yaml ;;
 
@@ -36,12 +44,21 @@ case "$name $*" in
   "docker buildx create "*) ;;
   "docker buildx build "*)
     echo "$name $*" >> calls
-    printf '{"annotations":{"org.opencontainers.image.revision":"new"}}' |
-      tee registry/o_operator:v1.2.3 > registry/o_operator:1.2.3 ;;
+    while [ "$1" != --metadata-file ]; do shift; done
+    cp build.json "$2" ;;
+  "docker buildx imagetools create "*)
+    echo "$name $*" >> calls
+    if late; then exit 1; fi
+    cp built "registry/o_operator:${5##*:}" ;;
   "docker run "*) echo "$name $*" >> calls ;;
   "helm template "*) cat published/chart.yaml ;;
+  "helm push "*)
+    echo "$name $*" >> calls
+    if late; then exit 1; fi ;;
+  "sleep "*) ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
+  "gh attestation verify "*) ! late && echo "$*" | cmp - signature ;;
   "gh release create "*)
     echo "$name $*" >> calls
     while [ "$1" != --notes-file ]; do shift; done
@@ -51,33 +68,27 @@ esac
 `
 
 type release struct {
-	t         *testing.T
-	dir, path string
+	t             *testing.T
+	dir, programs string
 }
 
-// newReleases returns a function that prepares a checkout of version 1.2.3, where
-// everything up to 0.1.3 is published.
+// newReleases returns a function that prepares a checkout of version 1.2.3, of
+// which nothing is published yet. Call it before t.Parallel, see stubs.
 func newReleases(t *testing.T) func(*testing.T) release {
 	t.Helper()
 	script, err := os.ReadFile("release.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Written once, before anything runs, see TestConfirmCluster.
-	bin := t.TempDir()
-	stub := filepath.Join(bin, "stub")
-	if err := os.WriteFile(stub, []byte(releaseStub), 0o700); err != nil {
-		t.Fatal(err)
+	programs := map[string]string{}
+	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make", "sleep"} {
+		programs[name] = releaseStub
 	}
-	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make"} {
-		if err := os.Symlink(stub, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := stubs(t, programs)
 
 	return func(t *testing.T) release {
 		t.Helper()
-		r := release{t: t, dir: t.TempDir(), path: bin}
+		r := release{t: t, dir: t.TempDir(), programs: dir}
 		for name, content := range map[string]string{
 			"hack/release.sh":                         string(script),
 			"charts/keyvault-certoperator/Chart.yaml": "name: x\nversion: 1.2.3\n",
@@ -85,24 +96,24 @@ func newReleases(t *testing.T) func(*testing.T) release {
 			"tag":                                     "",
 			"drafts":                                  "",
 			"calls":                                   "",
+			"late":                                    "",
 			"dist/install.yaml":                       "installer\n",
 			"dist/chart-rendered.yaml":                "chart\n",
 			"published/install.yaml":                  "installer\n",
 			"published/chart.yaml":                    "chart\n",
-			"registry/o_operator:v0.1.1":              "{}",
-			"registry/o_operator:v0.1.2":              "{}",
-			"registry/o_operator:v0.1.3":              "{}",
-			"registry/o_operator:0.1.1":               "{}",
-			"registry/o_operator:0.1.2":               "{}",
-			"registry/o_operator:0.1.3":               "{}",
 			"registry/o_operator:latest":              "{}",
+			"build.json":                              `{"containerimage.digest":"` + digestOf(ours) + `"}`,
+			"built":                                   ours,
+			// The only question that gets a yes: this image, from our workflow and commit.
+			"signature": "attestation verify oci://ghcr.io/o/operator@" + digestOf(ours) +
+				" --repo O/Repo --signer-workflow O/Repo/.github/workflows/release.yaml --source-digest new\n",
 		} {
 			r.put(name, content)
 		}
 		if err := os.Mkdir(filepath.Join(r.dir, "bin"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(stub, filepath.Join(r.dir, "bin", "helm")); err != nil {
+		if err := os.Symlink(filepath.Join(dir, "helm"), filepath.Join(r.dir, "bin", "helm")); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -132,8 +143,8 @@ func (r release) read(name string) string {
 func (r release) run(step string, env ...string) (string, error) {
 	cmd := exec.Command("bash", "hack/release.sh", step)
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), "PATH="+r.path+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TAG=v1.2.3", "COMMIT=new", "GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
+	cmd.Env = append(withStubs(r.programs), "TAG=v1.2.3", "COMMIT=new", "DIGEST="+digestOf(ours),
+		"GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
 		"DEFAULT_BRANCH=main", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=new",
 		"GITHUB_OUTPUT="+filepath.Join(r.dir, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(r.dir, "summary"))
 	cmd.Env = append(cmd.Env, env...)
@@ -141,12 +152,19 @@ func (r release) run(step string, env ...string) (string, error) {
 	return string(out), err
 }
 
+// The manifests of two images: the one that this workflow builds, and one that somebody
+// else put into the registry, with everything copied that can be copied.
 const (
-	builtFromNew = `{"annotations":{"org.opencontainers.image.revision":"new"}}`
-	builtFromOld = `{"annotations":{"org.opencontainers.image.revision":"old"}}`
+	ours    = `{"annotations":{"org.opencontainers.image.revision":"new"},"manifests":["ours"]}`
+	foreign = `{"annotations":{"org.opencontainers.image.revision":"new"},"manifests":["foreign"]}`
 )
 
+func digestOf(manifest string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifest)))
+}
+
 func TestReleasePlan(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	tests := []struct {
@@ -164,8 +182,6 @@ func TestReleasePlan(t *testing.T) {
 		{name: "a pushed tag",
 			files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			env:   []string{"GITHUB_REF=refs/tags/v1.2.3"}, commit: "old"},
-		{name: "to finish a release",
-			files: map[string]string{"registry/o_operator:v1.2.3": builtFromNew}, commit: "new"},
 
 		{name: "from another branch", env: []string{"GITHUB_REF=refs/heads/try"}, stopped: "from main"},
 		{name: "no v", env: []string{"TAG=1.2.3"}, stopped: "look like v1.2.3"},
@@ -173,15 +189,12 @@ func TestReleasePlan(t *testing.T) {
 		{name: "the chart has another version", env: []string{"TAG=v1.2.4"}, stopped: "has version 1.2.3"},
 		{name: "no section in the changelog",
 			files: map[string]string{"CHANGELOG.md": "## 1.2.30\n\nOther.\n"}, stopped: "no section '## 1.2.3'"},
-		{name: "the image was built from another commit",
-			files: map[string]string{"registry/o_operator:1.2.3": builtFromOld}, stopped: "was built from old, not from new"},
-		{name: "the image was built by something else",
-			files: map[string]string{"registry/o_operator:v1.2.3": "{}"}, stopped: "was built from an unknown commit"},
-		{name: "the registry is down",
-			files: map[string]string{"registry/down": ""}, stopped: "ghcr.io answered 503"},
+		// The workflow would call a step that the script of that commit does not have.
+		{name: "a tag from before this workflow", files: map[string]string{
+			"tag": "old\trefs/tags/v1.2.3\n", "old/hack/release.sh": "publish() {\n",
+		}, stopped: "older than this workflow"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,23 +223,107 @@ func TestReleasePlan(t *testing.T) {
 	}
 }
 
-func TestReleasePublish(t *testing.T) {
+// The next job signs the digest that this step prints. It must never be the one of an
+// image that somebody else pushed.
+func TestReleaseBuild(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	const (
-		// Without the annotation, plan cannot tell who built a half-finished release.
-		build = "docker buildx build --push --platform linux/amd64,linux/arm64 --provenance=mode=max --sbom=true " +
-			"--annotation index:org.opencontainers.image.revision=new "
-		chart   = "helm push dist/keyvault-certoperator-1.2.3.tgz oci://ghcr.io/o/charts"
-		tag     = "gh api repos/O/Repo/git/tags "
-		ref     = "gh api repos/O/Repo/git/refs -f ref=refs/tags/v1.2.3 -f sha=tagobject"
-		create  = "gh release create v1.2.3 dist/install.yaml --verify-tag --prerelease "
-		addName = "docker buildx imagetools create --tag ghcr.io/o/operator:"
-		tagged  = "0bject\trefs/tags/v1.2.3\nnew\trefs/tags/v1.2.3^{}\n"
+		found = "image=ghcr.io/o/operator\n"
+		built = "unsigned=true\n" + found
+	)
+	tests := []struct {
+		name    string
+		files   map[string]string
+		env     []string
+		output  string
+		stopped string
+	}{
+		{name: "a new version", output: built},
+		{name: "again after it was published",
+			files: map[string]string{"registry/o_operator:v1.2.3": ours, "registry/o_operator:1.2.3": ours}, output: found},
+		{name: "one name is missing",
+			files: map[string]string{"registry/o_operator:1.2.3": ours}, output: found},
+
+		{name: "somebody else pushed the first name",
+			files: map[string]string{"registry/o_operator:v1.2.3": foreign}, stopped: "operator:v1.2.3 exists, and this workflow did not build it"},
+		{name: "somebody else pushed the second name",
+			files:   map[string]string{"registry/o_operator:v1.2.3": ours, "registry/o_operator:1.2.3": foreign},
+			stopped: "operator:1.2.3 exists, and this workflow did not build it"},
+		{name: "the image was built from another commit",
+			files: map[string]string{"registry/o_operator:v1.2.3": ours}, env: []string{"COMMIT=newer", "GITHUB_SHA=newer"},
+			stopped: "did not build it from newer"},
+		{name: "an old tag from a branch", env: []string{"COMMIT=old"}, stopped: "choose the tag"},
+		{name: "a build without a digest", files: map[string]string{"build.json": "{}"}, stopped: "named no digest"},
+		{name: "the registry is down", files: map[string]string{"registry/down": ""}, stopped: "ghcr.io answered 503"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := prepare(t)
+			r.put("output", "")
+			for name, content := range tc.files {
+				r.put(name, content)
+			}
+
+			out, err := r.run("build", tc.env...)
+			if tc.stopped != "" {
+				if err == nil || !strings.Contains(out, tc.stopped) {
+					t.Fatalf("build = %v, want it stopped with %q\n%s", err, tc.stopped, out)
+				}
+				if got := r.read("output"); strings.Contains(got, "digest") {
+					t.Errorf("there is something to sign: %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			if got, want := r.read("output"), tc.output+"digest="+digestOf(ours)+"\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+			calls := r.read("calls")
+			if tc.output == found {
+				if calls != "" {
+					t.Errorf("it built an image that exists: %s", calls)
+				}
+				return
+			}
+			// It has no name here. It gets its names after it was signed.
+			const build = "docker buildx build --platform linux/amd64,linux/arm64 --provenance=mode=max --sbom=true " +
+				"--annotation index:org.opencontainers.image.revision=new " +
+				"--annotation index:org.opencontainers.image.version=1.2.3 " +
+				"--annotation index:org.opencontainers.image.source=https://github.com/O/Repo " +
+				"--output type=image,name=ghcr.io/o/operator,push-by-digest=true,name-canonical=true,push=true " +
+				"--metadata-file "
+			rest, ok := strings.CutPrefix(calls, build)
+			if !ok || strings.Count(rest, "\n") != 1 || !strings.HasSuffix(rest, "/build.json .\n") {
+				t.Errorf("calls = %q\nwant only %q", calls, build)
+			}
+		})
+	}
+}
+
+func TestReleasePublish(t *testing.T) {
+	prepare := newReleases(t)
+	t.Parallel()
+
+	var (
+		first  = "docker buildx imagetools create --tag ghcr.io/o/operator:v1.2.3 ghcr.io/o/operator@" + digestOf(ours)
+		second = "docker buildx imagetools create --tag ghcr.io/o/operator:1.2.3 ghcr.io/o/operator@" + digestOf(ours)
+	)
+	const (
+		chart  = "helm push dist/keyvault-certoperator-1.2.3.tgz oci://ghcr.io/o/charts"
+		tag    = "gh api repos/O/Repo/git/tags "
+		ref    = "gh api repos/O/Repo/git/refs -f ref=refs/tags/v1.2.3 -f sha=tagobject"
+		create = "gh release create v1.2.3 dist/install.yaml --verify-tag --prerelease "
+		tagged = "0bject\trefs/tags/v1.2.3\nnew\trefs/tags/v1.2.3^{}\n"
 	)
 	// What a finished release looks like.
 	complete := map[string]string{
-		"registry/o_operator:v1.2.3": builtFromNew, "registry/o_operator:1.2.3": builtFromNew,
+		"registry/o_operator:v1.2.3": ours, "registry/o_operator:1.2.3": ours,
 		"registry/o_charts_keyvault-certoperator:1.2.3": "{}", "tag": tagged, "drafts": "false\n",
 	}
 	without := func(names ...string) map[string]string {
@@ -243,37 +340,41 @@ func TestReleasePublish(t *testing.T) {
 	tests := []struct {
 		name    string
 		files   map[string]string
-		missing []string // removed from the registry
 		calls   []string
 		stopped string
 	}{
 		// The order is the point: Flux may deploy a chart or a tag at once.
-		{name: "a new version", calls: []string{build, chart, tag, ref, create}},
+		{name: "a new version", calls: []string{first, second, chart, tag, ref, create}},
 		{name: "again after it was published", files: complete},
 		{name: "the second image name is missing", files: without("registry/o_operator:1.2.3"),
-			calls: []string{addName + "1.2.3 ghcr.io/o/operator:v1.2.3"}},
+			calls: []string{second}},
 		{name: "the first image name is missing", files: without("registry/o_operator:v1.2.3"),
-			calls: []string{addName + "v1.2.3 ghcr.io/o/operator:1.2.3"}},
+			calls: []string{first}},
 		{name: "the chart is missing", files: without("registry/o_charts_keyvault-certoperator:1.2.3"),
 			calls: []string{chart}},
 		{name: "the tag was pushed by hand", files: map[string]string{"tag": tagged},
-			calls: []string{build, chart, create}},
+			calls: []string{first, second, chart, create}},
+		// It stopped the release of 0.1.4 half-way.
+		{name: "the registry needs a moment for everything", files: map[string]string{"late": "gh\ndocker\ncurl\nhelm\n"},
+			calls: []string{first, first, second, chart, chart, tag, ref, create}},
+		{name: "the registry needs a moment for the chart", files: map[string]string{"late": "helm\nhelm\n"},
+			calls: []string{first, second, chart, chart, chart, tag, ref, create}},
+		{name: "the registry never finds the chart", files: map[string]string{"late": strings.Repeat("helm\n", 9)},
+			calls: []string{first, second, chart, chart, chart, chart, chart}, stopped: "helm: not found"},
 		{name: "a draft was left behind", files: func() map[string]string {
 			files := without()
 			files["drafts"] = "true\n"
 			return files
 		}(), calls: []string{
 			"gh release upload v1.2.3 dist/install.yaml --clobber", "gh release edit v1.2.3 --draft=false"}},
-		{name: "old images without their second name", files: complete,
-			missing: []string{"registry/o_operator:0.1.1", "registry/o_operator:0.1.2", "registry/o_operator:0.1.3"},
-			calls: []string{
-				addName + "0.1.1 ghcr.io/o/operator:v0.1.1",
-				addName + "0.1.2 ghcr.io/o/operator:v0.1.2",
-				addName + "0.1.3 ghcr.io/o/operator:v0.1.3",
-			}},
 
+		// GitHub calls a job that ran into its time limit cancelled, not failed, and goes on.
+		{name: "no signature", files: map[string]string{"signature": ""}, stopped: "is not signed"},
 		{name: "the tag points elsewhere", files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			stopped: "points to old"},
+		{name: "somebody else pushed the image since it was signed",
+			files:   map[string]string{"registry/o_operator:v1.2.3": foreign, "registry/o_operator:1.2.3": foreign},
+			stopped: "operator:v1.2.3 is not the image that was signed"},
 		{name: "the registry is down", files: map[string]string{"registry/down": ""}, stopped: "ghcr.io answered 503"},
 		{name: "two releases", files: func() map[string]string {
 			files := without()
@@ -282,7 +383,6 @@ func TestReleasePublish(t *testing.T) {
 		}(), stopped: "more than one GitHub release"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -290,26 +390,12 @@ func TestReleasePublish(t *testing.T) {
 			for name, content := range tc.files {
 				r.put(name, content)
 			}
-			for _, name := range tc.missing {
-				if err := os.Remove(filepath.Join(r.dir, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
 
 			out, err := r.run("publish")
+			if (err != nil) != (tc.stopped != "") || !strings.Contains(out, tc.stopped) {
+				t.Fatalf("publish = %v, want it stopped with %q\n%s", err, tc.stopped, out)
+			}
 			calls := strings.Split(strings.TrimSpace(r.read("calls")), "\n")
-			if tc.stopped != "" {
-				if err == nil || !strings.Contains(out, tc.stopped) {
-					t.Fatalf("publish = %v, want it stopped with %q\n%s", err, tc.stopped, out)
-				}
-				if len(calls) != 1 || calls[0] != "" {
-					t.Errorf("it published something before it stopped:\n%s", strings.Join(calls, "\n"))
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("publish: %v\n%s", err, out)
-			}
 			if len(tc.calls) == 0 {
 				tc.calls = []string{""}
 			}
@@ -331,8 +417,8 @@ func TestReleasePublish(t *testing.T) {
 // The notes are the section of the changelog. Its links are relative to the
 // repository, and on the page of a release they would lead nowhere.
 func TestReleaseNotes(t *testing.T) {
-	t.Parallel()
 	r := newReleases(t)(t)
+	t.Parallel()
 	r.put("CHANGELOG.md", "# Changelog\n\n## 1.2.3\n\nSee [the guide](docs/install.md#upgrade) and [Go](https://go.dev/x).\n\n## 1.2.2\n\nOlder.\n")
 	if out, err := r.run("publish"); err != nil {
 		t.Fatalf("publish: %v\n%s", err, out)
@@ -345,10 +431,11 @@ func TestReleaseNotes(t *testing.T) {
 }
 
 func TestReleaseVerify(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	good := map[string]string{
-		"registry/o_operator:v1.2.3": builtFromNew, "registry/o_operator:1.2.3": builtFromNew,
+		"registry/o_operator:v1.2.3": ours, "registry/o_operator:1.2.3": ours,
 		"tag": "0bject\trefs/tags/v1.2.3\nnew\trefs/tags/v1.2.3^{}\n",
 	}
 	tests := []struct {
@@ -358,12 +445,13 @@ func TestReleaseVerify(t *testing.T) {
 	}{
 		{name: "as tested"},
 		{name: "no tag", files: map[string]string{"tag": ""}, fails: true},
-		{name: "two different images", files: map[string]string{"registry/o_operator:1.2.3": builtFromOld}, fails: true},
+		{name: "another image under one name", files: map[string]string{"registry/o_operator:1.2.3": foreign}, fails: true},
+		{name: "another image under both names",
+			files: map[string]string{"registry/o_operator:v1.2.3": foreign, "registry/o_operator:1.2.3": foreign}, fails: true},
 		{name: "another chart", files: map[string]string{"published/chart.yaml": "other\n"}, fails: true},
 		{name: "another installer", files: map[string]string{"published/install.yaml": "other\n"}, fails: true},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -374,7 +462,7 @@ func TestReleaseVerify(t *testing.T) {
 				}
 			}
 
-			out, err := r.run("verify", "GH_TOKEN=")
+			out, err := r.run("verify")
 			if tc.fails != (err != nil) {
 				t.Fatalf("verify = %v, want failure %v\n%s", err, tc.fails, out)
 			}

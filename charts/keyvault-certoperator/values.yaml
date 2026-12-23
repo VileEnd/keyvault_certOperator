@@ -28,8 +28,8 @@ fullnameOverride: ""
 replicaCount: 1
 
 azure:
-  # Client ID of the user-assigned managed identity holding
-  # "Key Vault Certificates Officer" on the target vault. Required.
+  # Client ID of the user-assigned managed identity that may read and import
+  # certificates in the target vault. Required. docs/azure-setup.md creates it.
   clientId: ""
   # Tenant ID. Optional: the workload identity webhook supplies a default.
   tenantId: ""

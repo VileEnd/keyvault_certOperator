@@ -9,13 +9,12 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 4.0"
+      version = ">= 4.65.0"
     }
     helm = {
       source = "hashicorp/helm"
-      # Pinned to 2.x on purpose. Provider 3.0 turned `set` from a block into
-      # an attribute and `kubernetes` likewise, so the dynamic block below and
-      # the provider config above both stop parsing under >= 3.
+      # Pinned to 2.x because of the provider block below: 3.0 turned
+      # `kubernetes` into an attribute, so there it reads `kubernetes = {`.
       version = "~> 2.12"
     }
   }
@@ -59,8 +58,17 @@ module "certoperator_identity" {
   # credential that can never match.
   oidc_issuer_url = data.azurerm_kubernetes_cluster.this.oidc_issuer_url
 
+  # Read and import only. The built-in role that the module uses otherwise can
+  # also delete and purge. Creating this one needs the right to create roles on
+  # the vault, which Owner and User Access Administrator have.
+  #
+  # Did you apply this example before 0.2.0? Then this replaces a role that is in
+  # use. "Which role" in terraform/README.md says how to do that safely.
+  use_import_only_role = true
+
   # The gateway's own identity, granted only Key Vault Secrets User. Leave null
-  # if the gateway is managed elsewhere.
+  # if the gateway is managed elsewhere. If you create that identity in this
+  # configuration, also set grant_application_gateway_access = true.
   application_gateway_principal_id = var.application_gateway_principal_id
 }
 
@@ -68,6 +76,8 @@ module "certoperator_identity" {
 # and the name the federated credential expects cannot drift apart. That
 # mismatch is the single most common way this setup fails, and it surfaces as
 # AADSTS70021 at token exchange -- which never mentions the name.
+#
+# The vault comes along as azure.allowedVaults, so the operator writes to no other.
 resource "helm_release" "certoperator" {
   name             = "keyvault-certoperator"
   namespace        = module.certoperator_identity.namespace
@@ -77,13 +87,7 @@ resource "helm_release" "certoperator" {
   chart      = var.chart_name
   version    = var.chart_version
 
-  dynamic "set" {
-    for_each = module.certoperator_identity.helm_values
-    content {
-      name  = set.key
-      value = set.value
-    }
-  }
+  values = [module.certoperator_identity.helm_values_yaml]
 }
 
 # A policy is a Kubernetes object, so it is applied with kubectl or your GitOps
