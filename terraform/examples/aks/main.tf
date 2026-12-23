@@ -15,7 +15,7 @@ terraform {
       source = "hashicorp/helm"
       # Pinned to 2.x because of the provider block below: 3.0 turned
       # `kubernetes` into an attribute, so there it reads `kubernetes = {`.
-      version = "~> 2.12"
+      version = "~> 3.3"
     }
   }
 }
