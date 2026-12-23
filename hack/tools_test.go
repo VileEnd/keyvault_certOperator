@@ -159,7 +159,9 @@ func TestADownloadedToolHasToMatchItsChecksum(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(downloads, tc.archive), archive, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command("make", "-C", "..", tc.tool, "LOCALBIN="+bin, tc.version+"=99.0.0")
+				// make 3.81, as on macOS, does not know .SHELLFLAGS and runs bash without -e.
+				// The recipe has to stop at an error there as well.
+				cmd := exec.Command("make", "-C", "..", tc.tool, "LOCALBIN="+bin, tc.version+"=99.0.0", ".SHELLFLAGS=-c")
 				cmd.Env = append(withStubs(programs), "MAKEFLAGS=", "DOWNLOADS="+downloads, "TMPDIR="+temp)
 				out, err := cmd.CombinedOutput()
 				t.Logf("%s", out)

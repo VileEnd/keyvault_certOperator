@@ -43,8 +43,8 @@ minutes after the upgrade.
 - With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
   metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
   with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
-  it changes anything: run the upgrade once with `--take-ownership`. Flux does that by
-  itself.
+  it changes anything. Delete yours and upgrade again: a binding to it stays, and works
+  with the new one. Flux takes yours over by itself.
 - Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
   Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
   its token from a file, and `logging.level`.
