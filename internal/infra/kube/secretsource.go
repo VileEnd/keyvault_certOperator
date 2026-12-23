@@ -40,9 +40,10 @@ func (s *SecretSource) Load(ctx context.Context, ref app.SecretRef) (*domain.Bun
 			// Wrapped so that apierrors.IsNotFound still reports true upstream:
 			// the controller distinguishes "not issued yet" from a real failure.
 			return nil, fmt.Errorf("secret %s not found "+
-				"(if it exists, check it carries the %s=%s label, without which it is "+
+				"(if cert-manager has yet to issue it, see: kubectl describe certificate -n %s; "+
+				"if it exists, check it carries the %s=%s label, without which it is "+
 				"outside this operator's cache): %w",
-				ref, v1alpha1.LabelManaged, v1alpha1.LabelManagedValue, err)
+				ref, ref.Namespace, v1alpha1.LabelManaged, v1alpha1.LabelManagedValue, err)
 		}
 		return nil, fmt.Errorf("reading secret %s: %w", ref, err)
 	}

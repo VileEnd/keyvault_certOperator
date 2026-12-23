@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -44,10 +45,24 @@ const (
 	ReasonPruneFailed = "PruneFailed"
 	// ReasonResyncIntervalIgnored means syncPolicy.resyncInterval cannot be read.
 	ReasonResyncIntervalIgnored = "ResyncIntervalIgnored"
+	// ReasonNotIssued and ReasonNotSynced say how far the first certificate has come
+	// that keeps CertificatesReady from being True.
+	ReasonNotIssued = "NotIssued"
+	ReasonNotSynced = "NotSynced"
 	// ReasonTargetChanged means the certificate moved to another place in Key
 	// Vault, which a listener does not follow on its own.
 	ReasonTargetChanged = "TargetChanged"
 )
+
+// statusTimeout is how long a pass that ran out of time may take to report it.
+const statusTimeout = 10 * time.Second
+
+// stopped reports whether the operator is being shut down, as opposed to a pass that
+// ran out of time. Every replaced pod ends that way, so the errors of such a pass
+// say nothing about its resource.
+func stopped(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled)
+}
 
 // updateStatus writes a resource's status subresource.
 //
@@ -58,7 +73,14 @@ const (
 // annotation edit conflicts without changing the generation, and the watch
 // predicate rightly ignores those -- the status would then stay stale until the
 // next resync.
+//
+// A pass that ran out of time still gets to report that.
 func updateStatus(ctx context.Context, c client.Client, obj client.Object) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		extended, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusTimeout)
+		defer cancel()
+		ctx = extended
+	}
 	if err := c.Status().Update(ctx, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -121,7 +143,8 @@ func classify(err error, fallback string) (reason string, retryable bool) {
 		errors.Is(err, domain.ErrInvalidHost),
 		// Terminal on purpose: no amount of retrying makes a vault permitted,
 		// and the 403 it would otherwise produce looks retryable.
-		errors.Is(err, domain.ErrVaultNotAllowed):
+		errors.Is(err, domain.ErrVaultNotAllowed),
+		errors.Is(err, domain.ErrNamespaceNotWatched):
 		return ReasonConfigInvalid, false
 	case errors.Is(err, domain.ErrVaultCertificateNotOwned):
 		return ReasonNotOwned, false

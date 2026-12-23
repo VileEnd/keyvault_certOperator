@@ -1,11 +1,13 @@
 package kube
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
@@ -136,14 +138,51 @@ func (w *CertificateWriter) generated(ctx context.Context, namespace, policy str
 	return syncs.Items, certs.Items, nil
 }
 
-// trueCondition returns the condition if it is true, and nil otherwise.
-func trueCondition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cmapi.CertificateCondition {
+// condition returns the condition of this kind, or nil if there is none.
+func condition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cmapi.CertificateCondition {
 	for i := range cert.Status.Conditions {
-		if condition := &cert.Status.Conditions[i]; condition.Type == kind && condition.Status == cmmeta.ConditionTrue {
-			return condition
+		if cert.Status.Conditions[i].Type == kind {
+			return &cert.Status.Conditions[i]
 		}
 	}
 	return nil
+}
+
+// trueCondition returns the condition if it is true, and nil otherwise.
+func trueCondition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cmapi.CertificateCondition {
+	if have := condition(cert, kind); have != nil && have.Status == cmmeta.ConditionTrue {
+		return have
+	}
+	return nil
+}
+
+// Readiness returns the Certificate's Ready condition in the form that every other
+// resource has, or nil if there is none yet. After a failed issuance its message
+// ends in when that was and what went wrong.
+func Readiness(cert *cmapi.Certificate) *metav1.Condition {
+	ready := condition(cert, cmapi.CertificateConditionReady)
+	if ready == nil {
+		return nil
+	}
+	out := &metav1.Condition{
+		Type: string(ready.Type), Status: metav1.ConditionStatus(ready.Status), ObservedGeneration: ready.ObservedGeneration,
+		Reason: ready.Reason, Message: ready.Message,
+	}
+	if ready.LastTransitionTime != nil {
+		out.LastTransitionTime = *ready.LastTransitionTime
+	}
+	if failed := cert.Status.LastFailureTime; failed != nil {
+		out.Message += "; the last attempt failed at " + failed.UTC().Format(time.RFC3339)
+		if issuing := condition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.Status == cmmeta.ConditionFalse {
+			out.Message += ": " + issuing.Message
+		}
+	}
+	return out
+}
+
+// Issuer names the issuer of a Certificate as kind/name.
+func Issuer(cert *cmapi.Certificate) string {
+	return cmp.Or(cert.Spec.IssuerRef.Kind, cmapi.IssuerKind) + "/" + cert.Spec.IssuerRef.Name
 }
 
 // CertificateRequest is one Certificate to create or update.
@@ -155,8 +194,9 @@ type CertificateRequest struct {
 	IssuerRef  cmmeta.IssuerReference
 }
 
-// Ensure creates or updates the Certificate, leaving it owned by the policy.
-func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, req CertificateRequest) error {
+// Ensure creates or updates the Certificate, leaving it owned by the policy, and
+// returns it as the API server has it now.
+func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, req CertificateRequest) (*cmapi.Certificate, error) {
 	cert := &cmapi.Certificate{
 		ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace},
 	}
@@ -196,7 +236,7 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensuring certificate %s/%s: %w", req.Namespace, req.Name, err)
+		return nil, fmt.Errorf("ensuring certificate %s/%s: %w", req.Namespace, req.Name, err)
 	}
-	return nil
+	return cert, nil
 }

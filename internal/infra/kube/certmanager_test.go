@@ -91,7 +91,7 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 
 	policy := &v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: "public", UID: "abc"}}
 
-	err := writer.Ensure(t.Context(), policy, kube.CertificateRequest{
+	returned, err := writer.Ensure(t.Context(), policy, kube.CertificateRequest{
 		Name:       "wildcard-x-com",
 		Namespace:  "cert-system",
 		SecretName: "wildcard-x-com-tls",
@@ -108,6 +108,9 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 		t.Fatalf("reading the created certificate: %v", err)
 	}
 
+	if returned.ResourceVersion != got.ResourceVersion {
+		t.Errorf("Ensure() returned resourceVersion %q, want what is stored now, %q", returned.ResourceVersion, got.ResourceVersion)
+	}
 	if got.Spec.SecretName != "wildcard-x-com-tls" {
 		t.Errorf("secretName = %q", got.Spec.SecretName)
 	}
@@ -157,7 +160,7 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 	// Reconciles run repeatedly, so a second Ensure over unchanged input must not
 	// churn the resource.
 	for range 3 {
-		if err := writer.Ensure(t.Context(), policy, request); err != nil {
+		if _, err := writer.Ensure(t.Context(), policy, request); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
 	}
@@ -173,7 +176,7 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 	// A newly discovered hostname must widen the existing certificate rather
 	// than create a second one.
 	request.DNSNames = []string{"*.x.com", "x.com"}
-	if err := writer.Ensure(t.Context(), policy, request); err != nil {
+	if _, err := writer.Ensure(t.Context(), policy, request); err != nil {
 		t.Fatalf("Ensure after widening: %v", err)
 	}
 
@@ -468,4 +471,58 @@ type failingMapper struct {
 
 func (m failingMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
 	return nil, m.err
+}
+
+func TestReadiness(t *testing.T) {
+	t.Parallel()
+	since := metav1.NewTime(time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC))
+	ready := func(status cmmeta.ConditionStatus) cmapi.CertificateCondition {
+		return cmapi.CertificateCondition{
+			Type: cmapi.CertificateConditionReady, Status: status, Reason: "DoesNotExist", Message: "there is no Secret",
+			LastTransitionTime: &since, ObservedGeneration: 3,
+		}
+	}
+	issuing := func(status cmmeta.ConditionStatus) cmapi.CertificateCondition {
+		return cmapi.CertificateCondition{Type: cmapi.CertificateConditionIssuing, Status: status, Message: "the CA says no"}
+	}
+	const failed = "there is no Secret; the last attempt failed at 2026-12-22T08:00:00Z"
+	tests := []struct {
+		name   string
+		status cmapi.CertificateStatus
+		want   *metav1.Condition
+	}{
+		{"nobody has looked at it", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("True")}}, nil},
+		{"first attempt", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("True"), ready("False")}},
+			&metav1.Condition{Status: "False", Message: "there is no Secret"}},
+		{"failed", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("False"), ready("False")}, LastFailureTime: &since},
+			&metav1.Condition{Status: "False", Message: failed + ": the CA says no"}},
+		{"trying again", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("True"), ready("False")}, LastFailureTime: &since},
+			&metav1.Condition{Status: "False", Message: failed}},
+		{"without a transition time", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{{Type: cmapi.CertificateConditionReady, Status: "True"}}},
+			&metav1.Condition{Type: "Ready", Status: "True"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.want != nil && tc.want.Type == "" {
+				tc.want.Type, tc.want.Reason, tc.want.LastTransitionTime, tc.want.ObservedGeneration = "Ready", "DoesNotExist", since, 3
+			}
+			if got := kube.Readiness(&cmapi.Certificate{Status: tc.status}); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Readiness() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIssuer(t *testing.T) {
+	t.Parallel()
+	for want, ref := range map[string]cmmeta.IssuerReference{
+		"ClusterIssuer/letsencrypt": {Name: "letsencrypt", Kind: "ClusterIssuer"},
+		// cert-manager's own default.
+		"Issuer/internal": {Name: "internal"},
+	} {
+		if got := kube.Issuer(&cmapi.Certificate{Spec: cmapi.CertificateSpec{IssuerRef: ref}}); got != want {
+			t.Errorf("Issuer(%+v) = %q, want %q", ref, got, want)
+		}
+	}
 }

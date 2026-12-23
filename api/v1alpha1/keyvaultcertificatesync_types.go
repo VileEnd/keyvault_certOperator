@@ -79,8 +79,9 @@ type KeyVaultCertificateSyncStatus struct {
 // +kubebuilder:resource:shortName=kvcs,categories=certsync
 // +kubebuilder:printcolumn:name="Vault Certificate",type=string,JSONPath=`.status.certificateName`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
-// +kubebuilder:printcolumn:name="Not After",type=date,JSONPath=`.status.notAfter`
+// +kubebuilder:printcolumn:name="Not After",type=string,JSONPath=`.status.notAfter`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 
 // KeyVaultCertificateSync keeps one Kubernetes TLS Secret mirrored into one
 // Azure Key Vault certificate, so an Application Gateway listener can serve it.

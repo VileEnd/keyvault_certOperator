@@ -231,6 +231,16 @@ type PlannedCertificate struct {
 	SecretIdentifier string `json:"secretIdentifier"`
 }
 
+// RetainedCertificate is one that stays although the policy does not require it.
+type RetainedCertificate struct {
+	// Name is the cert-manager Certificate and Key Vault certificate name.
+	Name string `json:"name"`
+	// Issuer renews it, written as kind/name. It is empty if the Certificate is
+	// gone, and then nothing renews it.
+	// +optional
+	Issuer string `json:"issuer,omitempty"`
+}
+
 // SkippedHost records a discovered hostname that was deliberately not covered.
 type SkippedHost struct {
 	// Host is the hostname.
@@ -277,7 +287,10 @@ type ApplicationGatewayGuidance struct {
 
 // WildcardCertificatePolicyStatus reports the observed state of discovery.
 type WildcardCertificatePolicyStatus struct {
-	// Conditions holds Ready, Discovered and CertManagerAvailable.
+	// Conditions holds Ready, Discovered, CertManagerAvailable and
+	// CertificatesReady. Ready means that the policy did its part: it found the
+	// hostnames and asked for the certificates. CertificatesReady means that they
+	// are issued and in Key Vault.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -302,6 +315,14 @@ type WildcardCertificatePolicyStatus struct {
 	// RequiredCertificateCount is how many certificates the plan contains.
 	// +optional
 	RequiredCertificateCount int32 `json:"requiredCertificateCount,omitempty"`
+
+	// RetainedCertificates are certificates that this policy generated and does not
+	// require any more. They go on being renewed and synced, but a change to the
+	// policy does not reach them: one whose issuer is removed will expire. When no
+	// listener uses such a certificate, delete its Certificate and its sync resource.
+	// +optional
+	// +kubebuilder:validation:MaxItems=100
+	RetainedCertificates []RetainedCertificate `json:"retainedCertificates,omitempty"`
 
 	// SkippedHosts lists hostnames that were not covered, with reasons. It is
 	// truncated to a bounded sample; SkippedHostCount reports the true total.
@@ -330,6 +351,9 @@ type WildcardCertificatePolicyStatus struct {
 // +kubebuilder:printcolumn:name="Hosts",type=integer,JSONPath=`.status.discoveredHosts`,priority=1
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Certs Ready",type=string,JSONPath=`.status.conditions[?(@.type=="CertificatesReady")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Skipped",type=integer,JSONPath=`.status.skippedHostCount`
 
 // WildcardCertificatePolicy discovers the hostnames the cluster routes, decides
 // which wildcard certificates cover them, has cert-manager issue those, and

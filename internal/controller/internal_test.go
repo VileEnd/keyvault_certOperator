@@ -289,9 +289,12 @@ func TestHandleOrphansTouchesNothingUnlessItMay(t *testing.T) {
 			policy.Spec.OrphanPolicy = tc.policy
 
 			// Certificates is nil, so an attempt to delete anything panics.
-			got, errs := (&WildcardCertificatePolicyReconciler{}).handleOrphans(t.Context(), policy, tc.state, tc.doubt)
+			got, kept, errs := (&WildcardCertificatePolicyReconciler{}).handleOrphans(t.Context(), policy, tc.state, tc.doubt)
 			if !strings.Contains(got, tc.want) || (tc.want == "" && got != "") || len(errs) != 0 {
 				t.Errorf("handleOrphans() = %q, %v, want %q", got, errs, tc.want)
+			}
+			if !slices.Equal(kept, tc.state.Orphans) {
+				t.Errorf("kept %v, want all of %v", kept, tc.state.Orphans)
 			}
 		})
 	}
@@ -445,12 +448,10 @@ func TestApplyOutcomeDropsTheGaugeOfARenamedCertificate(t *testing.T) {
 	}
 	notAfter := time.Unix(1700000000, 0)
 
-	r.applyOutcome(sync, app.SyncOutcome{
-		Action: domain.ActionImport, CertificateName: "wildcard-x-com", NotAfter: notAfter,
-	})
-	r.applyOutcome(sync, app.SyncOutcome{
-		Action: domain.ActionImport, CertificateName: "wildcard-y-com", NotAfter: notAfter,
-	})
+	for _, name := range []string{"wildcard-x-com", "wildcard-y-com"} {
+		r.applyOutcome(sync, app.SyncOutcome{Action: domain.ActionImport, CertificateName: name, NotAfter: notAfter})
+		exportSync(sync)
+	}
 
 	const want = `
 # HELP certsync_certificate_not_after_timestamp_seconds Expiry of the synced certificate, in unix seconds.

@@ -244,6 +244,7 @@ func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restar
 		GatewaysAvailable:   gateways,
 		Cloud:               cloud,
 		AllowedVaults:       allowedVaults,
+		WatchNamespaces:     splitNamespaces(opts.watchNamespaces),
 	}).SetupWithManager(mgr, watches); err != nil {
 		return nil, fmt.Errorf("setting up the wildcard policy controller: %w", err)
 	}

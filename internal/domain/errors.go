@@ -36,6 +36,9 @@ var (
 	// ErrVaultNotAllowed means the resource named a vault outside the operator's
 	// allowlist. It is terminal: no amount of retrying makes a vault permitted.
 	ErrVaultNotAllowed = errors.New("key vault is not in the operator's allowlist")
+	// ErrNamespaceNotWatched means that a policy wants its certificates in a
+	// namespace the operator does not look at.
+	ErrNamespaceNotWatched = errors.New("the operator does not watch this namespace")
 	// ErrVaultConflict means Key Vault answered an import with 409 Conflict. The
 	// usual cause is a soft-deleted certificate holding the name: a read reports
 	// it as absent, so the import is attempted, and refused, on every pass.

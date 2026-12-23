@@ -54,7 +54,7 @@ func newCluster(t *testing.T, funcs interceptor.Funcs, objects ...client.Object)
 	mapper.Add(cmapi.SchemeGroupVersion.WithKind("Certificate"), meta.RESTScopeNamespace)
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(funcs).
-		WithStatusSubresource(&v1alpha1.WildcardCertificatePolicy{}, &v1alpha1.KeyVaultCertificateSync{}).Build()
+		WithStatusSubresource(&v1alpha1.WildcardCertificatePolicy{}, &v1alpha1.KeyVaultCertificateSync{}, &cmapi.Certificate{}).Build()
 	recorder := events.NewFakeRecorder(100)
 	return &cluster{Client: c, recorder: recorder, policies: &WildcardCertificatePolicyReconciler{
 		Client: c, Scheme: scheme, Recorder: recorder, Clock: fixedClock{},

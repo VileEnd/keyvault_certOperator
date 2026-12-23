@@ -6,6 +6,37 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.3.0
+
+It tells you when something is wrong.
+
+**New**
+
+- **A policy says whether its certificates are really there.** Its condition
+  `CertificatesReady` is True when every certificate is issued and in Key Vault. If
+  not, the message names the first one, what cert-manager says about it, and where to
+  look. `Ready` still means that the policy did its part, because Flux waits for it.
+- **Retained certificates are listed** with their issuer in
+  `status.retainedCertificates`. They were only counted, so nobody noticed when the
+  issuer of one was removed and it was about to expire.
+- **`kubectl get` shows more:** the reason if something is not ready, and for a policy
+  also whether its certificates are ready and how many hostnames it skipped.
+- **Three new metrics** say since when something is not ready, since when a certificate
+  is missing, and how many hostnames in your zones have none.
+
+**Fixed**
+
+- **Ready no longer stays True while Key Vault cannot be reached.** A pass that ran out
+  of time could not write its result either.
+- **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
+  certificate.
+- **The expiry metrics survive a restart.** They came back only with the next good
+  sync, so they were missing while Key Vault could not be reached.
+- A policy says so if its `certificateNamespace` is not one of the `watchNamespaces`.
+- A sync of a certificate with more than 100 names reports its result.
+- Somebody who changes a generated resource at the same moment no longer makes the
+  policy say Ready=False.
+
 ## 0.2.0
 
 One bad entry no longer harms the others.

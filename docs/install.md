@@ -181,7 +181,8 @@ From 0.2.0 back to 0.1.x there is.
 
    With Flux, `kubectl get helmrelease -A` also says `True` and names the version.
 
-2. Every policy and every sync resource is `READY`:
+2. Every policy and every sync resource is `READY`, and every policy says `True` under
+   `CERTS READY`:
 
    ```console
    $ kubectl get wcp,kvcs -A

@@ -259,6 +259,25 @@ manage certificates yourself.
 > design. Generated certificates get the label automatically via cert-manager's
 > `secretTemplate`.
 
+### What the status says
+
+`kubectl get wcp,kvcs -A` shows the state of all policies and syncs, and why one is
+not ready. `kubectl describe` shows the whole message.
+
+| Kind | Condition | True means |
+|---|---|---|
+| policy | `Ready` | The policy did its part: it found the hostnames and asked for the certificates. Flux waits for this one. |
+| policy | `CertificatesReady` | Every certificate is issued and in Key Vault, the retained ones as well. If not, the message names the first one, what is wrong with it, and where to look. |
+| policy | `Discovered` | Every source could be read, so the plan is complete. |
+| policy | `CertManagerAvailable` | cert-manager is installed. |
+| sync | `Ready` | The certificate is in Key Vault, and Application Gateway can use it. |
+| sync | `Synced` | Key Vault holds the certificate of the cluster. It may still be disabled there. |
+
+A certificate that the policy no longer requires stays unless `orphanPolicy` is
+`Prune`. `status.retainedCertificates` lists it with its issuer. A change to the
+policy does not reach it, so **it expires if you remove that issuer**. Once no
+listener uses it, delete its `Certificate` and its `KeyVaultCertificateSync`.
+
 ## Monitoring
 
 Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
@@ -273,6 +292,9 @@ Prometheus Operator to scrape them.
 | `certsync_sync_total{result}` | Syncs by outcome: `Import`, `None` or `error`. |
 | `certsync_certificates_required` | Certificates a policy currently requires. |
 | `certsync_hosts_skipped` | Discovered hostnames a policy is not covering. |
+| `certsync_hosts_uncovered{reason}` | The same without those outside all zones, so each one needs a look. |
+| `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
+| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not in Key Vault. Absent once it is. |
 
 `metrics.prometheusRule.enabled=true` installs alerts for a certificate nearing
 expiry (14 days warning, 3 days critical), a resource that has stopped syncing,

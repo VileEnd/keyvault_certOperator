@@ -12,6 +12,10 @@ const (
 	// CRD is installed. Its absence degrades the policy controller loudly rather
 	// than failing it: the required certificates are still reported.
 	ConditionCertManagerAvailable = "CertManagerAvailable"
+	// ConditionCertificatesReady reports whether every certificate a policy looks
+	// after is issued and in Key Vault. Ready does not wait for that, because
+	// issuing can take long and Flux holds back what depends on the policy.
+	ConditionCertificatesReady = "CertificatesReady"
 )
 
 // PKCS12Profile selects the algorithm set used to build the PFX sent to Key Vault.

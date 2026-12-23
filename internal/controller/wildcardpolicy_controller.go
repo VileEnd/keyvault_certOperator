@@ -11,6 +11,7 @@ import (
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
@@ -55,6 +56,10 @@ const maxReportedErrors = 5
 // DefaultDiscoveryInterval is how often discovery re-runs without an event.
 const DefaultDiscoveryInterval = 10 * time.Minute
 
+// PendingInterval replaces it while a certificate is not ready. No event says that
+// cert-manager has finished one.
+const PendingInterval = time.Minute
+
 // WildcardCertificatePolicyReconciler discovers the hostnames the cluster
 // routes, has cert-manager issue the wildcards that cover them, and generates
 // the sync resources that push those into Key Vault.
@@ -82,6 +87,9 @@ type WildcardCertificatePolicyReconciler struct {
 	// permits every vault, which is the behaviour that existed before the flag
 	// and stays the default so an upgrade changes nothing on its own.
 	AllowedVaults domain.VaultAllowlist
+
+	// WatchNamespaces are the namespaces the operator sees. Empty means all.
+	WatchNamespaces []string
 }
 
 // +kubebuilder:rbac:groups=certsync.vileend.io,resources=wildcardcertificatepolicies,verbs=get;list;watch;create;update;patch;delete
@@ -95,8 +103,6 @@ type WildcardCertificatePolicyReconciler struct {
 
 // Reconcile runs one discovery and issuance pass.
 func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
 	var policy v1alpha1.WildcardCertificatePolicy
 	if err := r.Get(ctx, req.NamespacedName, &policy); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -114,21 +120,13 @@ func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req
 		// garbage collector removes them. Key Vault is never touched.
 		return ctrl.Result{}, nil
 	}
+	exportReadiness(kindPolicy, &policy, policy.Status.Conditions)
 
 	state, err := r.plan(ctx, &policy)
 	if err != nil {
-		reason, retryable := classify(err, ReasonDiscoveryFailed)
-		log.Error(err, "discovery failed", "reason", reason)
+		reason, retry := classify(err, ReasonDiscoveryFailed)
 		setFalse(&policy.Status.Conditions, v1alpha1.ConditionDiscovered, ReasonDiscoveryFailed, err.Error(), policy.Generation)
-		setFalse(&policy.Status.Conditions, v1alpha1.ConditionReady, reason, err.Error(), policy.Generation)
-		emit(r.Recorder, &policy, corev1.EventTypeWarning, ReasonDiscoveryFailed, "Discover", err.Error())
-		if statusErr := r.updateStatus(ctx, &policy); statusErr != nil {
-			return ctrl.Result{}, statusErr
-		}
-		if retryable {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
+		return r.fail(ctx, &policy, reason, "Discover", retry, err)
 	}
 
 	doubt := r.discoveryDoubt(&policy, state)
@@ -136,13 +134,7 @@ func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req
 
 	available, err := r.Certificates.Available(ctx)
 	if err != nil {
-		// The plan is already computed and worth keeping: without this the
-		// discovery result is thrown away on a transient mapper failure and the
-		// policy reports the state from some earlier pass instead.
-		if statusErr := r.updateStatus(ctx, &policy); statusErr != nil {
-			return ctrl.Result{}, statusErr
-		}
-		return ctrl.Result{}, err
+		return r.fail(ctx, &policy, ReasonIssuanceFailed, "Issue", true, err)
 	}
 	if !available {
 		// Degrade loudly rather than fail: the required certificates are still
@@ -150,12 +142,8 @@ func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req
 		const msg = "the cert-manager Certificate CRD is not installed, so no certificates can be issued; " +
 			"status.requiredCertificates still reports what this policy would create"
 		setFalse(&policy.Status.Conditions, v1alpha1.ConditionCertManagerAvailable, ReasonCertManagerMissing, msg, policy.Generation)
-		setFalse(&policy.Status.Conditions, v1alpha1.ConditionReady, ReasonCertManagerMissing, msg, policy.Generation)
-		emit(r.Recorder, &policy, corev1.EventTypeWarning, ReasonCertManagerMissing, "Issue", msg)
-		if err := r.updateStatus(ctx, &policy); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
+		setFalse(&policy.Status.Conditions, v1alpha1.ConditionCertificatesReady, ReasonCertManagerMissing, msg, policy.Generation)
+		return r.fail(ctx, &policy, ReasonCertManagerMissing, "Issue", false, errors.New(msg))
 	}
 	setTrue(&policy.Status.Conditions, v1alpha1.ConditionCertManagerAvailable, ReasonCertManagerFound,
 		"cert-manager is installed", policy.Generation)
@@ -166,43 +154,66 @@ func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req
 
 	// Pruning goes on whatever happened to the other certificates. Which ones it
 	// may take was decided before any of them changed.
-	applyErrs := r.apply(ctx, &policy, state)
-	outcome, pruneErrs := r.handleOrphans(ctx, &policy, state, doubt)
+	certs, applyErrs := r.apply(ctx, &policy, state)
+	outcome, kept, pruneErrs := r.handleOrphans(ctx, &policy, state, doubt)
 	message := found(state) + outcome
+	r.recordCertificates(&policy, append(certs, r.orphaned(ctx, &policy, kept)...))
 
 	if errs := slices.Concat(applyErrs, pruneErrs); len(errs) > 0 {
 		reason, action := ReasonIssuanceFailed, "Issue"
 		if len(applyErrs) == 0 {
 			reason, action = ReasonPruneFailed, "Prune"
 		}
-		failure := listErrors(errs)
-		setFalse(&policy.Status.Conditions, v1alpha1.ConditionReady, reason, failure, policy.Generation)
-		emit(r.Recorder, &policy, corev1.EventTypeWarning, reason, action, failure)
-		if err := r.updateStatus(ctx, &policy); err != nil {
-			return ctrl.Result{}, err
-		}
 		// Somebody else's object stays theirs however often this is tried.
-		if slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, domain.ErrForeignObject) }) {
-			return ctrl.Result{}, errors.New(failure)
-		}
-		return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
+		retry := slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, domain.ErrForeignObject) })
+		return r.fail(ctx, &policy, reason, action, retry, errs...)
 	}
 
 	// Withholding a prune leaves the cluster in a correct but unintended state,
 	// so it is surfaced rather than logged: the resources are still there and
 	// the operator is not going to remove them until the cause is addressed.
 	if orphans := len(state.Orphans); orphans > 0 && doubt != "" && policy.Spec.OrphanPolicy == v1alpha1.OrphanPrune {
-		withheldMsg := fmt.Sprintf("%s; %d orphaned resource(s) were kept rather than deleted because %s",
-			message, orphans, doubt)
-		setFalse(&policy.Status.Conditions, v1alpha1.ConditionReady, ReasonPruneWithheld, withheldMsg, policy.Generation)
-		emit(r.Recorder, &policy, corev1.EventTypeWarning, ReasonPruneWithheld, "Prune", withheldMsg)
-	} else {
-		setTrue(&policy.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced, message, policy.Generation)
+		return r.fail(ctx, &policy, ReasonPruneWithheld, "Prune", false, fmt.Errorf(
+			"%s; %d orphaned resource(s) were kept rather than deleted because %s", message, orphans, doubt))
 	}
 
+	setTrue(&policy.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced, message, policy.Generation)
 	if err := r.updateStatus(ctx, &policy); err != nil {
 		return ctrl.Result{}, err
 	}
+	if meta.IsStatusConditionTrue(policy.Status.Conditions, v1alpha1.ConditionCertificatesReady) {
+		return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
+	}
+	return ctrl.Result{RequeueAfter: jitter(PendingInterval)}, nil
+}
+
+// fail reports why the policy is not Ready, and says when to try again: with
+// backoff, or at the regular pass if another try is no use.
+//
+// A conflict is no reason. Somebody changed the object at the same moment, and the
+// next pass starts from what it is now.
+func (r *WildcardCertificatePolicyReconciler) fail(
+	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy, reason, action string, retry bool, errs ...error,
+) (ctrl.Result, error) {
+	reasons := slices.DeleteFunc(slices.Clone(errs), apierrors.IsConflict)
+	if len(reasons) == 0 || stopped(ctx) {
+		return ctrl.Result{}, errors.Join(errs...)
+	}
+
+	failure := reasons[0]
+	if len(reasons) > 1 {
+		failure = errors.New(listErrors(reasons))
+	}
+	policy.Status.ObservedGeneration = policy.Generation
+	setFalse(&policy.Status.Conditions, v1alpha1.ConditionReady, reason, failure.Error(), policy.Generation)
+	emit(r.Recorder, policy, corev1.EventTypeWarning, reason, action, failure.Error())
+	if err := r.updateStatus(ctx, policy); err != nil {
+		return ctrl.Result{}, err
+	}
+	if retry {
+		return ctrl.Result{}, failure
+	}
+	logf.FromContext(ctx).Error(failure, "the policy is not ready", "reason", reason)
 	return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
 }
 
@@ -219,6 +230,12 @@ func (r *WildcardCertificatePolicyReconciler) plan(
 	if !r.AllowedVaults.Permits(vaultURL) {
 		return app.DesiredState{}, fmt.Errorf("%w: %q is not one of [%s]",
 			domain.ErrVaultNotAllowed, vaultURL, r.AllowedVaults)
+	}
+
+	if namespace := policy.Spec.CertificateNamespace; len(r.WatchNamespaces) > 0 && !slices.Contains(r.WatchNamespaces, namespace) {
+		return app.DesiredState{}, fmt.Errorf(
+			"%w: certificateNamespace %q is not one of [%s], set with --watch-namespaces (watchNamespaces in the chart)",
+			domain.ErrNamespaceNotWatched, namespace, strings.Join(r.WatchNamespaces, ", "))
 	}
 
 	discovery := policy.Spec.Discovery
@@ -251,10 +268,10 @@ func (r *WildcardCertificatePolicyReconciler) plan(
 // planned certificate. One that fails does not keep the others from their turn.
 func (r *WildcardCertificatePolicyReconciler) apply(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState,
-) []error {
-	var errs []error
+) (certs []generated, errs []error) {
 	for _, cert := range state.Certificates {
-		err := r.Certificates.Ensure(ctx, policy, kube.CertificateRequest{
+		made := generated{name: cert.Name}
+		made.certificate, made.err = r.Certificates.Ensure(ctx, policy, kube.CertificateRequest{
 			Name:       cert.Name,
 			Namespace:  policy.Spec.CertificateNamespace,
 			SecretName: cert.SecretName,
@@ -265,19 +282,20 @@ func (r *WildcardCertificatePolicyReconciler) apply(
 				Group: policy.Spec.IssuerRef.Group,
 			},
 		})
-		if err == nil {
-			err = r.ensureSync(ctx, policy, cert)
+		if made.err == nil {
+			made.sync, made.err = r.ensureSync(ctx, policy, cert)
 		}
-		if err != nil {
-			errs = append(errs, err)
+		if made.err != nil {
+			errs = append(errs, made.err)
 		}
+		certs = append(certs, made)
 	}
-	return errs
+	return certs, errs
 }
 
 func (r *WildcardCertificatePolicyReconciler) ensureSync(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy, cert app.DesiredCertificate,
-) error {
+) (*v1alpha1.KeyVaultCertificateSync, error) {
 	sync := &v1alpha1.KeyVaultCertificateSync{
 		ObjectMeta: metav1.ObjectMeta{Name: cert.Name, Namespace: policy.Spec.CertificateNamespace},
 	}
@@ -293,13 +311,14 @@ func (r *WildcardCertificatePolicyReconciler) ensureSync(
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("ensuring sync resource %s/%s: %w", policy.Spec.CertificateNamespace, cert.Name, err)
+		return nil, fmt.Errorf("ensuring sync resource %s/%s: %w", policy.Spec.CertificateNamespace, cert.Name, err)
 	}
-	return nil
+	return sync, nil
 }
 
 // handleOrphans deals with resources this policy generated that the current
-// plan no longer requires, and says in words what became of them.
+// plan no longer requires. It returns those that stay, and says in words what
+// became of all of them.
 //
 // Retain is the default and deliberately so. An Application Gateway listener may
 // still be serving a certificate whose last Ingress just disappeared. Pruning
@@ -310,38 +329,49 @@ func (r *WildcardCertificatePolicyReconciler) ensureSync(
 // safe when that pass can be trusted. A failed pass never reaches here.
 func (r *WildcardCertificatePolicyReconciler) handleOrphans(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState, doubt string,
-) (outcome string, errs []error) {
+) (outcome string, kept []domain.Orphan, errs []error) {
 	prune := policy.Spec.OrphanPolicy == v1alpha1.OrphanPrune
 	switch {
 	case len(state.Orphans) == 0:
-		return "", nil
+		return "", nil, nil
 	case !prune:
 		return fmt.Sprintf("; %d no longer required and retained (the Key Vault certificate is never deleted)",
-			len(state.Orphans)), nil
+			len(state.Orphans)), state.Orphans, nil
 	case doubt != "":
-		return fmt.Sprintf("; %d no longer required and retained despite orphanPolicy: Prune", len(state.Orphans)), nil
+		return fmt.Sprintf("; %d no longer required and retained despite orphanPolicy: Prune", len(state.Orphans)),
+			state.Orphans, nil
 	}
 
 	var removable []string
 	for _, orphan := range state.Orphans {
 		if orphan.Removable {
 			removable = append(removable, orphan.Name)
+		} else {
+			kept = append(kept, orphan)
 		}
 	}
 	if len(removable) > 0 {
 		outcome = fmt.Sprintf("; %d no longer required and pruned", len(removable))
 	}
-	if waiting := len(state.Orphans) - len(removable); waiting > 0 {
+	if len(kept) > 0 {
 		outcome += fmt.Sprintf("; %d no longer planned, but kept until other certificates in Key Vault cover "+
-			"every hostname on them", waiting)
+			"every hostname on them", len(kept))
 	}
-	return outcome, r.Certificates.Remove(ctx, policy.Spec.CertificateNamespace, policy.Name, removable)
+	return outcome, kept, r.Certificates.Remove(ctx, policy.Spec.CertificateNamespace, policy.Name, removable)
 }
 
 // found says in words what the discovery pass came to.
 func found(state app.DesiredState) string {
-	return fmt.Sprintf("%d certificate(s) required from %d discovered hostname(s)",
+	message := fmt.Sprintf("%d certificate(s) required from %d discovered hostname(s)",
 		len(state.Certificates), len(state.DiscoveredHosts))
+	uncovered := 0
+	for _, count := range domain.Uncovered(state.Skipped) {
+		uncovered += count
+	}
+	if uncovered > 0 {
+		message += fmt.Sprintf("; %d hostname(s) in the zones not covered, see status.skippedHosts", uncovered)
+	}
+	return message
 }
 
 // listErrors puts several errors into one message.
@@ -444,6 +474,9 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 
 	certificatesRequired.WithLabelValues(policy.Name).Set(float64(len(required)))
 	hostsSkipped.WithLabelValues(policy.Name).Set(float64(len(state.Skipped)))
+	for reason, count := range domain.Uncovered(state.Skipped) {
+		hostsUncovered.WithLabelValues(policy.Name, string(reason)).Set(float64(count))
+	}
 }
 
 // requiredCertificates is the list that status shows.
@@ -495,6 +528,7 @@ func requiredCertificates(
 func (r *WildcardCertificatePolicyReconciler) updateStatus(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy,
 ) error {
+	exportReadiness(kindPolicy, policy, policy.Status.Conditions)
 	return updateStatus(ctx, r.Client, policy)
 }
 
@@ -505,9 +539,10 @@ func (r *WildcardCertificatePolicyReconciler) SetupWithManager(mgr ctrl.Manager,
 		Named("wildcardcertificatepolicy").
 		WithOptions(controller.Options{ReconciliationTimeout: ReconcileTimeout}).
 		// A generated sync resource matters to the policy when it is edited or
-		// deleted, not each time its own controller writes status -- which is
-		// once per certificate per resync.
-		Owns(&v1alpha1.KeyVaultCertificateSync{}, builder.WithPredicates(specOrDeletionChanged()))
+		// deleted, or starts or stops being Ready. Its own controller writes status
+		// more often than that, once per certificate per resync.
+		Owns(&v1alpha1.KeyVaultCertificateSync{}, builder.WithPredicates(
+			predicate.Or(specOrDeletionChanged(), readyChanged())))
 
 	// Hostnames are part of the spec. Gateways and routes get new status all the
 	// time, which changes nothing here.

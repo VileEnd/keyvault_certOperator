@@ -3,6 +3,7 @@ package domain_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -475,5 +476,21 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 	}
 	if want := 154 - domain.MaxDNSNamesPerCertificate; dropped != want {
 		t.Errorf("reported %d names over the cap, want %d", dropped, want)
+	}
+}
+
+func TestUncoveredCountsWhatSomebodyHasToLookAt(t *testing.T) {
+	t.Parallel()
+	skipped := []domain.SkippedHost{
+		{Reason: domain.ReasonOutsideAllowlist}, {Reason: domain.ReasonMalformed}, {Reason: domain.ReasonNotIssuable},
+		{Reason: domain.ReasonNotIssuable}, {Reason: domain.ReasonMaxCertificates},
+	}
+	// A metric that is absent looks the same as one that is not there yet, so a
+	// reason without a hostname has to be in the result.
+	want := map[domain.SkipReason]int{
+		domain.ReasonMalformed: 1, domain.ReasonNotIssuable: 2, domain.ReasonMaxCertificates: 1, domain.ReasonMaxDNSNames: 0,
+	}
+	if got := domain.Uncovered(skipped); !maps.Equal(got, want) {
+		t.Errorf("Uncovered() = %v, want %v", got, want)
 	}
 }
