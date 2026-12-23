@@ -180,7 +180,8 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-So far there is for every step from 0.4.0 down to 0.1.x.
+So far there is for every step from 0.4.0 down to 0.1.x, so go back one version at a
+time.
 
 ## Check afterwards
 
@@ -216,25 +217,32 @@ namespace would stay behind, and the certificates in Key Vault would go on belon
 to it. A second policy can take over instead, and your listeners have a certificate
 at every step:
 
-1. Create a policy with another name and the new `certificateNamespace`. The rest
+1. Look at the list of the old policy. Every listener has to use the certificate that
+   is named there for its hostname. If one uses another, change it now, because only
+   these certificates move:
+
+   ```console
+   $ kubectl get wcp <old policy> -o jsonpath='{.status.applicationGateway.listeners}' | jq
+   ```
+
+2. Create a policy with another name and the new `certificateNamespace`. The rest
    stays the same. Wait until its certificates are issued:
 
    ```console
    $ kubectl get certificate -n <new namespace>
    ```
 
-2. Compare the names of the certificates:
+3. Look at the same list of the new policy. If it names another certificate for a
+   hostname, point the listener at that one as soon as the sync resource with its name
+   is `READY`:
 
    ```console
-   $ kubectl get wcp -o custom-columns='POLICY:.metadata.name,CERTIFICATES:.status.requiredCertificates[*].name'
+   $ kubectl get kvcs -n <new namespace>
    ```
 
-   If the new policy uses another name for one of them, that certificate is already in
-   Key Vault. Point its listener at it. The others have the same name, and Key Vault
-   still gets the old ones.
-
-3. Hand those over. Each sync resource in the new namespace says how, under `Message`,
-   and `Reason` is `VaultCertificateNotOwned`:
+4. Those that are not `READY` have a name that is still in use, and Key Vault still
+   gets the old certificates. Hand these names over. Each of the sync resources says how,
+   under `Message`, and `Reason` is `VaultCertificateNotOwned`:
 
    ```console
    $ kubectl describe kvcs -n <new namespace>
@@ -244,14 +252,14 @@ at every step:
    listener follows by itself. The old policy then says that its certificates are not
    ready, because they no longer reach Key Vault.
 
-4. When the new policy says `True` under `CERTS READY`, delete the old one. Its
+5. When the new policy says `True` under `CERTS READY`, delete the old one. Its
    Certificates and sync resources go with it. Its Secrets and everything in Key Vault
    stay.
 
 **With `force: true` in your Flux Kustomization, do not even try to edit the field.**
 Flux answers a refused change by deleting the policy and creating it again. The old
 Certificates and sync resources go with it, and the listeners keep a certificate that
-nothing renews until you have handed over every one of them as in step 3.
+nothing renews until you have handed over every one of them as in step 4.
 
 ## Switch between the chart and kustomize
 
