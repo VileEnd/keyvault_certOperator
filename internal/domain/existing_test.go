@@ -238,6 +238,8 @@ func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
 		{"the zone's own wildcard is new", []domain.ExistingCertificate{good}, oneZone,
 			[]string{"*.old.x.com", "*.x.com"}, "*.old.x.com", waits("*.x.com")},
+		{"it was pruned", []domain.ExistingCertificate{left("wildcard-x-com", full...)}, oneZone,
+			[]string{"*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
 		{"it was pruned and has expired", []domain.ExistingCertificate{expired}, oneZone,
 			[]string{"*.new.x.com"}, "*.new.x.com", nil},
 	}
@@ -260,24 +262,25 @@ func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 }
 
 // Without the inner zone its names belong to the outer one. They get the places that are
-// free there, and take none from a name that is in use.
+// free there, those in use first, and take none from a name that is on the certificate.
 func TestBuildPlanTakesInTheNamesOfAZoneThatIsGone(t *testing.T) {
 	t.Parallel()
-	outer, inner := wildcards(95, "x.com"), wildcards(10, "a.x.com")
+	outer, inner := wildcards(95, "x.com"), wildcards(20, "a.x.com")
 	got := plan(t, domain.PlanInput{
 		Zones: []string{"x.com"}, Hosts: append(slices.Clone(outer), inner...), DiscoveryComplete: true,
 		Existing: []domain.ExistingCertificate{
 			covering("zone:x.com", required(served("wildcard-x-com", outer...))),
-			covering("zone:a.x.com", required(served("wildcard-a-x-com", inner...))),
+			covering("zone:a.x.com", required(served("wildcard-a-x-com", inner[10:]...))),
+			left("wildcard-old-x-com", inner...), // Nobody has needed it lately.
 		},
 	})
-	want := append(slices.Clone(outer), inner[:5]...)
+	want := append(slices.Clone(outer), inner[10:15]...)
 	slices.Sort(want)
 	if len(got.Certificates) != 1 || !slices.Equal(got.Certificates[0].DNSNames, want) {
 		t.Errorf("certificates = %+v, want one with %v", got.Certificates, want)
 	}
-	if len(got.Skipped) != 5 {
-		t.Errorf("skipped = %v, want the five that did not fit", got.Skipped)
+	if len(got.Skipped) != 15 {
+		t.Errorf("skipped = %v, want the 15 that did not fit", got.Skipped)
 	}
 }
 
