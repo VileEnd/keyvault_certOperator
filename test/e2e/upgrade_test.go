@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
@@ -38,6 +40,9 @@ var (
 // vault that can never be deleted, and a new name takes the certificate away
 // from the listener that uses it.
 //
+// One thing does change: versions before 0.2.0 set a finalizer, and the new
+// program takes it off.
+//
 // Both programs run with the CRDs and the ClusterRole of this checkout. An
 // upgrade installs those first, and a cluster that pins the old image keeps it
 // running with them.
@@ -54,7 +59,7 @@ func TestUpgradeChangesNothing(t *testing.T) {
 		t.Fatalf("E2E_RELEASED_DIR=%s holds no <version>/manager", dir)
 	}
 	for _, version := range versions {
-		t.Run(version.Name(), func(t *testing.T) {
+		passed := t.Run(version.Name(), func(t *testing.T) {
 			// With nothing but skipped subtests, this test would still pass.
 			defer func() {
 				if t.Skipped() {
@@ -63,6 +68,10 @@ func TestUpgradeChangesNothing(t *testing.T) {
 			}()
 			testUpgradeFrom(t, filepath.Join(dir, version.Name(), "manager"))
 		})
+		if !passed {
+			// It left its objects behind, and the next version would find them.
+			t.Fatalf("stopping after the upgrade from %s", version.Name())
+		}
 	}
 }
 
@@ -70,8 +79,7 @@ func testUpgradeFrom(t *testing.T, released string) {
 	h := newHarness(t)
 	ctx := t.Context()
 	stopReleased := h.startOperator(t, released)
-	// Deferred, because a t.Cleanup from here would run after the new program has
-	// stopped, and only a running operator releases the finalizers.
+	// Deferred, because t.Context() is cancelled before a t.Cleanup runs.
 	defer h.removeUpgradeObjects(t)
 
 	ca := testutil.NewRootCA(t, "upgrade root").Intermediate(t, "upgrade intermediate")
@@ -197,7 +205,7 @@ func (h *harness) lookedAt(ctx context.Context, since time.Time) error {
 		if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &policy); err != nil {
 			return err
 		}
-		if err := readySince(since, policy.Status.LastDiscoveryTime, policy.Status.Conditions); err != nil {
+		if err := readySince(since, &policy, policy.Status.LastDiscoveryTime, policy.Status.Conditions); err != nil {
 			return fmt.Errorf("policy %s: %w", name, err)
 		}
 	}
@@ -206,19 +214,22 @@ func (h *harness) lookedAt(ctx context.Context, since time.Time) error {
 		if err := h.client.Get(ctx, client.ObjectKey{Namespace: certNamespace, Name: name}, &sync); err != nil {
 			return err
 		}
-		if err := readySince(since, sync.Status.LastSyncTime, sync.Status.Conditions); err != nil {
+		if err := readySince(since, &sync, sync.Status.LastSyncTime, sync.Status.Conditions); err != nil {
 			return fmt.Errorf("sync %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func readySince(since time.Time, last *metav1.Time, conditions []metav1.Condition) error {
+func readySince(since time.Time, object client.Object, last *metav1.Time, conditions []metav1.Condition) error {
 	if !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady) {
 		return fmt.Errorf("Ready = %+v", meta.FindStatusCondition(conditions, v1alpha1.ConditionReady))
 	}
 	if last == nil || last.Time.Before(since) {
 		return fmt.Errorf("last looked at %s, want %s or later", last, since)
+	}
+	if !since.IsZero() && controllerutil.ContainsFinalizer(object, v1alpha1.FinalizerName) {
+		return errors.New("the finalizer of the released program is still there")
 	}
 	return nil
 }
@@ -266,24 +277,19 @@ func (h *harness) upgradeObjects(ctx context.Context) ([]unstructured.Unstructur
 	return objects, nil
 }
 
-// removeUpgradeObjects leaves the finalizers to the running operator, as anyone
-// else would. After a failure there may be none, so then it removes them itself.
+// removeUpgradeObjects cleans up for the next version. After a failure everything
+// stays, see mustCreatePolicy.
 func (h *harness) removeUpgradeObjects(t *testing.T) {
-	failed := t.Failed()
+	if t.Failed() {
+		return
+	}
 	eventually(t, time.Minute, func() error {
 		objects, err := h.upgradeObjects(t.Context())
 		if err != nil {
 			return err
 		}
 		for i := range objects {
-			object := &objects[i]
-			if failed && len(object.GetFinalizers()) > 0 {
-				object.SetFinalizers(nil)
-				if err := h.client.Update(t.Context(), object); err != nil {
-					return err
-				}
-			}
-			if err := h.client.Delete(t.Context(), object); client.IgnoreNotFound(err) != nil {
+			if err := h.client.Delete(t.Context(), &objects[i]); client.IgnoreNotFound(err) != nil {
 				return err
 			}
 		}
@@ -315,6 +321,8 @@ func (h *harness) snapshot(t *testing.T) snapshot {
 		// Every write changes these two, also one that only updates status.
 		unstructured.RemoveNestedField(content, "metadata", "resourceVersion")
 		unstructured.RemoveNestedField(content, "metadata", "managedFields")
+		// See TestUpgradeChangesNothing. lookedAt checks that it goes.
+		controllerutil.RemoveFinalizer(&object, v1alpha1.FinalizerName)
 
 		fields := map[string]string{}
 		flatten(fields, "metadata", content["metadata"])

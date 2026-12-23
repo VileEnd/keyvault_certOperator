@@ -52,6 +52,11 @@ SHELL = /usr/bin/env bash -o pipefail
 # names the current context. KUBECTL is set because these targets call kubectl.
 CONFIRM_CLUSTER = KUBECTL=kubectl hack/confirm-cluster.sh
 
+# The manager reads this file. kubectl may have another default, as the one from
+# k3s does, so both are told: otherwise the check approves one cluster and the
+# manager works on another.
+MANAGER_KUBECONFIG = KUBECONFIG="$${KUBECONFIG:-$$HOME/.kube/config}"
+
 .PHONY: all
 all: build
 
@@ -121,8 +126,8 @@ build: manifests generate fmt vet ## Build the manager binary.
 
 .PHONY: run
 run: manifests generate fmt vet ## Run the manager against a local cluster, or the one CLUSTER names.
-	$(CONFIRM_CLUSTER) "make run"
-	go run ./cmd/manager --azure-credential=default
+	$(MANAGER_KUBECONFIG) $(CONFIRM_CLUSTER) "make run"
+	$(MANAGER_KUBECONFIG) go run ./cmd/manager --azure-credential=default
 
 .PHONY: docker-build
 docker-build: ## Build the container image.
