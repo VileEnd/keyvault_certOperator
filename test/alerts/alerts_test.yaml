@@ -187,8 +187,9 @@ tests:
       exp_annotations:
         summary: Certificate wildcard-x-com expires in 13d 22h 59m 0s
         description: >-
-          No renewed certificate from certs/wildcard-x-com has reached Key Vault. See where it is held up:
-          kubectl describe certificate,keyvaultcertificatesync -n certs wildcard-x-com
+          No renewed certificate from certs/wildcard-x-com has reached Key Vault. If cert-manager renews it, the
+          Certificate says what is wrong:
+          kubectl describe certificate -n certs wildcard-x-com
   - alertname: CertSyncCertificateExpiryImminent
     eval_time: 2h
 
@@ -213,8 +214,8 @@ tests:
         summary: Certificate wildcard-x-com expires in 2d 23h 44m 0s
         description: >-
           Application Gateway will serve an expired certificate for certs/wildcard-x-com unless it is renewed and
-          synced. See where it is held up:
-          kubectl describe certificate,keyvaultcertificatesync -n certs wildcard-x-com
+          synced. If cert-manager renews it, the Certificate says what is wrong:
+          kubectl describe certificate -n certs wildcard-x-com
 
 # From 2028-02-16 on, Let's Encrypt issues for 45 days, and cert-manager renews when a
 # third of that is left. This starts one day before the renewal and ends one day after.

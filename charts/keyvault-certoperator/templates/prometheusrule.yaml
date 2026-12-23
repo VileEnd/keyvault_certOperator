@@ -7,7 +7,7 @@ the labels of the operator has the one of the resource in "namespace".
 {{- $namespace := "{{ or $labels.exported_namespace $labels.namespace }}" }}
 {{- $sync := printf "%s/{{ $labels.name }}" $namespace }}
 {{- $describeSync := printf "kubectl describe keyvaultcertificatesync -n %s {{ $labels.name }}" $namespace }}
-{{- $describeCertificate := printf "kubectl describe certificate,keyvaultcertificatesync -n %s {{ $labels.name }}" $namespace }}
+{{- $describeCertificate := printf "kubectl describe certificate -n %s {{ $labels.name }}" $namespace }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -30,7 +30,7 @@ spec:
         severity: warning
       annotations:
         summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ printf "No renewed certificate from %s has reached Key Vault. See where it is held up: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, the Certificate says what is wrong: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncCertificateExpiryImminent
       expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
       for: 15m
@@ -38,7 +38,7 @@ spec:
         severity: critical
       annotations:
         summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. See where it is held up: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, the Certificate says what is wrong: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncStale
       expr: time() - max without (pod, instance) (certsync_last_success_timestamp_seconds) > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
       for: 15m

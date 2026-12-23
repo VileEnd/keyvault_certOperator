@@ -19,8 +19,8 @@ It tells you when something is wrong, and where to look.
   instead of the one the resource is in.
 - **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
   it under another job name than the chart's, this critical alert never went away.
-- **A new pod does not disturb the alerts on expiry and stale syncs.** It turned one alert
-  into two, and one that was about to fire began to wait again.
+- **A new pod no longer turns an alert about expiry or a stale sync into two,** and does
+  not make it wait from the beginning again.
 - `CertSyncFailing` ends when you delete the resource. It went on for several minutes.
 
 **New**
@@ -31,7 +31,10 @@ It tells you when something is wrong, and where to look.
   upgrade. Every alert says which command shows the cause.
   [All alerts](README.md#monitoring).
 - With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
-  metrics. If your scraper gets a 403, [bind it](README.md#monitoring).
+  metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
+  with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
+  it changes anything: run the upgrade once with `--take-ownership`. Flux does that by
+  itself.
 - Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
   Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
   its token from a file, and `logging.level`.
