@@ -101,7 +101,8 @@ expect_running() {
       kubectl wait wildcardcertificatepolicy/e2e-upgrade --for=condition=Ready --timeout=30s
       kubectl logs -n "$NAMESPACE" "$(jq -r '.[0].metadata.name' <<<"$pods")" > "$WORKDIR/log"
       # No version has been allowed to record which pod leads, and it is not needed.
-      if grep forbidden "$WORKDIR/log" | grep --invert-match 'cannot create resource "events" in API group ""'; then
+      if grep forbidden "$WORKDIR/log" |
+        grep --invert-match --fixed-strings 'cannot create resource \"events\" in API group \"\"'; then
         echo "The operator needs a permission that it does not have."
         return 1
       fi
