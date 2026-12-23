@@ -252,11 +252,16 @@ func (r *WildcardCertificatePolicyReconciler) plan(
 		NamespaceSelector: selector,
 	}
 
+	var required []string
+	for _, cert := range policy.Status.RequiredCertificates {
+		required = append(required, cert.Name)
+	}
 	return app.NewPlanner(hosts, r.Certificates, r.Clock).Plan(ctx, app.PolicySpec{
 		Name:                 policy.Name,
 		CertificateNamespace: policy.Spec.CertificateNamespace,
 		Zones:                policy.Spec.Zones,
 		MaxCertificates:      int(policy.Spec.MaxCertificates),
+		Required:             required,
 		SourceMissing:        r.missingSource(policy) != "",
 		Grouping:             domain.Grouping(policy.Spec.Grouping),
 		IssueZoneWildcards:   policy.Spec.IssueZoneWildcards,
@@ -274,6 +279,7 @@ func (r *WildcardCertificatePolicyReconciler) apply(
 		made.certificate, made.err = r.Certificates.Ensure(ctx, policy, kube.CertificateRequest{
 			Name:       cert.Name,
 			Namespace:  policy.Spec.CertificateNamespace,
+			Covers:     cert.Covers,
 			SecretName: cert.SecretName,
 			DNSNames:   cert.AllNames(),
 			IssuerRef: cmmeta.IssuerReference{
@@ -301,7 +307,7 @@ func (r *WildcardCertificatePolicyReconciler) ensureSync(
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sync, func() error {
-		if err := kube.Claim(policy, sync, cert.Name, r.Scheme); err != nil {
+		if err := kube.Claim(policy, sync, cert.Name, cert.Covers, r.Scheme); err != nil {
 			return err
 		}
 		sync.Spec.Source.SecretRef.Name = cert.SecretName

@@ -166,9 +166,9 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
 		}, []domain.Orphan{{Name: "wildcard-y-com", Removable: true}}},
 		{"its replacement does not exist yet", domain.PlanInput{
-			Hosts: []string{"app.a.x.com", "app.x.com"}, Zones: []string{"x.com"},
-			Existing: []domain.ExistingCertificate{served("wildcard-a-x-com", "*.a.x.com")},
-		}, []domain.Orphan{{Name: "wildcard-a-x-com"}}},
+			Hosts: []string{"app.a.x.com"}, Zones: []string{"a.x.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.a.x.com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com"}}},
 		{"its replacement is not in Key Vault yet", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
@@ -182,9 +182,9 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
 		}, []domain.Orphan{{Name: "wildcard-y-com"}}},
 		{"one waits, the other does not", domain.PlanInput{
-			Hosts: []string{"app.a.x.com", "app.x.com"}, Zones: []string{"x.com", "y.com"},
-			Existing: []domain.ExistingCertificate{served("wildcard-y-com", "*.y.com"), served("wildcard-a-x-com", "*.a.x.com")},
-		}, []domain.Orphan{{Name: "wildcard-a-x-com"}, {Name: "wildcard-y-com", Removable: true}}},
+			Hosts: []string{"app.a.x.com"}, Zones: []string{"a.x.com", "y.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-y-com", "*.y.com"), served("wildcard-x-com", "*.a.x.com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com"}, {Name: "wildcard-y-com", Removable: true}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

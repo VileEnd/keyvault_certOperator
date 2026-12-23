@@ -94,6 +94,7 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	returned, err := writer.Ensure(t.Context(), policy, kube.CertificateRequest{
 		Name:       "wildcard-x-com",
 		Namespace:  "cert-system",
+		Covers:     "zone:x.com",
 		SecretName: "wildcard-x-com-tls",
 		DNSNames:   []string{"*.x.com", "x.com"},
 		IssuerRef:  cmmeta.IssuerReference{Name: "letsencrypt-dns", Kind: "ClusterIssuer", Group: "cert-manager.io"},
@@ -131,6 +132,13 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	if got.Spec.SecretTemplate == nil ||
 		got.Spec.SecretTemplate.Labels[v1alpha1.LabelManaged] != v1alpha1.LabelManagedValue {
 		t.Errorf("secretTemplate = %+v, want the managed label", got.Spec.SecretTemplate)
+	}
+	if got.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" {
+		t.Errorf("annotations = %v, want what it covers, so that a later pass finds it again", got.Annotations)
+	}
+	// A change of the template has cert-manager write the Secret again.
+	if len(got.Spec.SecretTemplate.Annotations) != 0 {
+		t.Errorf("annotations of the Secret = %v, want none", got.Spec.SecretTemplate.Annotations)
 	}
 	if got.Spec.RevisionHistoryLimit == nil || *got.Spec.RevisionHistoryLimit != 1 {
 		t.Errorf("revisionHistoryLimit = %v, want 1 so renewals do not accumulate", got.Spec.RevisionHistoryLimit)
@@ -219,8 +227,19 @@ func TestCertificateWriterExisting(t *testing.T) {
 	elsewhere := sync("elsewhere", "public")
 	elsewhere.Namespace = "other"
 
+	created := metav1.NewTime(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC))
+	covering := func(obj client.Object, covers string, age time.Duration) client.Object {
+		obj.SetAnnotations(map[string]string{v1alpha1.AnnotationCovers: covers})
+		obj.SetCreationTimestamp(metav1.NewTime(created.Add(age)))
+		return obj
+	}
+
 	objects := []client.Object{
 		elsewhere, sync("another-policy", "private"), sync("only-a-sync", "public"),
+		covering(sync("annotated", "public"), "name:*.x.com", time.Minute),
+		covering(certificate("annotated", cmapi.CertificateStatus{}), "zone:x.com", 0),
+		covering(sync("annotated-sync", "public"), "name:*.x.com", time.Minute), certificate("annotated-sync", cmapi.CertificateStatus{}),
+		covering(sync("annotated-sync-only", "public"), "name:*.x.com", time.Minute),
 		sync("healthy", "public"),
 		certificate("healthy", cmapi.CertificateStatus{
 			RenewalTime: &renewal,
@@ -248,6 +267,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 		t.Fatalf("Existing: %v", err)
 	}
 	want := []domain.ExistingCertificate{
+		{Name: "annotated", Covers: "zone:x.com", Created: created.Time, DNSNames: names, Issued: []string{"*.x.com"}},
+		{Name: "annotated-sync", Covers: "name:*.x.com", DNSNames: names, Issued: []string{"*.x.com"}},
+		{Name: "annotated-sync-only", Covers: "name:*.x.com", Created: created.Add(time.Minute), Issued: []string{"*.x.com"}},
 		{Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time},
 		{Name: "issuing", DNSNames: names, IssuingSince: since.Time},
 		{Name: "new-names-refused", DNSNames: names, Failed: true},
@@ -257,6 +279,7 @@ func TestCertificateWriterExisting(t *testing.T) {
 	for i := range got {
 		// The fake client hands times back in the local zone.
 		got[i].RenewalTime, got[i].IssuingSince = got[i].RenewalTime.UTC(), got[i].IssuingSince.UTC()
+		got[i].Created = got[i].Created.UTC()
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("existing =\n%+v\nwant\n%+v", got, want)
@@ -265,8 +288,8 @@ func TestCertificateWriterExisting(t *testing.T) {
 	t.Run("without cert-manager", func(t *testing.T) {
 		t.Parallel()
 		got, err := kube.NewCertificateWriter(c, mapperWithCertificate(false)).Existing(t.Context(), "certs", "public")
-		if err != nil || len(got) != 2 {
-			t.Errorf("existing = %+v, error = %v, want the two sync resources", got, err)
+		if err != nil || len(got) != 5 {
+			t.Errorf("existing = %+v, error = %v, want the five sync resources", got, err)
 		}
 	})
 }
@@ -339,6 +362,7 @@ func TestClaim(t *testing.T) {
 		{name: "new", meta: metav1.ObjectMeta{}},
 		{name: "ours", meta: metav1.ObjectMeta{
 			ResourceVersion: "1", Labels: labelled, OwnerReferences: ownedBy("WildcardCertificatePolicy", "public", "new"),
+			Annotations: map[string]string{"team": "web"},
 		}},
 		{name: "ours, from before the policy was restored", meta: metav1.ObjectMeta{
 			ResourceVersion: "1", Labels: labelled, OwnerReferences: ownedBy("WildcardCertificatePolicy", "public", "old"),
@@ -369,7 +393,7 @@ func TestClaim(t *testing.T) {
 			cert := &cmapi.Certificate{ObjectMeta: tc.meta}
 			cert.Name, cert.Namespace = "wildcard-x-com", "certs"
 
-			err := kube.Claim(policy, cert, "wildcard-x-com", scheme)
+			err := kube.Claim(policy, cert, "wildcard-x-com", "zone:x.com", scheme)
 			if tc.refused != nil {
 				if !errors.Is(err, domain.ErrForeignObject) {
 					t.Fatalf("Claim() = %v, want ErrForeignObject", err)
@@ -391,6 +415,9 @@ func TestClaim(t *testing.T) {
 			if cert.Labels[v1alpha1.LabelPolicy] != "public" || cert.Labels[v1alpha1.LabelCertificate] != "wildcard-x-com" {
 				t.Errorf("labels = %v", cert.Labels)
 			}
+			if cert.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" || tc.meta.Annotations["team"] != cert.Annotations["team"] {
+				t.Errorf("annotations = %v, want ours added to %v", cert.Annotations, tc.meta.Annotations)
+			}
 			if tc.meta.Labels["team"] != cert.Labels["team"] {
 				t.Errorf("labels = %v: one that is not ours changed", cert.Labels)
 			}
@@ -407,7 +434,7 @@ func TestLongNamesAreFoundAgain(t *testing.T) {
 	scheme := certManagerScheme(t)
 	policy := &v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("p", 253), UID: "u"}}
 	cert := &cmapi.Certificate{ObjectMeta: metav1.ObjectMeta{Namespace: "certs", Name: strings.Repeat("c", 127)}}
-	if err := kube.Claim(policy, cert, cert.Name, scheme); err != nil {
+	if err := kube.Claim(policy, cert, cert.Name, "zone:x.com", scheme); err != nil {
 		t.Fatal(err)
 	}
 	for key, value := range cert.Labels {

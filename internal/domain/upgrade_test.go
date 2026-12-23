@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +46,9 @@ type randomCluster struct {
 	max             int
 	grouping        domain.Grouping
 	zoneWildcards   bool
-	certificates    map[string][]string
+	certificates    map[string][]string // by name, the DNS names on it
+	covers          map[string]string   // by name, unless v0.1.3 made it
+	required        map[string]bool     // by name, what the last pass planned
 	possibleHosts   []string
 	possibleZones   []string
 	certificateTime time.Time
@@ -55,6 +58,7 @@ func newRandomCluster(seed uint64) *randomCluster {
 	c := &randomCluster{
 		Rand:         rand.New(rand.NewPCG(seed, 0)),
 		certificates: map[string][]string{},
+		covers:       map[string]string{},
 		// Names that are close to each other on purpose: "foo-x.com" and
 		// "foo.x.com" lead to the same Key Vault name.
 		possibleZones:   []string{"x.com", "b.x.com", "foo.x.com", "foo-x.com", "y.com", "a.y.com", "1z.com"},
@@ -110,6 +114,10 @@ func (c *randomCluster) runV013(t *testing.T) v013.Plan {
 			c.certificates[cert.Name] = cert.DNSNames
 		}
 	}
+	c.required = map[string]bool{}
+	for _, cert := range plan.Certificates {
+		c.required[cert.Name] = true
+	}
 	return plan
 }
 
@@ -121,10 +129,26 @@ func (c *randomCluster) input() domain.PlanInput {
 	}
 	for name, dnsNames := range c.certificates {
 		in.Existing = append(in.Existing, domain.ExistingCertificate{
-			Name: name, DNSNames: dnsNames, Issued: dnsNames, RenewalTime: c.certificateTime.AddDate(0, 0, 60),
+			Name: name, Covers: c.covers[name], Required: c.required[name], DNSNames: dnsNames, Issued: dnsNames,
+			RenewalTime: c.certificateTime.AddDate(0, 0, 60),
 		})
 	}
 	return in
+}
+
+// apply does what a pass does with its plan under orphanPolicy Retain.
+func (c *randomCluster) apply(plan domain.Plan) {
+	c.required = map[string]bool{}
+	for _, cert := range plan.Certificates {
+		c.certificates[cert.Name], c.covers[cert.Name], c.required[cert.Name] = cert.AllNames(), cert.Covers, true
+	}
+}
+
+// allows reports whether the policy may have a certificate with this name.
+func (c *randomCluster) allows(dnsName string) bool {
+	return slices.ContainsFunc(c.zones, func(zone string) bool {
+		return strings.HasSuffix("."+strings.TrimPrefix(dnsName, "*."), "."+zone)
+	})
 }
 
 func planDiff(before v013.Plan, after domain.Plan) string {

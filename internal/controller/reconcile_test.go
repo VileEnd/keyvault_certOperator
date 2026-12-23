@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -273,20 +275,22 @@ func TestPruningGoesOnAfterAFailure(t *testing.T) {
 	}
 }
 
-// After a change of zones the hostname is planned for another certificate. The
-// listener still uses the old one, so that goes only once Key Vault has the new.
+// When two zones become one, the certificate of the first goes on for both, and the
+// other is not planned any more. A listener still uses it, so it goes only once Key
+// Vault has its names on the first.
 func TestAnOrphanStaysUntilItsReplacementIsInKeyVault(t *testing.T) {
 	t.Parallel()
 	policy := testPolicy("x.com")
 	policy.Spec.OrphanPolicy = v1alpha1.OrphanPrune
-	c := newCluster(t, interceptor.Funcs{}, append(issued("wildcard-sub-x-com", "*.sub.x.com"),
-		policy, routes("www.x.com", "www.sub.x.com"))...)
+	c := newCluster(t, interceptor.Funcs{}, slices.Concat(
+		issued("wildcard-a-x-com", "*.a.x.com"), issued("wildcard-b-x-com", "*.b.x.com"),
+		[]client.Object{policy, routes("www.a.x.com", "www.b.x.com")})...)
 
 	got, _, err := c.pass(t)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if certificate, sync := c.exists(t, "wildcard-sub-x-com"); !certificate || !sync {
+	if certificate, sync := c.exists(t, "wildcard-b-x-com"); !certificate || !sync {
 		t.Fatalf("Certificate %v, sync %v; want both to stay, the new certificate is not issued yet", certificate, sync)
 	}
 	if condition := ready(got); condition.Status != metav1.ConditionTrue || !strings.Contains(condition.Message, "1 no longer planned, but kept until") {
@@ -294,17 +298,17 @@ func TestAnOrphanStaysUntilItsReplacementIsInKeyVault(t *testing.T) {
 	}
 
 	var replacement v1alpha1.KeyVaultCertificateSync
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: certsNS, Name: "wildcard-x-com"}, &replacement); err != nil {
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: certsNS, Name: "wildcard-a-x-com"}, &replacement); err != nil {
 		t.Fatal(err)
 	}
-	replacement.Status.DNSNames = []string{"*.sub.x.com", "*.x.com"}
+	replacement.Status.DNSNames = []string{"*.a.x.com", "*.b.x.com"}
 	if err := c.Status().Update(t.Context(), &replacement); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.pass(t); err != nil {
 		t.Fatal(err)
 	}
-	if certificate, sync := c.exists(t, "wildcard-sub-x-com"); certificate || sync {
+	if certificate, sync := c.exists(t, "wildcard-b-x-com"); certificate || sync {
 		t.Errorf("Certificate %v, sync %v; want both pruned now", certificate, sync)
 	}
 }
@@ -482,6 +486,86 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 
 func samePlanned(a, b v1alpha1.PlannedCertificate) bool {
 	return a.Name == b.Name && slices.Equal(a.DNSNames, b.DNSNames) && slices.Equal(a.KeptNames, b.KeptNames)
+}
+
+// Versions before 0.4.0 do not write down what a certificate is for. The first pass
+// after them adds that and nothing else, because anything else could have the
+// certificate issued or imported again, or take it away from its listener.
+func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, interceptor.Funcs{}, testPolicy("x.com"), routes("app.b.x.com"))
+	if _, _, err := c.pass(t); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: certsNS, Name: "wildcard-b-x-com"}
+	objects := func() (cert cmapi.Certificate, sync v1alpha1.KeyVaultCertificateSync) {
+		if err := errors.Join(c.Get(t.Context(), key, &cert), c.Get(t.Context(), key, &sync)); err != nil {
+			t.Fatal(err)
+		}
+		return cert, sync
+	}
+	annotated := map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}
+	cert, sync := objects()
+	if !maps.Equal(cert.Annotations, annotated) || !maps.Equal(sync.Annotations, annotated) {
+		t.Fatalf("annotations = %v and %v, want %v", cert.Annotations, sync.Annotations, annotated)
+	}
+	cert.Annotations, sync.Annotations = nil, nil
+	if err := errors.Join(c.Update(t.Context(), &cert), c.Update(t.Context(), &sync)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := c.pass(t); err != nil {
+		t.Fatal(err)
+	}
+	certAfter, syncAfter := objects()
+	for _, obj := range []client.Object{&cert, &sync, &certAfter, &syncAfter} {
+		obj.SetResourceVersion("")
+	}
+	cert.Annotations, sync.Annotations = annotated, annotated
+	if !reflect.DeepEqual(certAfter, cert) || !reflect.DeepEqual(syncAfter, sync) {
+		t.Errorf("after the first pass:\n%+v\n%+v\nwant only the annotation added to\n%+v\n%+v", certAfter, syncAfter, cert, sync)
+	}
+
+	// From here on the name stays, also when a hostname appears that sorts first.
+	ingress := routes()
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ingress), ingress); err != nil {
+		t.Fatal(err)
+	}
+	ingress.Spec = routes("app.b.x.com", "app.a.x.com", "app.x.com").Spec
+	if err := c.Update(t.Context(), ingress); err != nil {
+		t.Fatal(err)
+	}
+	policy, _, err := c.pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ = objects()
+	if want := []string{"*.a.x.com", "*.b.x.com", "*.x.com"}; !slices.Equal(cert.Spec.DNSNames, want) {
+		t.Errorf("dnsNames = %v, want %v", cert.Spec.DNSNames, want)
+	}
+	if listeners := policy.Status.ApplicationGateway.Listeners; len(listeners) != 1 ||
+		!strings.HasSuffix(listeners[0].KeyVaultSecretID, "/secrets/wildcard-b-x-com") {
+		t.Errorf("listeners = %+v, want one with the certificate it already has", listeners)
+	}
+}
+
+// At the limit, a certificate that the last pass asked for goes before one that is
+// only left over. Its name comes last in the alphabet, which decided before.
+func TestWhatIsInUseComesFirstAtTheLimit(t *testing.T) {
+	t.Parallel()
+	policy := testPolicy("a.com", "b.com")
+	policy.Spec.MaxCertificates = 1
+	policy.Status.RequiredCertificates = []v1alpha1.PlannedCertificate{{Name: "wildcard-b-com"}}
+	c := newCluster(t, interceptor.Funcs{}, slices.Concat(issued("wildcard-a-com", "*.a.com"), issued("wildcard-b-com", "*.b.com"),
+		[]client.Object{policy, routes("www.a.com", "www.b.com")})...)
+
+	policy, _, err := c.pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if required := policy.Status.RequiredCertificates; len(required) != 1 || required[0].Name != "wildcard-b-com" {
+		t.Errorf("requiredCertificates = %+v, want only wildcard-b-com", required)
+	}
 }
 
 // A change to a generated resource starts a sync, and a changed Certificate may

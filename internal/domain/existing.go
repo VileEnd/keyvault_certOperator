@@ -11,6 +11,14 @@ import (
 type ExistingCertificate struct {
 	// Name is the name of the Certificate and of its Key Vault certificate.
 	Name string
+	// Covers says what it is for, see CertificateRequest. It is empty on one that a
+	// version before 0.4.0 wrote last.
+	Covers string
+	// Created is when the certificate was first asked for.
+	Created time.Time
+	// Required means that the last pass planned it, so a listener has probably been
+	// set up with it.
+	Required bool
 	// DNSNames are the names the Certificate asks for.
 	DNSNames []string
 	// Issued are the names on the certificate in Key Vault. A listener may be
@@ -24,6 +32,15 @@ type ExistingCertificate struct {
 	// Failed means that the last issuance failed and that the certificate asks
 	// for something it does not have yet.
 	Failed bool
+}
+
+// names returns the DNS names that the certificate is meant to have, or the ones it
+// has if its Certificate is gone.
+func (c ExistingCertificate) names() []string {
+	if len(c.DNSNames) == 0 {
+		return normalized(c.Issued)
+	}
+	return normalized(c.DNSNames)
 }
 
 // Orphan is an existing certificate that is not planned any more.

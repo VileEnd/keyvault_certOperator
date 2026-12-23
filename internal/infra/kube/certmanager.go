@@ -62,12 +62,17 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 
 	found := map[string]domain.ExistingCertificate{}
 	for i := range syncs {
-		found[syncs[i].Name] = domain.ExistingCertificate{Name: syncs[i].Name, Issued: syncs[i].Status.DNSNames}
+		found[syncs[i].Name] = domain.ExistingCertificate{
+			Name: syncs[i].Name, Covers: syncs[i].Annotations[v1alpha1.AnnotationCovers],
+			Created: syncs[i].CreationTimestamp.Time, Issued: syncs[i].Status.DNSNames,
+		}
 	}
 	for i := range certs {
 		cert := &certs[i]
 		have := found[cert.Name]
 		have.Name = cert.Name
+		have.Covers = cmp.Or(cert.Annotations[v1alpha1.AnnotationCovers], have.Covers)
+		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
 		if cert.Status.RenewalTime != nil {
 			have.RenewalTime = cert.Status.RenewalTime.Time
@@ -189,6 +194,7 @@ func Issuer(cert *cmapi.Certificate) string {
 type CertificateRequest struct {
 	Name       string
 	Namespace  string
+	Covers     string
 	SecretName string
 	DNSNames   []string
 	IssuerRef  cmmeta.IssuerReference
@@ -202,7 +208,7 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, cert, func() error {
-		if err := Claim(policy, cert, req.Name, w.Client.Scheme()); err != nil {
+		if err := Claim(policy, cert, req.Name, req.Covers, w.Client.Scheme()); err != nil {
 			return err
 		}
 		cert.Labels[v1alpha1.LabelManaged] = v1alpha1.LabelManagedValue

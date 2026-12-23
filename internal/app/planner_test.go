@@ -116,6 +116,31 @@ func TestPlanKeepsNamesUntilTheRenewal(t *testing.T) {
 	}
 }
 
+// At the limit, the certificates that people were told to use come first. An orphan
+// that is needed again has to wait.
+func TestPlanPutsTheCertificatesOfTheLastPassFirst(t *testing.T) {
+	t.Parallel()
+	existing := func(site string) domain.ExistingCertificate {
+		names := []string{"*." + site + ".com"}
+		return domain.ExistingCertificate{Name: "wildcard-" + site + "-com", DNSNames: names, Issued: names}
+	}
+	planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.a.com", "app.b.com"}},
+		fakeInventory{"certs/public": {existing("a"), existing("b")}}, fixedClock{planTime})
+
+	for required, want := range map[string]string{"wildcard-a-com": "wildcard-a-com", "wildcard-b-com": "wildcard-b-com"} {
+		state, err := planner.Plan(t.Context(), app.PolicySpec{
+			Name: "public", CertificateNamespace: "certs", Zones: []string{"a.com", "b.com"}, MaxCertificates: 1,
+			Required: []string{required}, VaultURL: "https://my-vault.vault.azure.net",
+		})
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		if len(state.Certificates) != 1 || state.Certificates[0].Name != want {
+			t.Errorf("certificates = %+v, want only %s", state.Certificates, want)
+		}
+	}
+}
+
 func TestPlanReportsOrphans(t *testing.T) {
 	t.Parallel()
 	planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.x.com"}}, fakeInventory{

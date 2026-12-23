@@ -27,7 +27,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -35,7 +35,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com", "x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com", "x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com", "x.com"}},
 			},
 		},
 		{
@@ -43,7 +43,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com", "a.sub.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.sub.x.com", "*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.sub.x.com", "*.x.com"}},
 			},
 		},
 		{
@@ -51,8 +51,8 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"a.sub.x.com", "b.x.com"},
 			zones: []string{"x.com", "sub.x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-sub-x-com", Zone: "sub.x.com", DNSNames: []string{"*.sub.x.com"}},
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-sub-x-com", Zone: "sub.x.com", Covers: "zone:sub.x.com", DNSNames: []string{"*.sub.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -60,7 +60,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"a.x.com", "b.x.com", "c.x.com", "d.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -68,7 +68,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"*.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -76,7 +76,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"API.X.COM.", "api.x.com"},
 			zones: []string{"X.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 	}
@@ -182,8 +182,8 @@ func TestBuildPlanPerWildcardGrouping(t *testing.T) {
 	}
 
 	want := []domain.CertificateRequest{
-		{Name: "wildcard-sub-x-com", Zone: "x.com", DNSNames: []string{"*.sub.x.com"}},
-		{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com", "x.com"}},
+		{Name: "wildcard-sub-x-com", Zone: "x.com", Covers: "name:*.sub.x.com", DNSNames: []string{"*.sub.x.com"}},
+		{Name: "wildcard-x-com", Zone: "x.com", Covers: "name:*.x.com", DNSNames: []string{"*.x.com", "x.com"}},
 	}
 	if !reflect.DeepEqual(plan.Certificates, want) {
 		t.Errorf("certificates =\n  %+v\nwant\n  %+v", plan.Certificates, want)
@@ -333,21 +333,21 @@ func TestBuildPlanNamesAZoneCertificateAfterWhatItCovers(t *testing.T) {
 			name:  "no zone wildcard is covered",
 			hosts: []string{"a.b.x.com"},
 			want: domain.CertificateRequest{
-				Name: "wildcard-b-x-com", Zone: "x.com", DNSNames: []string{"*.b.x.com"},
+				Name: "wildcard-b-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.b.x.com"},
 			},
 		},
 		{
 			name:  "only the apex is covered",
 			hosts: []string{"x.com"},
 			want: domain.CertificateRequest{
-				Name: "x-com", Zone: "x.com", DNSNames: []string{"x.com"},
+				Name: "x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"x.com"},
 			},
 		},
 		{
 			name:  "the zone wildcard wins when it is covered",
 			hosts: []string{"a.x.com", "a.b.x.com", "x.com"},
 			want: domain.CertificateRequest{
-				Name: "wildcard-x-com", Zone: "x.com",
+				Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com",
 				DNSNames: []string{"*.b.x.com", "*.x.com", "x.com"},
 			},
 		},

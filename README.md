@@ -181,7 +181,7 @@ for a commented example.
 | `discovery.namespaceSelector` | all | Narrow discovery by namespace labels. |
 | `grouping` | `PerZone` | One SAN certificate per zone, or `PerWildcard`. |
 | `issuerRef` | — | Referenced, never created. Must use a DNS-01 solver. |
-| `certificateNamespace` | — | Where Certificates, Secrets and syncs are created. |
+| `certificateNamespace` | — | Where Certificates, Secrets and syncs are created. Cannot be changed; [this is how to move them](docs/install.md#move-the-certificates-to-another-namespace). |
 | `orphanPolicy` | `Retain` | `Prune` also deletes no-longer-required resources. |
 
 #### Gateway API (Envoy Gateway, Istio)
@@ -385,6 +385,23 @@ optional: a required zone allowlist, a Public Suffix List check that makes
 CA refuses, for example one with more than ten labels, is skipped as well, because
 it would block all other names on the same certificate. Anything skipped is
 reported in `status.skippedHosts` with a reason — never dropped silently.
+
+**A certificate keeps its name in Key Vault.** A listener refers to it by name, so
+the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
+if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
+certificate is for is written on its `Certificate` and its sync resource, in the
+annotation `certsync.vileend.io/covers`. To get another name anyway, delete both:
+
+```bash
+kubectl delete -n <certificateNamespace> certificate/<name> kvcs/<name>
+```
+
+The next pass has a new certificate issued under a new name. Point the listener at it,
+because nothing renews the old one any more.
+
+If you make a zone narrower, its certificate stays as it was, because a listener may
+still use the names that are no longer in the zone. What is still in it gets a new
+certificate.
 
 **A certificate keeps its names until it renews.** When the last route for a
 hostname disappears, the name stays on the certificate until the next renewal.

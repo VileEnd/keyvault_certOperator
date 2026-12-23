@@ -25,6 +25,9 @@ kubectl get wildcardcertificatepolicy public-sites \
 For a single sync resource, the same value is at
 `status.secretIdentifier`.
 
+The name at the end of the URI stays the same, whatever hostnames come or go. A
+listener that you wired once keeps getting the certificate for its hostnames.
+
 If the operator cannot be sure that it saw every hostname, for example because a
 source you enabled is missing, this list stays as it was, and the policy's
 `Discovered` condition says why. So a tool that applies the list, such as Terraform,
