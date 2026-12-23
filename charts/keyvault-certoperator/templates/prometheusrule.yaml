@@ -1,13 +1,22 @@
 {{- if and (.Values.metrics).enabled (.Values.metrics.prometheusRule).enabled }}
 {{- /*
+Every pod that is scraped can put any text into a label, and people paste the commands
+below into a shell. So nothing gets into an alert that cannot be part of a name.
+*/}}
+{{- $clean := `| reReplaceAll "[^a-zA-Z0-9._-]" "_" }}` }}
+{{- $name := printf "{{ $labels.name %s" $clean }}
+{{- $certificate := printf "{{ $labels.certificate %s" $clean }}
+{{- $policy := printf "{{ $labels.policy %s" $clean }}
+{{- $reason := printf "{{ $labels.reason %s" $clean }}
+{{- /*
 The label "namespace" is the operator's own with the ServiceMonitor of this chart, and
 the one of the resource arrives as exported_namespace. A scraper that is set up to keep
 the labels of the operator has the one of the resource in "namespace".
 */}}
-{{- $namespace := "{{ or $labels.exported_namespace $labels.namespace }}" }}
-{{- $sync := printf "%s/{{ $labels.name }}" $namespace }}
-{{- $describeSync := printf "kubectl describe keyvaultcertificatesync -n %s {{ $labels.name }}" $namespace }}
-{{- $describeCertificate := printf "kubectl describe certificate -n %s {{ $labels.name }}" $namespace }}
+{{- $namespace := printf "{{ or $labels.exported_namespace $labels.namespace %s" $clean }}
+{{- $sync := printf "%s/%s" $namespace $name }}
+{{- $describeSync := printf "kubectl describe keyvaultcertificatesync -n %s %s" $namespace $name }}
+{{- $describeCertificate := printf "kubectl describe certificate -n %s %s" $namespace $name }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -29,7 +38,7 @@ spec:
       labels:
         severity: warning
       annotations:
-        summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
+        summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
         description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncCertificateExpiryImminent
       expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
@@ -37,7 +46,7 @@ spec:
       labels:
         severity: critical
       annotations:
-        summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
+        summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
         description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncStale
       expr: time() - max without (pod, instance) (certsync_last_success_timestamp_seconds) > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
@@ -74,8 +83,8 @@ spec:
       labels:
         severity: warning
       annotations:
-        summary: {{ `Policy {{ $labels.name }} has not been ready for {{ $value | humanizeDuration }}` | quote }}
-        description: {{ `New hostnames may not get a certificate. The Ready condition says why: kubectl describe wildcardcertificatepolicy {{ $labels.name }}` | quote }}
+        summary: {{ printf "Policy %s has not been ready for {{ $value | humanizeDuration }}" $name | quote }}
+        description: {{ printf "New hostnames may not get a certificate. The Ready condition says why: kubectl describe wildcardcertificatepolicy %s" $name | quote }}
     # After a failed order, cert-manager waits an hour before it tries again.
     - alert: CertSyncPolicyCertificateNotIssued
       expr: time() - max without (pod, instance) (certsync_certificate_pending_since_timestamp_seconds) > 5400
@@ -83,16 +92,16 @@ spec:
       labels:
         severity: warning
       annotations:
-        summary: {{ `Certificate {{ $labels.certificate }} has been pending for {{ $value | humanizeDuration }}` | quote }}
-        description: {{ `Policy {{ $labels.policy }} needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady condition first: kubectl describe wildcardcertificatepolicy {{ $labels.policy }}` | quote }}
+        summary: {{ printf "Certificate %s has been pending for {{ $value | humanizeDuration }}" $certificate | quote }}
+        description: {{ printf "Policy %s needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady condition first: kubectl describe wildcardcertificatepolicy %s" $policy $policy | quote }}
     - alert: CertSyncHostsNotCovered
       expr: max without (pod, instance) (certsync_hosts_uncovered) > 0
       for: 30m
       labels:
         severity: warning
       annotations:
-        summary: {{ `Policy {{ $labels.policy }} leaves {{ $value }} hostname(s) without a certificate` | quote }}
-        description: {{ `The reason is {{ $labels.reason }}. The policy lists them in status.skippedHosts: kubectl describe wildcardcertificatepolicy {{ $labels.policy }}` | quote }}
+        summary: {{ printf "Policy %s leaves {{ $value }} hostname(s) without a certificate" $policy | quote }}
+        description: {{ printf "The reason is %s. The policy lists them in status.skippedHosts: kubectl describe wildcardcertificatepolicy %s" $reason $policy | quote }}
     # Every operator that works has this metric, whatever job scrapes it. "> 0" keeps
     # the label of the metric out of the alert.
     - alert: CertSyncOperatorDown

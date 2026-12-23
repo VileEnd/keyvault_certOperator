@@ -119,7 +119,7 @@ func TestRecordCertificates(t *testing.T) {
 		{
 			name:  "issued only",
 			certs: []generated{made("local", certificateLike("local", 1, "True"), syncLike("local", 1, "False"))}, reason: ReasonNotSynced,
-			message: []string{"first local: issued, but not in Key Vault: SyncSays: what went wrong"},
+			message: []string{"first local: issued, but its sync is not ready: SyncSays: what went wrong"},
 			pending: map[string]float64{"local": 1_650_000_000},
 		},
 		{

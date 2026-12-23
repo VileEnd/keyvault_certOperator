@@ -294,8 +294,9 @@ Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
 Prometheus Operator to scrape them. The Prometheus that Azure Monitor runs in AKS also
 needs `metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1`.
 
-If your scraper gets a 403, it lacks the permission to read them. The chart and
-`install.yaml` bring a ClusterRole for that. They cannot know who scrapes, so you bind it:
+If your scraper gets a 403, it lacks the permission to read them. There is a ClusterRole
+for that: `install.yaml` has it, and the chart makes it with
+`metrics.readerRole.create=true`. Neither can know who scrapes, so you bind it:
 
 ```bash
 kubectl create clusterrolebinding certsync-metrics \

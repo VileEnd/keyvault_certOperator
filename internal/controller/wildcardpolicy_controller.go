@@ -220,7 +220,7 @@ func (r *WildcardCertificatePolicyReconciler) fail(
 func (r *WildcardCertificatePolicyReconciler) plan(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy,
 ) (app.DesiredState, error) {
-	vaultURL, err := azure.VaultURL(vaultTarget(policy.Spec.KeyVault), vaultCloud(policy.Spec.KeyVault, r.Cloud))
+	vaultURL, err := azure.ResourceVaultURL(vaultTarget(policy.Spec.KeyVault), vaultCloud(policy.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.DesiredState{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)
 	}

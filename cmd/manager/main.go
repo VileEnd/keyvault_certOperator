@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +111,7 @@ func run() error {
 	zapOpts := zap.Options{Development: false}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	limitLogLevel(flag.CommandLine)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
@@ -124,6 +126,15 @@ func run() error {
 		return fmt.Errorf("running the manager: %w", err)
 	}
 	return nil
+}
+
+// limitLogLevel lowers --zap-log-level to 7. From 8 on, the Kubernetes client logs what
+// the API server answers, and for a Secret that is the private key.
+func limitLogLevel(flags *flag.FlagSet) {
+	level := flags.Lookup("zap-log-level").Value
+	if number, err := strconv.Atoi(level.String()); err == nil && number > 7 {
+		_ = level.Set("7")
+	}
 }
 
 // newManager puts the operator together. restart ends the process, which the

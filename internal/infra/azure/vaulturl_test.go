@@ -112,7 +112,7 @@ func TestAnAddressThatIsNoVaultIsRefusedOnlyInAResource(t *testing.T) {
 		"https://a-name-of-more-than-24-chars.vault.azure.net",
 		"https://m\u00fcnchen.vault.azure.net",
 		"https://my-vault.vault.azure.net:8443",
-		"https://somebody:hunter2@my-vault.vault.azure.net",
+		"https://somebody:hunter2@my-vault.vault.azure.net:8443",
 	} {
 		if _, err := azure.VaultURL(target, azure.CloudPublic); err != nil {
 			t.Errorf("VaultURL(%q) returned %v, want it accepted", target, err)
@@ -139,6 +139,7 @@ func TestAResourceMayWriteTheAddressInEveryWayThatNamesAVault(t *testing.T) {
 		"https://my-vault.vault.azure.net/",
 		"https://my-vault.vault.azure.net:443",
 		"https://my-vault.vault.azure.net/certificates",
+		"https://somebody:hunter2@my-vault.vault.azure.net",
 		"https://my-vault.vaultcore.azure.net",
 		"https://my-vault.privatelink.vaultcore.azure.net",
 	} {

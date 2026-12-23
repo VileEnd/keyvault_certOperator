@@ -282,7 +282,7 @@ func TestDecideWarnsWhenTheIssuerIsNotInTheSecret(t *testing.T) {
 					t.Errorf("action = %q with %+v, want %q with %v", got.Action, got.Warnings, action, tc.want)
 				}
 				for _, warning := range got.Warnings {
-					if !strings.Contains(warning.Message, `"CN=test intermediate" is not in the Secret`) {
+					if !strings.Contains(warning.Message, `"CN=test intermediate" is not in tls.crt`) {
 						t.Errorf("the warning does not name the missing issuer: %s", warning.Message)
 					}
 				}
