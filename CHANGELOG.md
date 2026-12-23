@@ -20,7 +20,8 @@ It tells you when something is wrong, and where to look.
 - **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
   it under another job name than the chart's, this critical alert never went away.
 - **A new pod no longer turns an alert about expiry or a stale sync into two,** and does
-  not make it wait from the beginning again.
+  not make it wait from the beginning again. These alerts lose the labels `pod` and
+  `instance`.
 - `CertSyncFailing` ends when you delete the resource. It went on for several minutes.
 
 **New**

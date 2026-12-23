@@ -286,8 +286,10 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 		exit 1; \
 	fi
 
+# The tests run with -count=1, because Go answers from its cache when only the chart
+# has changed.
 .PHONY: helm-lint
-helm-lint: helm helm3 ## Lint the chart with and without its options, and compare Helm 4 with Helm 3.
+helm-lint: helm helm3 ## Lint and test the chart with and without its options, with Helm 4 and Helm 3.
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
 	diff -B <($(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)) \
@@ -296,7 +298,6 @@ helm-lint: helm helm3 ## Lint the chart with and without its options, and compar
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
-	# Without -count=1, Go answers from its cache when only the chart has changed.
 	HELM=$(HELM) HELM3=$(HELM3) go test -count=1 -run '^TestChart' ./hack
 
 # "spec" is the last part of a PrometheusRule, and all that Prometheus gets to read.
