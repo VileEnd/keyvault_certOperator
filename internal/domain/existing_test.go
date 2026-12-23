@@ -300,12 +300,14 @@ func TestBuildPlanSkipsWhatNoPublicCAIssues(t *testing.T) {
 	t.Run("unless it has been issued", func(t *testing.T) {
 		t.Parallel()
 		// A private CA may see it differently, and this one evidently does.
-		got := plan(t, domain.PlanInput{
-			Hosts: []string{"app.pr--42.x.com"}, Zones: []string{"x.com"},
-			Existing: []domain.ExistingCertificate{served("wildcard-pr--42-x-com", "*.pr--42.x.com")},
-		})
-		if names := requestNames(got.Certificates); !slices.Equal(names, []string{"wildcard-pr--42-x-com"}) {
-			t.Errorf("certificates = %v, skipped = %+v", names, got.Skipped)
+		const name, dnsName = "wildcard-pr--42-x-com", "*.pr--42.x.com"
+		for _, have := range []domain.ExistingCertificate{served(name, dnsName), left(name, dnsName)} {
+			got := plan(t, domain.PlanInput{
+				Hosts: []string{"app.pr--42.x.com"}, Zones: []string{"x.com"}, Existing: []domain.ExistingCertificate{have},
+			})
+			if names := requestNames(got.Certificates); !slices.Equal(names, []string{name}) {
+				t.Errorf("gone %v: certificates = %v, skipped = %+v", have.Gone, names, got.Skipped)
+			}
 		}
 	})
 }

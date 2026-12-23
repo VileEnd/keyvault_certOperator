@@ -218,6 +218,12 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			in:       domain.PlanInput{Zones: []string{"x.com"}, Hosts: []string{"app.x.com"}},
 			want:     map[string]string{"zone:x.com": "wildcard-x-com"},
 		},
+		{
+			name:     "a Secret that cannot be read, of another certificate",
+			existing: []domain.ExistingCertificate{left("wildcard-y-com")},
+			in:       domain.PlanInput{Zones: []string{"x.com", "y.com"}, Hosts: []string{"app.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com"},
+		},
 
 		// Versions before 0.4.0 did not write down what a certificate is for.
 		{
@@ -244,6 +250,14 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			existing: []domain.ExistingCertificate{served("wildcard-b-x-com", "*.b.x.com")},
 			in:       domain.PlanInput{Zones: []string{"x.com"}, Hosts: []string{"app.a.x.com", "app.b.x.com"}},
 			want:     map[string]string{"zone:x.com": "wildcard-b-x-com"},
+		},
+		{
+			// One of the zones is newer than the certificate, so it could be for either.
+			name:     "from an older version, for two zones, and none of its hostnames is there",
+			existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.a.b.x.com", "*.x.com")},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.b.x.com"}},
+			want:     map[string]string{"zone:b.x.com": "wildcard-b-x-com"},
+			orphans:  []string{"wildcard-x-com"},
 		},
 		{
 			name: "from an older version that has renamed it",
@@ -311,8 +325,8 @@ func TestBuildPlanContinuesTheClosestCertificate(t *testing.T) {
 		cert.Created = now.AddDate(-1, 0, 0)
 		return cert
 	}
-	expired := func(cert domain.ExistingCertificate) domain.ExistingCertificate {
-		cert.NotAfter = now.AddDate(0, 0, -1)
+	until := func(days int, cert domain.ExistingCertificate) domain.ExistingCertificate {
+		cert.NotAfter = now.AddDate(0, 0, days)
 		return cert
 	}
 	tests := []struct {
@@ -325,11 +339,11 @@ func TestBuildPlanContinuesTheClosestCertificate(t *testing.T) {
 		}, "wildcard-two"},
 		// Only one that is in use gets renewed.
 		{"pruned last", []domain.ExistingCertificate{
-			older(expired(left("wildcard-one", "*.a.x.com", "*.b.x.com"))), left("wildcard-two", "*.b.x.com"),
+			older(until(-1, left("wildcard-one", "*.a.x.com", "*.b.x.com"))), left("wildcard-two", "*.b.x.com"),
 		}, "wildcard-two"},
 		// The first one had a name of another certificate on it, so it may have been that one.
 		{"pruned, and certain", []domain.ExistingCertificate{
-			left("wildcard-one", "*.a.x.com", "*.b.x.com", "*.a.y.com"), expired(left("wildcard-two", "*.b.x.com")),
+			left("wildcard-one", "*.a.x.com", "*.b.x.com", "*.a.y.com"), until(-1, left("wildcard-two", "*.b.x.com")),
 		}, "wildcard-two"},
 		{"planned last time", []domain.ExistingCertificate{
 			older(served("wildcard-one", "*.a.x.com", "*.b.x.com")), required(served("wildcard-two", "*.b.x.com", "*.c.x.com")),
@@ -342,6 +356,10 @@ func TestBuildPlanContinuesTheClosestCertificate(t *testing.T) {
 		}, "wildcard-two"},
 		{"older", []domain.ExistingCertificate{
 			served("wildcard-one", "*.a.x.com"), older(served("wildcard-two", "*.a.x.com")),
+		}, "wildcard-two"},
+		// Both are still renewed, one after the other. That must not change the answer.
+		{"older, whichever was renewed last", []domain.ExistingCertificate{
+			until(80, served("wildcard-one", "*.a.x.com")), older(until(20, served("wildcard-two", "*.a.x.com"))),
 		}, "wildcard-two"},
 		{"first in order", []domain.ExistingCertificate{
 			served("wildcard-two", "*.a.x.com"), served("wildcard-one", "*.a.x.com"),
