@@ -299,7 +299,9 @@ deleted, past 500 versions that certificate can no longer be backed up, the
 throttle is 300 per 10 seconds, and each new version is a candidate Application
 Gateway rotation within four hours. So each reconcile does one cheap
 `GetCertificate` and imports only on a real difference. In steady state the
-operator makes no writes at all.
+operator makes no writes at all. A failed import is sent again at once only if Key
+Vault throttled it. After any other error the version may be stored all the same, so
+the next reconcile looks first.
 
 **The leaf thumbprint is not enough.** Key Vault's `X509Thumbprint` covers the
 leaf only. When a CA rotates its intermediates — Let's Encrypt has done this
