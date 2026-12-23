@@ -340,6 +340,19 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			orphans: []string{collision + "-00000000"},
 		},
 		{
+			// The first one has names of both zones, so it could be for either.
+			name: "from an older version that gave it a digest, after the other one took in its names",
+			existing: []domain.ExistingCertificate{
+				required(served(collision, "*.foo-example.com", "*.foo.example.com", "foo.example.com")),
+				required(served(collision+"-11111111", "*.foo.example.com", "foo.example.com")),
+			},
+			in: domain.PlanInput{
+				Zones: []string{"foo-example.com", "foo.example.com"},
+				Hosts: []string{"app.foo-example.com", "app.foo.example.com", "foo.example.com"},
+			},
+			want: map[string]string{"zone:foo-example.com": collision, "zone:foo.example.com": collision + "-11111111"},
+		},
+		{
 			name:     "from an older version, not in Key Vault yet, and its Certificate deleted",
 			existing: []domain.ExistingCertificate{{Name: "wildcard-x-com"}},
 			in:       domain.PlanInput{Zones: []string{"x.com"}, Hosts: []string{"app.x.com"}},

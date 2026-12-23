@@ -76,6 +76,7 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 				// older version may have given another one the name since this was written down.
 				int64(standing(have)),
 				unless(have.Covers == cert.Covers),
+				unless(what != ""), // To know the purpose is better than to guess it.
 				-lastUse,
 				unless(have.Name == cert.Name),
 				int64(-shared(cert, have)),
