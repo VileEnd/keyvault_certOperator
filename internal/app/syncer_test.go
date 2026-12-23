@@ -337,14 +337,11 @@ func TestSyncPropagatesVaultErrors(t *testing.T) {
 	bundle := newBundle(t, "*.x.com")
 	sentinel := errors.New("key vault unavailable")
 
-	_, err := newSyncer(
-		&fakeSource{bundle: bundle},
-		&fakeVault{snapshotErr: sentinel},
-		&fakeEncoder{},
-	).Sync(t.Context(), request())
-
-	if !errors.Is(err, sentinel) {
-		t.Errorf("Sync() = %v, want it to wrap %v", err, sentinel)
+	for _, vault := range []*fakeVault{{snapshotErr: sentinel}, {importErr: sentinel}} {
+		_, err := newSyncer(&fakeSource{bundle: bundle}, vault, &fakeEncoder{}).Sync(t.Context(), request())
+		if !errors.Is(err, sentinel) {
+			t.Errorf("Sync() = %v, want it to wrap %v", err, sentinel)
+		}
 	}
 }
 
@@ -370,4 +367,48 @@ func TestSyncDerivesTheVaultNameFromTheCertificateSANs(t *testing.T) {
 	if outcome.SecretIdentifier != "https://my-vault.vault.azure.net/secrets/wildcard-x-com" {
 		t.Errorf("secret identifier = %q", outcome.SecretIdentifier)
 	}
+}
+
+// A hostname more on the certificate used to move it to another name in Key
+// Vault. The listener stayed behind on the old one, which nobody renewed.
+func TestSyncKeepsTheDerivedVaultName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, current string
+		dnsNames      []string
+		want          string
+	}{
+		{"never synced", "", []string{"*.x.com", "x.com"}, "wildcard-x-com"},
+		{"another name sorts first now", "wildcard-x-com", []string{"*.a.com", "*.x.com"}, "wildcard-x-com"},
+		{"only the bare domain leads to it", "x-com", []string{"*.x.com", "x.com"}, "x-com"},
+		{"nothing leads to it any more", "wildcard-old-com", []string{"*.x.com"}, "wildcard-x-com"},
+		{"it was chosen by hand before", "custom", []string{"*.x.com"}, "wildcard-x-com"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			vault := &fakeVault{}
+			req := request()
+			req.Vault.CertificateName, req.CurrentName = "", tc.current
+
+			outcome, err := newSyncer(&fakeSource{bundle: newBundle(t, tc.dnsNames...)}, vault, &fakeEncoder{}).Sync(t.Context(), req)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if outcome.CertificateName != tc.want || vault.importedRefs[0].CertificateName != tc.want {
+				t.Errorf("name = %q, imported as %q, want %q",
+					outcome.CertificateName, vault.importedRefs[0].CertificateName, tc.want)
+			}
+		})
+	}
+
+	t.Run("a name in the spec always wins", func(t *testing.T) {
+		t.Parallel()
+		req := request()
+		req.Vault.CertificateName, req.CurrentName = "custom", "wildcard-x-com"
+		outcome, err := newSyncer(&fakeSource{bundle: newBundle(t, "*.x.com")}, &fakeVault{}, &fakeEncoder{}).Sync(t.Context(), req)
+		if err != nil || outcome.CertificateName != "custom" {
+			t.Errorf("name = %q, error = %v, want custom", outcome.CertificateName, err)
+		}
+	})
 }

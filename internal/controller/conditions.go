@@ -25,11 +25,14 @@ const (
 	ReasonVaultError         = "VaultError"
 	// ReasonVaultConflict means Key Vault refused the import because the name
 	// is taken, in practice by a soft-deleted certificate.
-	ReasonVaultConflict      = "VaultConflict"
-	ReasonDiscoveryFailed    = "DiscoveryFailed"
-	ReasonIssuanceFailed     = "IssuanceFailed"
-	ReasonCertManagerMissing = "CertManagerMissing"
-	ReasonCertManagerFound   = "CertManagerFound"
+	ReasonVaultConflict   = "VaultConflict"
+	ReasonDiscoveryFailed = "DiscoveryFailed"
+	// ReasonDiscoveryIncomplete means the discovery pass worked but may have
+	// missed hostnames, so nothing was taken away because of it.
+	ReasonDiscoveryIncomplete = "DiscoveryIncomplete"
+	ReasonIssuanceFailed      = "IssuanceFailed"
+	ReasonCertManagerMissing  = "CertManagerMissing"
+	ReasonCertManagerFound    = "CertManagerFound"
 	// ReasonNotOwned means the Key Vault certificate the resource names belongs
 	// to another sync resource, or to nothing this operator created.
 	ReasonNotOwned = "VaultCertificateNotOwned"
@@ -37,6 +40,13 @@ const (
 	// not deleted, because the discovery pass they were judged against could
 	// not be trusted to be complete.
 	ReasonPruneWithheld = "PruneWithheld"
+	// ReasonPruneFailed means an orphaned resource could not be deleted.
+	ReasonPruneFailed = "PruneFailed"
+	// ReasonResyncIntervalIgnored means syncPolicy.resyncInterval cannot be read.
+	ReasonResyncIntervalIgnored = "ResyncIntervalIgnored"
+	// ReasonTargetChanged means the certificate moved to another place in Key
+	// Vault, which a listener does not follow on its own.
+	ReasonTargetChanged = "TargetChanged"
 )
 
 // updateStatus writes a resource's status subresource.
@@ -87,8 +97,9 @@ func setFalse(conditions *[]metav1.Condition, conditionType, reason, message str
 // itself on the next attempt. Retrying those with exponential backoff would
 // spin the queue and bury the real signal, so they are reported as a condition
 // and re-checked on the ordinary resync instead. Everything else -- Key Vault
-// throttling, API server hiccups, network failures -- is worth a backoff.
-func classify(err error) (reason string, retryable bool) {
+// throttling, API server hiccups, network failures -- is worth a backoff, and
+// is reported as fallback, which says what was being done.
+func classify(err error, fallback string) (reason string, retryable bool) {
 	switch {
 	case apierrors.IsNotFound(err):
 		// Normal while cert-manager is still issuing: the sync resource is
@@ -120,6 +131,6 @@ func classify(err error) (reason string, retryable bool) {
 		// instruction under retries.
 		return ReasonVaultConflict, false
 	default:
-		return ReasonVaultError, true
+		return fallback, true
 	}
 }

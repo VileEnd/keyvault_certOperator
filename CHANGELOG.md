@@ -8,6 +8,58 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 ## 0.2.0
 
+One bad entry no longer harms the others.
+
+**Fixed**
+
+- **A hostname that disappears for a moment no longer breaks its listener.** Its name
+  was taken off the certificate at once, so the certificate was issued again, and the
+  listener that served the name got one without it. A name now stays until the next
+  renewal or a failed issuance, and longer if something still routes it. The new status
+  field `keptNames` shows such names. They never cost you the certificate: if it cannot
+  be renewed, they leave it in time.
+- **A hostname that the CA refuses no longer blocks its zone.** The zone's
+  certificate could not be renewed any more, and the policy still said Ready. Names
+  that every public CA refuses are now skipped and listed in `status.skippedHosts`.
+  With a private CA too, except for those that it has already issued.
+- **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
+  single resource stopped the operator for all of them. It now counts as `1h` and
+  causes a Warning event. Between zero and one minute, it counts as one minute. A
+  malformed time in the status of a sync had the same effect, and is now refused.
+- **The listener list in `status` stays while discovery cannot be trusted.** It was
+  overwritten, so a tool that applies it could remove listeners in use. The
+  `Discovered` condition now says what is wrong.
+- **One certificate that fails no longer holds up the others.** That goes for
+  creating them and for pruning.
+- **Pruning waits for the replacement.** With `orphanPolicy: Prune`, a certificate
+  goes only once Key Vault holds the ones that are now planned for its hostnames.
+  And with `issueZoneWildcards`, none goes any more because a pass found no hostnames
+  at all.
+- **Resources that a policy did not create are left alone.** If one already had the
+  name of a planned certificate, the policy replaced its contents. The policy now
+  says Ready=False and names the command that hands the resource over.
+- **A sync without `certificateName` keeps its name in Key Vault** when hostnames are
+  added or removed. If the name does change, a Warning event says so.
+- **A new pod is ready only when it can read everything it works on.** Before, one
+  that could not replaced the working pod, and the upgrade looked fine.
+- Policies whose name has more than 63 characters work.
+
+**Changed**
+
+- **No more finalizers.** Policies and syncs can be deleted without a running
+  operator. The new version takes the old finalizers off when it starts.
+- If discovery fails, the reason in the policy's status is `DiscoveryFailed`. It was
+  `VaultError`.
+
+**New**
+
+- The image is signed. This proves that our workflow built it, and from which commit:
+
+  ```bash
+  gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:v0.2.0 \
+    --repo VileEnd/keyvault_certOperator
+  ```
+
 **Azure setup**
 
 - **`setup.sh` gives the operator less.** Its role can only read and import
@@ -28,14 +80,19 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
   an older copy of it, [create the role first](terraform/README.md#which-role), or
   leave `use_import_only_role` out.
 
-**New**
+**Before you go back to 0.1.x**
 
-- The image is signed. This proves that our workflow built it, and from which commit:
-
-  ```bash
-  gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:v0.2.0 \
-    --repo VileEnd/keyvault_certOperator
-  ```
+- Correct every `resyncInterval` that a Warning event complains about, and remove
+  every empty one. Version 0.1.x stops when it reads one.
+- Set `keyVault.certificateName` in every sync that has none, to the name in its
+  `status.certificateName`. Version 0.1.x takes the first hostname of the certificate
+  instead. If that has changed since, it imports under another name, and the listener
+  no longer gets renewals.
+- Look for `keptNames` in the status of your policies. Version 0.1.x takes these names
+  off their certificate at once. If a listener still uses that certificate for one of
+  them, point it at the one that `status.applicationGateway` names for it.
+- With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x also deletes
+  certificates that have no replacement in Key Vault.
 
 ## 0.1.4
 

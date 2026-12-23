@@ -62,13 +62,26 @@ func DeriveVaultCertificateName(dnsName string) (string, error) {
 		name = "cert-" + name
 	}
 	if len(name) > MaxVaultNameLength {
-		name = truncateWithDigest(name, host)
+		name = TruncateWithDigest(name, host, MaxVaultNameLength)
 	}
 
 	if err := ValidateVaultCertificateName(name); err != nil {
 		return "", fmt.Errorf("deriving name from %q: %w", dnsName, err)
 	}
 	return name, nil
+}
+
+// ChooseVaultCertificateName names the Key Vault certificate for a certificate
+// with these DNS names. The name in use stays while one of them still leads to
+// it. Otherwise one more name on the certificate could move it to another place
+// in the vault, and the listener would stay behind on the old one.
+func ChooseVaultCertificateName(dnsNames []string, current string) (string, error) {
+	for _, dnsName := range dnsNames {
+		if name, err := DeriveVaultCertificateName(dnsName); err == nil && name == current {
+			return current, nil
+		}
+	}
+	return DeriveVaultCertificateName(PrimaryDNSName(dnsNames))
 }
 
 // DisambiguateVaultName appends a short digest of seed to name, for use when
@@ -81,9 +94,11 @@ func DisambiguateVaultName(name, seed string) string {
 	return strings.TrimRight(name, "-") + suffix
 }
 
-func truncateWithDigest(name, seed string) string {
+// TruncateWithDigest shortens name to at most limit characters. It ends in a
+// digest of seed, so that two long names with the same beginning stay apart.
+func TruncateWithDigest(name, seed string, limit int) string {
 	suffix := "-" + shortDigest(seed)
-	return strings.TrimRight(name[:MaxVaultNameLength-len(suffix)], "-") + suffix
+	return strings.TrimRight(name[:limit-len(suffix)], "-") + suffix
 }
 
 func shortDigest(seed string) string {

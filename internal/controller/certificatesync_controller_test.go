@@ -5,12 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"slices"
-
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -99,9 +98,9 @@ func TestSyncControllerImportsOnceAndThenLeavesKeyVaultAlone(t *testing.T) {
 			return fmt.Errorf("imports = %d, want it to stay at 1", count)
 		}
 		// One read, for the one pass the create asked for. The controller's own
-		// finalizer and status writes come back as update events, and acting on
-		// them means a Key Vault read per write -- each of which stamps a new
-		// timestamp and so triggers the next.
+		// status writes come back as update events, and acting on them means a Key
+		// Vault read per write -- each of which stamps a new timestamp and so
+		// triggers the next.
 		if count := testVault.readCount(certName); count != 1 {
 			return fmt.Errorf("Key Vault reads = %d, want 1: the controller is waking itself", count)
 		}
@@ -303,7 +302,8 @@ func TestSyncControllerDeletionLeavesTheKeyVaultCertificateAlone(t *testing.T) {
 	}
 
 	sync := &v1alpha1.KeyVaultCertificateSync{
-		ObjectMeta: metav1.ObjectMeta{Name: "deletion", Namespace: namespace},
+		// Versions before 0.2.0 set the finalizer.
+		ObjectMeta: metav1.ObjectMeta{Name: "deletion", Namespace: namespace, Finalizers: []string{v1alpha1.FinalizerName}},
 		Spec: v1alpha1.KeyVaultCertificateSyncSpec{
 			Source:   v1alpha1.CertificateSourceSpec{SecretRef: v1alpha1.LocalSecretReference{Name: "deletion-tls"}},
 			KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault", CertificateName: certName},
@@ -319,10 +319,10 @@ func TestSyncControllerDeletionLeavesTheKeyVaultCertificateAlone(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &got); err != nil {
 			return err
 		}
-		// The finalizer makes deletion observable and orderly. It must never
-		// block on Azure.
-		if !slices.Contains(got.Finalizers, v1alpha1.FinalizerName) {
-			return fmt.Errorf("finalizer not set: %v", got.Finalizers)
+		// A finalizer would hold up the deletion, and that of the namespace,
+		// while the operator is not running.
+		if len(got.Finalizers) != 0 {
+			return fmt.Errorf("finalizers = %v, want none", got.Finalizers)
 		}
 		if !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionReady) {
 			return fmt.Errorf("not ready: %+v", got.Status.Conditions)
@@ -338,8 +338,6 @@ func TestSyncControllerDeletionLeavesTheKeyVaultCertificateAlone(t *testing.T) {
 		t.Fatalf("deleting sync: %v", err)
 	}
 
-	// The resource must actually go away -- a finalizer that cannot complete
-	// would wedge namespace deletion.
 	eventually(t, 30*time.Second, func() error {
 		var got v1alpha1.KeyVaultCertificateSync
 		err := k8sClient.Get(ctx, key, &got)
@@ -356,6 +354,68 @@ func TestSyncControllerDeletionLeavesTheKeyVaultCertificateAlone(t *testing.T) {
 	// this certificate; deleting it would disable the listener.
 	if !testVault.exists(certName) {
 		t.Error("the Key Vault certificate was removed on deletion; it must be left in place")
+	}
+}
+
+// The field used to be a duration in Go, so a value that is none could not be
+// decoded. That stopped the informer, and with it every sync in the cluster.
+func TestSyncControllerSurvivesAnIntervalItCannotRead(t *testing.T) {
+	requireEnvtest(t)
+	ctx := t.Context()
+	const namespace = "sync-interval"
+
+	if err := k8sClient.Create(ctx, newNamespace(namespace)); err != nil {
+		t.Fatalf("creating namespace: %v", err)
+	}
+	root := testutil.NewRootCA(t, "test root")
+
+	for _, tc := range []struct{ name, interval string }{{"typo", "1d"}, {"bystander", "2h"}} {
+		leaf := root.Issue(t, testutil.LeafOptions{DNSNames: []string{tc.name + ".interval.com"}})
+		if err := k8sClient.Create(ctx, newTLSSecret(t, namespace, tc.name+"-tls", leaf)); err != nil {
+			t.Fatalf("creating secret: %v", err)
+		}
+		sync := &v1alpha1.KeyVaultCertificateSync{
+			ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: namespace},
+			Spec: v1alpha1.KeyVaultCertificateSyncSpec{
+				Source:     v1alpha1.CertificateSourceSpec{SecretRef: v1alpha1.LocalSecretReference{Name: tc.name + "-tls"}},
+				KeyVault:   v1alpha1.KeyVaultSpec{Name: "my-vault"},
+				SyncPolicy: &v1alpha1.SyncPolicySpec{ResyncInterval: tc.interval},
+			},
+		}
+		if err := k8sClient.Create(ctx, sync); err != nil {
+			t.Fatalf("creating sync: %v", err)
+		}
+		eventually(t, 30*time.Second, func() error {
+			var got v1alpha1.KeyVaultCertificateSync
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(sync), &got); err != nil {
+				return err
+			}
+			if !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionReady) {
+				return fmt.Errorf("%s is not ready: %+v", tc.name, got.Status.Conditions)
+			}
+			return nil
+		})
+	}
+}
+
+// The API server takes "z" for "Z" in a time, and Go does not. One such time would stop
+// the informer as well.
+func TestATimeThatTheOperatorCannotReadIsRefused(t *testing.T) {
+	requireEnvtest(t)
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unreadable-time"}}
+	sync.Spec.Source.SecretRef.Name, sync.Spec.KeyVault.Name = "none", "my-vault"
+	if err := k8sClient.Create(t.Context(), sync); err != nil {
+		t.Fatalf("creating sync: %v", err)
+	}
+	for _, status := range []string{
+		`{"notAfter":"2026-12-23T10:00:00z"}`,
+		`{"lastSyncTime":"2026-12-23t10:00:00Z"}`,
+		`{"conditions":[{"type":"Ready","status":"True","reason":"A","message":"","lastTransitionTime":"2026-12-23T10:00:00z"}]}`,
+	} {
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"status":`+status+`}`))
+		if err := k8sClient.Status().Patch(t.Context(), sync.DeepCopy(), patch); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v, want it refused", status, err)
+		}
 	}
 }
 

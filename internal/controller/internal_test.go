@@ -3,15 +3,25 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
@@ -56,7 +66,7 @@ func TestClassify(t *testing.T) {
 			// Key Vault throttling, an API server hiccup, a network blip.
 			name:          "transient",
 			err:           errors.New("key vault returned 503"),
-			wantReason:    ReasonVaultError,
+			wantReason:    "Fallback",
 			wantRetryable: true,
 		},
 	}
@@ -64,7 +74,7 @@ func TestClassify(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			reason, retryable := classify(tc.err)
+			reason, retryable := classify(tc.err, "Fallback")
 			if reason != tc.wantReason {
 				t.Errorf("reason = %q, want %q", reason, tc.wantReason)
 			}
@@ -101,35 +111,107 @@ func TestJitterStaysWithinTenPercent(t *testing.T) {
 	}
 }
 
+// The field used to be a duration in Go, so one value that is none stopped the
+// informer, and with it every sync in the cluster.
 func TestResyncInterval(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name   string
-		policy *v1alpha1.SyncPolicySpec
-		want   time.Duration
+		name, value string
+		want        time.Duration
+		problem     bool
 	}{
-		{"nil policy", nil, DefaultResyncInterval},
-		{"nil interval", &v1alpha1.SyncPolicySpec{}, DefaultResyncInterval},
-		{"zero interval", &v1alpha1.SyncPolicySpec{ResyncInterval: &metav1.Duration{}}, DefaultResyncInterval},
-		{
-			"negative interval",
-			&v1alpha1.SyncPolicySpec{ResyncInterval: &metav1.Duration{Duration: -time.Hour}},
-			DefaultResyncInterval,
-		},
-		{
-			"explicit interval",
-			&v1alpha1.SyncPolicySpec{ResyncInterval: &metav1.Duration{Duration: 15 * time.Minute}},
-			15 * time.Minute,
-		},
+		{"not set", "", time.Hour, false},
+		{"zero", "0s", time.Hour, false},
+		{"negative", "-1h", time.Hour, false},
+		{"explicit", "15m", 15 * time.Minute, false},
+		{"as older versions wrote it", "1h0m0s", time.Hour, false},
+		{"too short", "5s", time.Minute, false},
+		{"days", "1d", time.Hour, true},
+		{"no unit", "60", time.Hour, true},
+		{"text", "hourly", time.Hour, true},
 	}
-
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := resyncInterval(tc.policy); got != tc.want {
-				t.Errorf("got %s, want %s", got, tc.want)
+			got, problem := resyncInterval(&v1alpha1.SyncPolicySpec{ResyncInterval: tc.value})
+			if got != tc.want || (problem != "") != tc.problem {
+				t.Errorf("resyncInterval(%q) = %s, %q, want %s and a problem: %v", tc.value, got, problem, tc.want, tc.problem)
+			}
+			if tc.problem && !strings.Contains(problem, strconv.Quote(tc.value)) {
+				t.Errorf("problem = %q, want it to show the value", problem)
 			}
 		})
+	}
+	if got, problem := resyncInterval(nil); got != time.Hour || problem != "" {
+		t.Errorf("resyncInterval(nil) = %s, %q, want 1h and no problem", got, problem)
+	}
+}
+
+// Rewriting an interval in another spelling would change every generated
+// resource on an upgrade, and each change wakes a sync.
+func TestGeneratedSyncPolicy(t *testing.T) {
+	t.Parallel()
+	interval := func(value string) *v1alpha1.SyncPolicySpec {
+		return &v1alpha1.SyncPolicySpec{ResyncInterval: value, PKCS12Profile: v1alpha1.PKCS12Modern}
+	}
+	tests := []struct {
+		name       string
+		want, have *v1alpha1.SyncPolicySpec
+		expect     *v1alpha1.SyncPolicySpec
+	}{
+		{"nothing set", nil, nil, nil},
+		{"no longer set", nil, interval("30m"), nil},
+		{"new resource", interval("30m"), nil, interval("30m")},
+		{"same spelling", interval("30m"), interval("30m"), interval("30m")},
+		{"written by v0.1.3", interval("1h"), interval("1h0m0s"), interval("1h0m0s")},
+		{"another interval", interval("30m"), interval("1h0m0s"), interval("30m")},
+		{"cannot be read", interval("1d"), nil, interval("")},
+		{"cannot be read, and the default is there", interval("1d"), interval("1h"), interval("1h")},
+		{"somebody broke the resource", interval("1h"), interval("1d"), interval("1h")},
+		{"both are broken", interval("1d"), interval("1d"), interval("")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := generatedSyncPolicy(tc.want, tc.have); !reflect.DeepEqual(got, tc.expect) {
+				t.Errorf("generatedSyncPolicy() = %+v, want %+v", got, tc.expect)
+			}
+		})
+	}
+}
+
+func TestShortenKeepsAnEventWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"", "short", strings.Repeat("x", maxEventNote)} {
+		if got := shorten(text, maxEventNote); got != text {
+			t.Errorf("shorten() changed %d bytes that fit", len(text))
+		}
+	}
+	// Two bytes per character, so the limit falls into the middle of one.
+	got := shorten(strings.Repeat("ü", maxEventNote), maxEventNote)
+	if len(got) > maxEventNote || !utf8.ValidString(got) || !strings.HasSuffix(got, "ü...") {
+		t.Errorf("shorten() = %d bytes, valid: %v, ending in %q", len(got), utf8.ValidString(got), got[len(got)-6:])
+	}
+
+	recorder := events.NewFakeRecorder(1)
+	emit(recorder, &v1alpha1.WildcardCertificatePolicy{}, "Warning", "Reason", "Action", strings.Repeat("x", 2*maxEventNote))
+	if event := <-recorder.Events; len(event) != len("Warning Reason ")+maxEventNote {
+		t.Errorf("the note has %d bytes, want %d", len(event)-len("Warning Reason "), maxEventNote)
+	}
+}
+
+func TestListErrorsStaysReadable(t *testing.T) {
+	t.Parallel()
+	var errs []error
+	for i := range 7 {
+		errs = append(errs, fmt.Errorf("certificate %d", i))
+	}
+	if got, want := listErrors(errs[:2]), "certificate 0; certificate 1"; got != want {
+		t.Errorf("listErrors(2) = %q, want %q", got, want)
+	}
+	want := "certificate 0; certificate 1; certificate 2; certificate 3; certificate 4; and 2 more"
+	if got := listErrors(errs); got != want {
+		t.Errorf("listErrors(7) = %q, want %q", got, want)
 	}
 }
 
@@ -185,29 +267,106 @@ func TestEnabledDefaultsToTrue(t *testing.T) {
 	}
 }
 
-func TestOrphanVerbDescribesRetentionHonestly(t *testing.T) {
+func TestHandleOrphansTouchesNothingUnlessItMay(t *testing.T) {
 	t.Parallel()
-	// Retain is the default because a listener may still be serving the
-	// certificate. The status message should say so rather than just "retained".
-	retained := orphanVerb(v1alpha1.OrphanRetain)
-	if retained == "pruned" {
-		t.Fatalf("Retain reported as %q", retained)
+	orphans := app.DesiredState{Orphans: []domain.Orphan{{Name: "a", Removable: true}, {Name: "b"}}}
+	tests := []struct {
+		name, doubt string
+		policy      v1alpha1.OrphanPolicy
+		state       app.DesiredState
+		want        string
+	}{
+		{"none", "", v1alpha1.OrphanPrune, app.DesiredState{}, ""},
+		// Retain is the default because a listener may still be serving the
+		// certificate. The message should say so rather than just "retained".
+		{"retain", "", v1alpha1.OrphanRetain, orphans, "2 no longer required and retained (the Key Vault certificate is never deleted)"},
+		{"in doubt", "a source is missing", v1alpha1.OrphanPrune, orphans, "2 no longer required and retained despite orphanPolicy: Prune"},
 	}
-	if !contains(retained, "Key Vault certificate is never deleted") {
-		t.Errorf("Retain message = %q, want it to state that Key Vault is untouched", retained)
-	}
-	if got := orphanVerb(v1alpha1.OrphanPrune); got != "pruned" {
-		t.Errorf("Prune reported as %q, want pruned", got)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy := &v1alpha1.WildcardCertificatePolicy{}
+			policy.Spec.OrphanPolicy = tc.policy
+
+			// Certificates is nil, so an attempt to delete anything panics.
+			got, errs := (&WildcardCertificatePolicyReconciler{}).handleOrphans(t.Context(), policy, tc.state, tc.doubt)
+			if !strings.Contains(got, tc.want) || (tc.want == "" && got != "") || len(errs) != 0 {
+				t.Errorf("handleOrphans() = %q, %v, want %q", got, errs, tc.want)
+			}
+		})
 	}
 }
 
-func contains(haystack, needle string) bool {
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
+// Terraform takes the listeners from status and removes those that are not
+// there. A pass that may have missed hostnames must not shorten the list.
+func TestRecordPlanKeepsTheListWhileDiscoveryIsInDoubt(t *testing.T) {
+	t.Parallel()
+	entry := func(name string, dnsNames, kept []string) v1alpha1.PlannedCertificate {
+		return v1alpha1.PlannedCertificate{
+			Name: name, Zone: "x.com", DNSNames: dnsNames, KeptNames: kept, SecretName: name + "-tls", SecretIdentifier: "https://v/" + name,
 		}
 	}
-	return false
+	planned := func(name string, dnsNames, kept []string) app.DesiredCertificate {
+		return app.DesiredCertificate{
+			CertificateRequest: domain.CertificateRequest{Name: name, Zone: "x.com", DNSNames: dnsNames, KeptNames: kept},
+			SecretName:         name + "-tls", SecretIdentifier: "https://v/" + name,
+		}
+	}
+	before := []v1alpha1.PlannedCertificate{
+		entry("a", []string{"*.x.com", "gone.x.com"}, []string{"long-gone.x.com"}),
+		entry("b", []string{"*.b.x.com"}, nil),
+		entry("deleted-by-hand", []string{"*.d.x.com"}, nil),
+	}
+	state := app.DesiredState{
+		Certificates: []app.DesiredCertificate{
+			planned("a", []string{"*.x.com"}, []string{"gone.x.com", "long-gone.x.com"}),
+			planned("c", []string{"*.c.x.com"}, nil),
+		},
+		Orphans: []domain.Orphan{{Name: "b"}, {Name: "never-listed"}},
+	}
+
+	tests := []struct {
+		name, doubt string
+		want        []v1alpha1.PlannedCertificate
+		listeners   []string
+		discovered  metav1.ConditionStatus
+	}{
+		{"in doubt", "a source is missing", []v1alpha1.PlannedCertificate{
+			entry("a", []string{"*.x.com", "gone.x.com"}, []string{"long-gone.x.com"}),
+			entry("b", []string{"*.b.x.com"}, nil),
+			entry("c", []string{"*.c.x.com"}, nil),
+		}, []string{"*.x.com gone.x.com", "*.b.x.com", "*.c.x.com"}, metav1.ConditionFalse},
+		{"certain", "", []v1alpha1.PlannedCertificate{
+			entry("a", []string{"*.x.com"}, []string{"gone.x.com", "long-gone.x.com"}),
+			entry("c", []string{"*.c.x.com"}, nil),
+		}, []string{"*.x.com", "*.c.x.com"}, metav1.ConditionTrue},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy := &v1alpha1.WildcardCertificatePolicy{}
+			policy.Status.RequiredCertificates = slices.Clone(before)
+			(&WildcardCertificatePolicyReconciler{Clock: fixedClock{}}).recordPlan(policy, state, tc.doubt)
+
+			if got := policy.Status.RequiredCertificates; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("requiredCertificates =\n%+v\nwant\n%+v", got, tc.want)
+			}
+			if got := policy.Status.RequiredCertificateCount; int(got) != len(tc.want) {
+				t.Errorf("requiredCertificateCount = %d, want %d", got, len(tc.want))
+			}
+			var listeners []string
+			for _, listener := range policy.Status.ApplicationGateway.Listeners {
+				listeners = append(listeners, strings.Join(listener.Hostnames, " "))
+			}
+			if !slices.Equal(listeners, tc.listeners) {
+				t.Errorf("listeners = %v, want %v", listeners, tc.listeners)
+			}
+			condition := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionDiscovered)
+			if condition == nil || condition.Status != tc.discovered || !strings.Contains(condition.Message, tc.doubt) {
+				t.Errorf("Discovered = %+v, want %s and the reason %q", condition, tc.discovered, tc.doubt)
+			}
+		})
+	}
 }
 
 func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
@@ -217,7 +376,7 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	// nothing at all, on every pass, until the plan shrinks. Verified against a
 	// real API server -- 101 listeners and 101 SANs are both refused.
 	const zones = 60
-	state := app.DesiredState{DiscoveredHosts: make([]string, 500)}
+	state := app.DesiredState{DiscoveredHosts: make([]string, 500), Skipped: make([]domain.SkippedHost, 80)}
 	for i := range zones {
 		// Six SANs is two listeners each, so this alone is past the 100 the
 		// field allows -- and past what one gateway can serve.
@@ -233,29 +392,27 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 			},
 			SecretName:       "tls",
 			SecretIdentifier: "https://v.vault.azure.net/secrets/c",
-			Listeners:        domain.SplitListenerHostnames(sans),
 		})
 	}
-	// One certificate carrying more SANs than the report can hold, with the
-	// listeners that actually follow from them.
+	// One certificate carrying more SANs than the report can hold. The planner
+	// allows no more than fit.
 	oversized := make([]string, 150)
 	for i := range oversized {
 		oversized[i] = fmt.Sprintf("*.wide%d.com", i)
 	}
 	state.Certificates[0].DNSNames = oversized
-	state.Certificates[0].Listeners = domain.SplitListenerHostnames(oversized)
 
 	r := &WildcardCertificatePolicyReconciler{Clock: fixedClock{}}
 	policy := &v1alpha1.WildcardCertificatePolicy{}
-	r.recordPlan(policy, state)
+	r.recordPlan(policy, state, "")
 
 	if got := len(policy.Status.ApplicationGateway.Listeners); got > maxReportedListeners {
 		t.Errorf("reported %d listeners, more than the %d the CRD allows", got, maxReportedListeners)
 	}
 	// Truncating without saying so would read as "this plan fits on one
 	// gateway", which is the opposite of what 120 listeners means.
-	// 59 certificates of six SANs (two listeners each) plus one of 150 (thirty).
-	if got, want := policy.Status.ApplicationGateway.ListenerCount, int32(59*2+30); got != want {
+	// 59 certificates of six SANs (two listeners each) plus one of 100 (twenty).
+	if got, want := policy.Status.ApplicationGateway.ListenerCount, int32(59*2+20); got != want {
 		t.Errorf("listenerCount = %d, want the true total %d", got, want)
 	}
 	for _, cert := range policy.Status.RequiredCertificates {
@@ -266,6 +423,9 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	}
 	if got, want := policy.Status.RequiredCertificateCount, int32(zones); got != want {
 		t.Errorf("requiredCertificateCount = %d, want %d", got, want)
+	}
+	if got := len(policy.Status.SkippedHosts); got > maxReportedSkippedHosts || policy.Status.SkippedHostCount != 80 {
+		t.Errorf("reported %d skipped hosts of %d, want at most %d of 80", got, policy.Status.SkippedHostCount, maxReportedSkippedHosts)
 	}
 }
 
@@ -302,5 +462,48 @@ certsync_certificate_not_after_timestamp_seconds{certificate="wildcard-y-com",na
 `
 	if err := testutil.CollectAndCompare(certificateNotAfter, strings.NewReader(want)); err != nil {
 		t.Errorf("the renamed certificate left a stale series behind:\n%v", err)
+	}
+}
+
+func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
+	// Not parallel: it asserts on package-level metrics.
+	vectors := []*prometheus.MetricVec{
+		syncTotal.MetricVec, certificateNotAfter.MetricVec, lastSuccessTimestamp.MetricVec,
+		certificatesRequired.MetricVec, hostsSkipped.MetricVec,
+	}
+	reset := func() {
+		for _, vector := range vectors {
+			vector.Reset()
+		}
+	}
+	reset()
+	t.Cleanup(reset)
+
+	for _, name := range []string{"gone", "stays"} {
+		syncTotal.WithLabelValues("apps", name, "error").Inc()
+		syncTotal.WithLabelValues("apps", name, "import").Inc()
+		certificateNotAfter.WithLabelValues("apps", name, "wildcard-x-com").Set(1)
+		lastSuccessTimestamp.WithLabelValues("apps", name).Set(1)
+		certificatesRequired.WithLabelValues(name).Set(1)
+		hostsSkipped.WithLabelValues(name).Set(1)
+	}
+
+	c := newCluster(t, interceptor.Funcs{})
+	syncs := &KeyVaultCertificateSyncReconciler{Client: c.Client}
+	for _, gone := range []types.NamespacedName{{Namespace: "apps", Name: "gone"}, {Namespace: "other", Name: "stays"}} {
+		if _, err := syncs.Reconcile(t.Context(), ctrl.Request{NamespacedName: gone}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.policies.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "gone"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for collector, want := range map[prometheus.Collector]int{
+		syncTotal: 2, certificateNotAfter: 1, lastSuccessTimestamp: 1, certificatesRequired: 1, hostsSkipped: 1,
+	} {
+		if got := testutil.CollectAndCount(collector); got != want {
+			t.Errorf("%d series left, want %d: %v", got, want, collector)
+		}
 	}
 }

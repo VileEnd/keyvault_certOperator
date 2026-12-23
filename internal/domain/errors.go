@@ -40,6 +40,10 @@ var (
 	// usual cause is a soft-deleted certificate holding the name: a read reports
 	// it as absent, so the import is attempted, and refused, on every pass.
 	ErrVaultConflict = errors.New("key vault refused the import because the certificate name is in conflict")
+	// ErrForeignObject means the cluster already has an object with the name a
+	// policy needs, and that it is somebody else's. It is terminal: retrying does
+	// not change whose it is.
+	ErrForeignObject = errors.New("the policy did not create this object")
 	// ErrVaultCertificateNotOwned means the Key Vault certificate a sync wants to
 	// write belongs to something else. It is terminal: retrying cannot change
 	// who owns a name.

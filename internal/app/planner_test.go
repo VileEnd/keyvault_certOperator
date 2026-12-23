@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
@@ -17,9 +19,22 @@ type fakeHosts struct {
 
 func (f *fakeHosts) Hosts(context.Context) ([]string, error) { return f.hosts, f.err }
 
-func TestPlanBuildsCertificatesAndListenerConfiguration(t *testing.T) {
+// fakeInventory holds certificates by "namespace/policy".
+type fakeInventory map[string][]domain.ExistingCertificate
+
+func (f fakeInventory) Existing(_ context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
+	return f[namespace+"/"+policy], nil
+}
+
+var planTime = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+func newPlanner(hosts *fakeHosts) *app.Planner {
+	return app.NewPlanner(hosts, fakeInventory{}, fixedClock{planTime})
+}
+
+func TestPlanBuildsCertificates(t *testing.T) {
 	t.Parallel()
-	planner := app.NewPlanner(&fakeHosts{hosts: []string{
+	planner := newPlanner(&fakeHosts{hosts: []string{
 		"api.x.com", "web.x.com", "x.com", "a.sub.x.com", "nope.evil.com",
 	}})
 
@@ -53,42 +68,69 @@ func TestPlanBuildsCertificatesAndListenerConfiguration(t *testing.T) {
 		t.Errorf("secret identifier = %q", cert.SecretIdentifier)
 	}
 
-	// Three SANs fit inside a single listener's five-host-name budget.
-	if len(cert.Listeners) != 1 || !reflect.DeepEqual(cert.Listeners[0], wantNames) {
-		t.Errorf("listeners = %v, want one group of %v", cert.Listeners, wantNames)
-	}
-
 	// Hosts outside the allowlist are reported, never silently dropped.
 	if len(state.Skipped) != 1 || state.Skipped[0].Host != "nope.evil.com" {
 		t.Errorf("skipped = %+v, want nope.evil.com", state.Skipped)
 	}
 }
 
-func TestPlanSplitsLargeCertificatesAcrossListeners(t *testing.T) {
+// A name whose route is gone stays on its certificate until the renewal. That
+// needs the right certificates, the right time, and a discovery that can be
+// believed: finding nothing at all looks the same as a selector with a typo.
+func TestPlanKeepsNamesUntilTheRenewal(t *testing.T) {
 	t.Parallel()
-	// Application Gateway allows five host names per listener; a certificate has
-	// no such limit, so the SANs have to be spread across several listeners.
-	planner := app.NewPlanner(&fakeHosts{hosts: []string{
-		"a.one.com", "a.two.com", "a.three.com", "a.four.com", "a.five.com", "a.six.com",
-	}})
+	tests := []struct {
+		name          string
+		hosts         []string
+		sourceMissing bool
+		renewal       time.Duration
+		policy        string
+		kept          bool
+	}{
+		{"long before the renewal", []string{"app.x.com"}, false, 48 * time.Hour, "public", true},
+		{"at the renewal", []string{"app.x.com"}, false, 0, "public", false},
+		{"at the renewal, but a source is missing", []string{"app.x.com"}, true, 0, "public", true},
+		{"at the renewal, but no hostname was found", nil, false, 0, "public", true},
+		{"on another policy's certificate", []string{"app.x.com"}, false, 48 * time.Hour, "other", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			names := []string{"*.gone.x.com", "*.x.com"}
+			planner := app.NewPlanner(&fakeHosts{hosts: tc.hosts}, fakeInventory{"certs/public": {{
+				Name: "wildcard-x-com", DNSNames: names, Issued: names, RenewalTime: planTime.Add(tc.renewal),
+			}}}, fixedClock{planTime})
+
+			state, err := planner.Plan(t.Context(), app.PolicySpec{
+				Name: tc.policy, CertificateNamespace: "certs", Zones: []string{"x.com"},
+				SourceMissing: tc.sourceMissing, IssueZoneWildcards: true,
+				VaultURL: "https://my-vault.vault.azure.net",
+			})
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			if got := slices.Contains(state.Certificates[0].AllNames(), "*.gone.x.com"); got != tc.kept {
+				t.Errorf("names = %v, want *.gone.x.com kept: %v", state.Certificates[0].AllNames(), tc.kept)
+			}
+		})
+	}
+}
+
+func TestPlanReportsOrphans(t *testing.T) {
+	t.Parallel()
+	planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.x.com"}}, fakeInventory{
+		"certs/public": {{Name: "wildcard-y-com", DNSNames: []string{"*.y.com"}, Issued: []string{"*.y.com"}}},
+	}, fixedClock{planTime})
 
 	state, err := planner.Plan(t.Context(), app.PolicySpec{
-		Zones:    []string{"one.com", "two.com", "three.com", "four.com", "five.com", "six.com"},
-		Grouping: domain.GroupingPerWildcard,
+		Name: "public", CertificateNamespace: "certs", Zones: []string{"x.com"},
 		VaultURL: "https://my-vault.vault.azure.net",
 	})
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	if len(state.Certificates) != 6 {
-		t.Fatalf("certificates = %d, want 6", len(state.Certificates))
-	}
-	for _, cert := range state.Certificates {
-		for _, group := range cert.Listeners {
-			if len(group) > domain.MaxListenerHostnames {
-				t.Errorf("listener group %v exceeds the cap of %d", group, domain.MaxListenerHostnames)
-			}
-		}
+	if want := []domain.Orphan{{Name: "wildcard-y-com", Removable: true, ZoneGone: true}}; !slices.Equal(state.Orphans, want) {
+		t.Errorf("orphans = %+v, want %+v", state.Orphans, want)
 	}
 }
 
@@ -96,7 +138,7 @@ func TestPlanRequiresAZoneAllowlist(t *testing.T) {
 	t.Parallel()
 	// Without zones there is no boundary on ACME issuance, so this must fail
 	// loudly rather than default to allowing everything.
-	planner := app.NewPlanner(&fakeHosts{hosts: []string{"a.x.com"}})
+	planner := newPlanner(&fakeHosts{hosts: []string{"a.x.com"}})
 
 	_, err := planner.Plan(t.Context(), app.PolicySpec{VaultURL: "https://my-vault.vault.azure.net"})
 	if !errors.Is(err, domain.ErrInvalidZone) {
@@ -107,7 +149,7 @@ func TestPlanRequiresAZoneAllowlist(t *testing.T) {
 func TestPlanPropagatesDiscoveryErrors(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("list ingresses: forbidden")
-	planner := app.NewPlanner(&fakeHosts{err: sentinel})
+	planner := newPlanner(&fakeHosts{err: sentinel})
 
 	_, err := planner.Plan(t.Context(), app.PolicySpec{Zones: []string{"x.com"}})
 	if !errors.Is(err, sentinel) {

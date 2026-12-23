@@ -1,0 +1,172 @@
+package domain
+
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// ExistingCertificate is a certificate the policy generated earlier, as far as
+// the planner needs to know it.
+type ExistingCertificate struct {
+	// Name is the name of the Certificate and of its Key Vault certificate.
+	Name string
+	// DNSNames are the names the Certificate asks for.
+	DNSNames []string
+	// Issued are the names on the certificate in Key Vault. A listener may be
+	// serving any of them.
+	Issued []string
+	// RenewalTime is since when, or from when on, the certificate has to be issued
+	// again. Zero means that it is not known.
+	RenewalTime time.Time
+	// IssuingSince is when the running issuance began. Zero means none is running.
+	IssuingSince time.Time
+	// NotAfter is when the certificate expires. Zero means that it is not known.
+	NotAfter time.Time
+	// Failed means that the last issuance failed and that the certificate asks
+	// for something it does not have yet.
+	Failed bool
+	// RenewalFailed means that the last issuance failed, also if the certificate is
+	// still good.
+	RenewalFailed bool
+}
+
+// Orphan is an existing certificate that is not planned any more.
+type Orphan struct {
+	Name string
+	// Removable means that nothing depends on it: each of its names that is still
+	// routed is in Key Vault on the certificate now planned for that name. A
+	// certificate without any routed name is removable as well.
+	Removable bool
+	// ZoneGone means that the zones allow none of its names any more, so it is not
+	// for a lack of hostnames that it is no longer planned.
+	ZoneGone bool
+}
+
+// nameChangeWindow is how long before its renewal a certificate may lose a name,
+// so that one issuance covers both. It is also how long an issuance may run
+// before it counts as stuck.
+const nameChangeWindow = time.Hour
+
+// mayLoseNames reports whether this is the moment to leave out a name that
+// nothing routes any more. A changed list is issued again at once, so that waits
+// for the next renewal. It does not wait when an issuance failed or is stuck,
+// because the name may be the reason.
+func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
+	switch {
+	case c.Failed:
+		return true
+	case !c.IssuingSince.IsZero():
+		return c.stuck(now)
+	case c.RenewalTime.IsZero():
+		return false
+	default:
+		return now.Add(nameChangeWindow).After(c.RenewalTime)
+	}
+}
+
+// stuck reports whether an issuance has been running for too long.
+func (c ExistingCertificate) stuck(now time.Time) bool {
+	return !c.IssuingSince.IsZero() && now.Sub(c.IssuingSince) > nameChangeWindow
+}
+
+// runsOut reports whether the certificate cannot be renewed, and half of the time
+// that was left for it is over. One that nobody has tried to renew is fine: the
+// cluster may have been switched off.
+func (c ExistingCertificate) runsOut(now time.Time) bool {
+	if !c.RenewalFailed && !c.stuck(now) || c.RenewalTime.IsZero() || c.NotAfter.IsZero() {
+		return false
+	}
+	return now.After(c.RenewalTime.Add(c.NotAfter.Sub(c.RenewalTime) / 2))
+}
+
+// keptNames returns what a certificate goes on carrying beyond the names it is
+// planned for.
+//
+// A route that disappears for a moment, a new zone inside an old one and a new
+// grouping all take names away from a certificate. A listener may still use it
+// for them, and only a person can change the listener. So a name that is in Key
+// Vault stays: for good while something routes it, and otherwise until the
+// moment that mayLoseNames picks. A pass that may have missed routes takes
+// nothing away. Whatever the zones no longer allow, and whatever never got into
+// Key Vault, leaves at once.
+//
+// All of that ends when the certificate runs out, because one of these names may be
+// the reason. Without a renewal, the listener loses every name.
+func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
+	if have.runsOut(in.Now) {
+		return nil
+	}
+	issued := normalized(have.Issued)
+	mayLose := in.DiscoveryComplete && have.mayLoseNames(in.Now)
+
+	var kept, unrouted []string
+	for _, name := range normalized(have.DNSNames) {
+		if slices.Contains(planned, name) || !slices.Contains(issued, name) {
+			continue
+		}
+		if _, allowed := longestMatchingZone(name, zones); !allowed {
+			continue
+		}
+		if _, ok := routed[name]; ok {
+			kept = append(kept, name)
+		} else if !mayLose {
+			unrouted = append(unrouted, name)
+		}
+	}
+
+	// When there is not enough room, the routed ones matter more.
+	kept = append(kept, unrouted...)
+	kept = kept[:min(len(kept), MaxDNSNamesPerCertificate-len(planned))]
+	slices.Sort(kept)
+	return kept
+}
+
+// findOrphans lists the existing certificates that are not planned any more.
+func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zones []string, routed map[string]struct{}) []Orphan {
+	planned := make(map[string][]string, len(certs))
+	for _, cert := range certs {
+		planned[cert.Name] = cert.DNSNames
+	}
+
+	// The names that are planned for a certificate and in Key Vault on it.
+	served := map[string]struct{}{}
+	for _, have := range existing {
+		issued := normalized(have.Issued)
+		for _, name := range planned[have.Name] {
+			if slices.Contains(issued, name) {
+				served[name] = struct{}{}
+			}
+		}
+	}
+
+	var orphans []Orphan
+	for _, have := range existing {
+		if _, ok := planned[have.Name]; ok {
+			continue
+		}
+		orphan := Orphan{Name: have.Name, Removable: true, ZoneGone: true}
+		for _, name := range normalized(append(slices.Clone(have.DNSNames), have.Issued...)) {
+			_, isRouted := routed[name]
+			if _, isServed := served[name]; isRouted && !isServed {
+				orphan.Removable = false
+			}
+			if _, allowed := longestMatchingZone(name, zones); allowed {
+				orphan.ZoneGone = false
+			}
+		}
+		orphans = append(orphans, orphan)
+	}
+	slices.SortFunc(orphans, func(a, b Orphan) int { return strings.Compare(a.Name, b.Name) })
+	return orphans
+}
+
+// normalized returns the names in one spelling, sorted and without repetitions.
+func normalized(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, NormalizeHost(name))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}

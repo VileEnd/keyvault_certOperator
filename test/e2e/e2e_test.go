@@ -527,13 +527,12 @@ func (h *harness) mustCreatePolicy(t *testing.T, policy *v1alpha1.WildcardCertif
 		if t.Failed() {
 			return
 		}
-		// Not t.Context(), which is already cancelled here. The operator is still
-		// running and has to release its finalizer before it is stopped.
+		// Not t.Context(), which is already cancelled here.
 		ctx := context.Background()
 		eventually(t, 30*time.Second, func() error {
 			err := h.client.Delete(ctx, policy)
 			if err == nil {
-				return fmt.Errorf("policy %s still has its finalizer", policy.Name)
+				return fmt.Errorf("policy %s is still there", policy.Name)
 			}
 			return client.IgnoreNotFound(err)
 		})

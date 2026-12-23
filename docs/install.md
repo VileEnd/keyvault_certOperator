@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.1.4
+    tag: 0.2.0
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.4 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.1.4/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.2.0/install.yaml
 patches:
 - patch: |
     apiVersion: v1
@@ -178,6 +178,9 @@ names a version before its image is published.
 Set the old version again, in the same place. Do not use `image.tag` for it: the
 chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
+
+The [changelog](../CHANGELOG.md) says so if there is something to do before that.
+From 0.2.0 back to 0.1.x there is.
 
 ## Check afterwards
 

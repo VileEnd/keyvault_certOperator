@@ -11,7 +11,12 @@ import (
 // SyncRequest is one certificate to reconcile into Key Vault.
 type SyncRequest struct {
 	Source SecretRef
-	Vault  VaultRef
+	// Vault is the target. An empty CertificateName is derived from the names on
+	// the certificate.
+	Vault VaultRef
+	// CurrentName is the Key Vault name this source was last synced to, if any. A
+	// derived name stays the same while the certificate still leads to it.
+	CurrentName string
 }
 
 // SyncOutcome describes what happened, in the terms the CRD status reports.
@@ -76,7 +81,7 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 	// exposes the name, because an Application Gateway listener references it
 	// and a silent change would be an outage.
 	if req.Vault.CertificateName == "" {
-		derived, err := domain.DeriveVaultCertificateName(domain.PrimaryDNSName(bundle.DNSNames()))
+		derived, err := domain.ChooseVaultCertificateName(bundle.DNSNames(), req.CurrentName)
 		if err != nil {
 			return SyncOutcome{}, fmt.Errorf("deriving a Key Vault certificate name for %s: %w", req.Source, err)
 		}

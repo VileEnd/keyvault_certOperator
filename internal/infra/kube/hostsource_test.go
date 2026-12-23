@@ -1,6 +1,8 @@
 package kube_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -8,10 +10,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
@@ -188,6 +192,7 @@ func TestHostSourceHonoursTheNamespaceSelector(t *testing.T) {
 			ingressWith("public", "shop", []string{"shop.x.com"}, nil),
 			ingressWith("internal", "admin", []string{"admin.x.com"}, nil),
 			httpRouteWith("internal", "ops", "ops.x.com"),
+			gatewayWith("internal", "eg", "gateway.x.com"),
 		).Build()
 
 	selector, err := kube.SelectorFrom(&metav1.LabelSelector{MatchLabels: map[string]string{"tier": "public"}})
@@ -212,6 +217,32 @@ func TestHostSourceHonoursTheNamespaceSelector(t *testing.T) {
 	want := []string{"shop.x.com"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("hosts = %v, want %v", got, want)
+	}
+}
+
+// A hostname that could not be listed is not gone. Its name would leave the
+// certificate, and with orphanPolicy: Prune the certificate would be deleted.
+func TestHostSourceReportsWhatItCannotList(t *testing.T) {
+	t.Parallel()
+	forbidden := errors.New("forbidden")
+	for _, refused := range []client.ObjectList{
+		&networkingv1.IngressList{}, &gatewayv1.HTTPRouteList{}, &gatewayv1.GatewayList{}, &corev1.NamespaceList{},
+	} {
+		c := fake.NewClientBuilder().WithScheme(routingScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if reflect.TypeOf(list) == reflect.TypeOf(refused) {
+					return forbidden
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+		source := &kube.HostSource{
+			Reader: c, IncludeIngress: true, IncludeHTTPRoutes: true, IncludeGateways: true,
+			NamespaceSelector: labels.SelectorFromSet(labels.Set{"tier": "public"}),
+		}
+		if got, err := source.Hosts(t.Context()); !errors.Is(err, forbidden) {
+			t.Errorf("%T: Hosts() = %v, %v; want the error", refused, got, err)
+		}
 	}
 }
 

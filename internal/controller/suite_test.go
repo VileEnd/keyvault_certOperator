@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +26,7 @@ import (
 	"github.com/VileEnd/keyvault_certOperator/internal/controller"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 var (
@@ -115,7 +114,7 @@ func TestMain(m *testing.M) {
 var envtestReady bool
 
 func runSuite(m *testing.M) int {
-	assets, err := envTestAssets()
+	assets, err := testutil.EnvtestAssets()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "envtest binaries unavailable, running unit tests only: %v\n", err)
 		return m.Run()
@@ -126,16 +125,16 @@ func runSuite(m *testing.M) int {
 	utilMust(cmapi.AddToScheme(testScheme))
 
 	// The module brings its CRDs along, so they always fit the version in go.mod.
-	certManager, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/cert-manager/cert-manager").Output()
+	certManager, err := testutil.ModuleDir("github.com/cert-manager/cert-manager")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "looking for the cert-manager module: %v\n", err)
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "config", "crd", "bases"),
-			filepath.Join(strings.TrimSpace(string(certManager)), "deploy", "crds", "cert-manager.io_certificates.yaml"),
+			filepath.Join(certManager, "deploy", "crds", "cert-manager.io_certificates.yaml"),
 		},
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
@@ -246,24 +245,6 @@ func thumbprintOf(req app.ImportRequest) (string, error) {
 	}
 	bundle := &domain.Bundle{Leaf: leaf, Chain: chain}
 	return string(bundle.Thumbprint()), nil
-}
-
-func envTestAssets() (string, error) {
-	if assets := os.Getenv("KUBEBUILDER_ASSETS"); assets != "" {
-		return assets, nil
-	}
-	// Mirror the kubebuilder scaffold's fallback so the suite runs from an IDE.
-	base := filepath.Join("..", "..", "bin", "k8s")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return "", fmt.Errorf("KUBEBUILDER_ASSETS is unset and %s is unreadable: %w", base, err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			return filepath.Join(base, entry.Name()), nil
-		}
-	}
-	return "", fmt.Errorf("no envtest binaries found under %s", base)
 }
 
 func utilMust(err error) {

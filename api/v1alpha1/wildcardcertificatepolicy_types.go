@@ -36,7 +36,8 @@ const (
 	// This is the default because an Application Gateway listener may still be
 	// serving the certificate, which expires once nothing renews and syncs it.
 	OrphanRetain OrphanPolicy = "Retain"
-	// OrphanPrune deletes the cert-manager Certificate and the sync resource.
+	// OrphanPrune deletes the cert-manager Certificate and the sync resource, once
+	// Key Vault holds the certificates that are now planned for its hostnames.
 	// The Key Vault certificate itself is never deleted under either policy.
 	OrphanPrune OrphanPolicy = "Prune"
 )
@@ -148,8 +149,8 @@ type WildcardCertificatePolicySpec struct {
 	//
 	// At the cap, certificates that already exist keep their slot and the new
 	// one overflows. The alternative -- planning the first N by name -- means
-	// adding a zone that sorts early evicts an unrelated certificate, and under
-	// orphanPolicy: Prune, out of the plan means deleted.
+	// adding a zone that sorts early evicts an unrelated certificate, which then
+	// gets no new names although it is being served.
 	// +optional
 	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=1
@@ -186,13 +187,16 @@ type WildcardCertificatePolicySpec struct {
 	// OrphanPolicy decides what happens to no-longer-required certificates.
 	//
 	// Prune is guarded: pruning is judged against the current discovery pass, so
-	// the operator withholds it when that pass planned nothing at all, or when a
-	// source the policy explicitly enabled was unavailable at startup. Either
-	// case is reported as PruneWithheld rather than acted on, because a pruned
-	// certificate is no longer renewed or synced. cert-manager keeps the issued
-	// Secret, unless it runs with --enable-certificate-owner-ref. Setting
-	// IssueZoneWildcards removes the empty-pass case by making the plan
-	// independent of discovery.
+	// the operator withholds it when that pass found no hostnames or planned
+	// nothing at all, or when a source the policy explicitly enabled was
+	// unavailable at startup. Each case is reported as PruneWithheld rather than
+	// acted on, because a pruned certificate is no longer renewed or synced.
+	// cert-manager keeps the issued Secret, unless it runs with
+	// --enable-certificate-owner-ref. IssueZoneWildcards plans the wildcard of
+	// every zone without discovery, but all other names still depend on it.
+	//
+	// Each certificate is judged on its own as well: it stays while a hostname on
+	// it is routed and no other certificate in Key Vault serves that hostname.
 	// +optional
 	// +kubebuilder:default=Retain
 	OrphanPolicy OrphanPolicy `json:"orphanPolicy,omitempty"`
@@ -214,6 +218,15 @@ type PlannedCertificate struct {
 	// SAN of every certificate into etcd on every reconcile.
 	// +kubebuilder:validation:MaxItems=100
 	DNSNames []string `json:"dnsNames"`
+	// KeptNames are names the certificate carries in addition, because a listener
+	// may still use it for them: nothing routes them any more, or another
+	// certificate covers them now. The listeners below leave them out. A name that
+	// nothing routes leaves the certificate at its next renewal, or when an issuance
+	// fails. If the certificate cannot be renewed, all of these names leave it before
+	// it expires.
+	// +optional
+	// +kubebuilder:validation:MaxItems=100
+	KeptNames []string `json:"keptNames,omitempty"`
 	// SecretName is the Secret cert-manager writes.
 	SecretName string `json:"secretName"`
 	// SecretIdentifier is the versionless Key Vault URI for the listener.
@@ -246,6 +259,10 @@ type ListenerGuidance struct {
 type ApplicationGatewayGuidance struct {
 	// Listeners is the set of listeners needed to serve every planned
 	// certificate, truncated to 100. ListenerCount reports the true total.
+	//
+	// While the condition Discovered is False, a pass may have missed hostnames.
+	// The list then keeps what it had, so that a tool applying it does not remove
+	// a listener that is in use.
 	// +optional
 	// +kubebuilder:validation:MaxItems=100
 	Listeners []ListenerGuidance `json:"listeners,omitempty"`

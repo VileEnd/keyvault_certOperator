@@ -1,8 +1,13 @@
 package kube
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
@@ -13,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
+	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
 
 // certificateGroupKind is the cert-manager type this operator creates.
@@ -42,17 +48,125 @@ func NewCertificateWriter(c client.Client, mapper meta.RESTMapper) *CertificateW
 // require a restart. When it is missing the policy controller degrades loudly --
 // it still reports the certificates the cluster needs -- instead of failing.
 func (w *CertificateWriter) Available(_ context.Context) (bool, error) {
-	_, err := w.Mapper.RESTMapping(certificateGroupKind, "v1")
-	if err == nil {
-		return true, nil
+	return Served(w.Mapper, certificateGroupKind, "v1")
+}
+
+// Existing describes what the policy has generated in namespace so far. The
+// Certificates say what is asked for and when they renew, and the sync resources
+// say what is in Key Vault.
+func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
+	syncs, certs, err := w.generated(ctx, namespace, policy)
+	if err != nil {
+		return nil, err
 	}
-	// IsNoMatchError already covers both NoKindMatchError and
-	// NoResourceMatchError, which is the whole "the API server does not serve
-	// this" family.
-	if meta.IsNoMatchError(err) {
-		return false, nil
+
+	found := map[string]domain.ExistingCertificate{}
+	for i := range syncs {
+		status := &syncs[i].Status
+		found[syncs[i].Name] = domain.ExistingCertificate{
+			Name: syncs[i].Name, Issued: status.DNSNames, NotAfter: timeOf(status.NotAfter),
+		}
 	}
-	return false, fmt.Errorf("checking for the cert-manager Certificate CRD: %w", err)
+	for i := range certs {
+		cert := &certs[i]
+		have := found[cert.Name]
+		have.Name = cert.Name
+		have.DNSNames = cert.Spec.DNSNames
+		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
+
+		// Without the Secret, cert-manager does not know these two times. The certificate
+		// is due then, and the one in Key Vault expires when it always did.
+		notReadySince := since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionFalse)
+		have.RenewalTime = cmp.Or(timeOf(cert.Status.RenewalTime), notReadySince)
+		have.NotAfter = cmp.Or(timeOf(cert.Status.NotAfter), have.NotAfter)
+
+		// cert-manager remembers a failure until it has issued something, which can take
+		// months. One from before there was anything to issue says nothing about now.
+		due := have.RenewalTime
+		if !notReadySince.IsZero() && notReadySince.Before(due) {
+			due = notReadySince
+		}
+		have.RenewalFailed = cert.Status.LastFailureTime != nil && !cert.Status.LastFailureTime.Time.Before(due)
+		// After a failed renewal the certificate is still Ready, because the one
+		// it has is good. It is not when its names changed.
+		have.Failed = have.RenewalFailed && since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue).IsZero()
+		found[cert.Name] = have
+	}
+	return slices.SortedFunc(maps.Values(found), func(a, b domain.ExistingCertificate) int {
+		return strings.Compare(a.Name, b.Name)
+	}), nil
+}
+
+// Remove deletes the Certificates and sync resources with these names that the
+// policy generated. It tries all of them and returns every error.
+func (w *CertificateWriter) Remove(ctx context.Context, namespace, policy string, names []string) (errs []error) {
+	if len(names) == 0 {
+		return nil
+	}
+	syncs, certs, err := w.generated(ctx, namespace, policy)
+	if err != nil {
+		return []error{err}
+	}
+	remove := func(kind string, obj client.Object) {
+		if !slices.Contains(names, obj.GetName()) {
+			return
+		}
+		if err := client.IgnoreNotFound(w.Client.Delete(ctx, obj)); err != nil {
+			errs = append(errs, fmt.Errorf("pruning %s %s/%s: %w", kind, namespace, obj.GetName(), err))
+		}
+	}
+	for i := range syncs {
+		remove("sync resource", &syncs[i])
+	}
+	for i := range certs {
+		remove("certificate", &certs[i])
+	}
+	return errs
+}
+
+// generated lists what carries the policy's label. Without cert-manager there
+// are no Certificates to list.
+func (w *CertificateWriter) generated(ctx context.Context, namespace, policy string) (
+	[]v1alpha1.KeyVaultCertificateSync, []cmapi.Certificate, error,
+) {
+	opts := []client.ListOption{
+		client.InNamespace(namespace),
+		client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
+	}
+	var syncs v1alpha1.KeyVaultCertificateSyncList
+	if err := w.Client.List(ctx, &syncs, opts...); err != nil {
+		return nil, nil, fmt.Errorf("listing generated sync resources: %w", err)
+	}
+	available, err := w.Available(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var certs cmapi.CertificateList
+	if available {
+		if err := w.Client.List(ctx, &certs, opts...); err != nil {
+			return nil, nil, fmt.Errorf("listing generated certificates: %w", err)
+		}
+	}
+	return syncs.Items, certs.Items, nil
+}
+
+// since returns when the condition got this status, and the zero time if it has
+// another one.
+func since(cert *cmapi.Certificate, kind cmapi.CertificateConditionType, status cmmeta.ConditionStatus) time.Time {
+	for _, condition := range cert.Status.Conditions {
+		if condition.Type == kind && condition.Status == status {
+			return timeOf(condition.LastTransitionTime)
+		}
+	}
+	return time.Time{}
+}
+
+// timeOf returns the time, or the zero time if there is none.
+func timeOf(t *metav1.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.Time
 }
 
 // CertificateRequest is one Certificate to create or update.
@@ -62,21 +176,19 @@ type CertificateRequest struct {
 	SecretName string
 	DNSNames   []string
 	IssuerRef  cmmeta.IssuerReference
-	PolicyName string
 }
 
-// Ensure creates or updates the Certificate, leaving it owned by owner.
-func (w *CertificateWriter) Ensure(ctx context.Context, owner client.Object, req CertificateRequest) error {
+// Ensure creates or updates the Certificate, leaving it owned by the policy.
+func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, req CertificateRequest) error {
 	cert := &cmapi.Certificate{
 		ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace},
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, cert, func() error {
-		cert.Labels = mergeLabels(cert.Labels, map[string]string{
-			v1alpha1.LabelManaged:     v1alpha1.LabelManagedValue,
-			v1alpha1.LabelPolicy:      req.PolicyName,
-			v1alpha1.LabelCertificate: req.Name,
-		})
+		if err := Claim(policy, cert, req.Name, w.Client.Scheme()); err != nil {
+			return err
+		}
+		cert.Labels[v1alpha1.LabelManaged] = v1alpha1.LabelManagedValue
 
 		cert.Spec.SecretName = req.SecretName
 		cert.Spec.DNSNames = req.DNSNames
@@ -88,8 +200,8 @@ func (w *CertificateWriter) Ensure(ctx context.Context, owner client.Object, req
 		cert.Spec.SecretTemplate = &cmapi.CertificateSecretTemplate{
 			Labels: map[string]string{
 				v1alpha1.LabelManaged:     v1alpha1.LabelManagedValue,
-				v1alpha1.LabelPolicy:      req.PolicyName,
-				v1alpha1.LabelCertificate: req.Name,
+				v1alpha1.LabelPolicy:      cert.Labels[v1alpha1.LabelPolicy],
+				v1alpha1.LabelCertificate: cert.Labels[v1alpha1.LabelCertificate],
 			},
 		}
 
@@ -104,23 +216,10 @@ func (w *CertificateWriter) Ensure(ctx context.Context, owner client.Object, req
 		// Bound the CertificateRequest history so renewals do not accumulate.
 		limit := int32(1)
 		cert.Spec.RevisionHistoryLimit = &limit
-
-		// A cluster-scoped owner of a namespaced dependent is permitted, so
-		// deleting the policy garbage-collects the certificates it generated.
-		return controllerutil.SetControllerReference(owner, cert, w.Client.Scheme())
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("ensuring certificate %s/%s: %w", req.Namespace, req.Name, err)
 	}
 	return nil
-}
-
-func mergeLabels(existing, additions map[string]string) map[string]string {
-	if existing == nil {
-		existing = map[string]string{}
-	}
-	for key, value := range additions {
-		existing[key] = value
-	}
-	return existing
 }

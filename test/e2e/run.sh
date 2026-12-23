@@ -45,11 +45,9 @@ unmap_hosts() {
 # Removes what the suite created and nothing else: its policies are named e2e-*,
 # everything else is in its own namespaces.
 #
-# Deletion is issued without --wait and the finalizers are then stripped by
-# hand. The operator's finalizer can only be removed by the operator, so a
-# blocking delete would hang here: nothing is running yet to release it. The
-# same applies when uninstalling for real -- delete the resources while the
-# operator is still running, or strip the finalizers as below.
+# Versions before 0.2.0, which the upgrade test runs, set a finalizer that only a
+# running operator takes off. Nothing is running yet, so a delete that waits would
+# hang here. It does not wait, and the finalizers are taken off by hand.
 clear_cluster() {
   local ns name
   local strip='{"metadata":{"finalizers":null}}'

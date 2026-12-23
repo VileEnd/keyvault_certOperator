@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.4"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.2.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.1.4 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -175,8 +175,8 @@ for a commented example.
 | `maxCertificates` | `10` | Overflow is reported in status, not issued. |
 | *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`, and names already issued keep their place. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
-| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. |
-| `discovery.gateways` | `true` | Gateway listener hostnames. Same startup constraint. See below. |
+| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
+| `discovery.gateways` | `true` | Gateway listener hostnames. The same goes for them. See below. |
 | `issueZoneWildcards` | `false` | Issue `*.<zone>` for every zone even if nothing routes it yet. |
 | `discovery.namespaceSelector` | all | Narrow discovery by namespace labels. |
 | `grouping` | `PerZone` | One SAN certificate per zone, or `PerWildcard`. |
@@ -222,14 +222,18 @@ Operational notes:
   are active.
 - `orphanPolicy: Prune` is guarded, but know what the guard does. Pruning is
   judged against the current discovery pass, so it is withheld when that pass
-  cannot be trusted: when it planned **no certificates at all** — which is
-  indistinguishable from a selector matching nothing or every source switched
-  off — or when a source the policy **explicitly** enabled was unavailable at
-  startup. Either case reports `Ready=False` with reason `PruneWithheld` and
-  deletes nothing, because a pruned certificate is no longer renewed or synced:
-  a listener that still uses it would one day serve an expired one.
-  `issueZoneWildcards: true` removes the empty-pass case outright by making the
-  plan independent of discovery.
+  cannot be trusted: when it found **no hostnames** or planned **no certificates
+  at all** — which is indistinguishable from a selector matching nothing or every
+  source switched off — or when a source the policy **explicitly** enabled was
+  unavailable at startup. Each case reports `Ready=False` with reason
+  `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
+  renewed or synced: a listener that still uses it would one day serve an expired
+  one. `issueZoneWildcards: true` plans the wildcard of every zone without
+  discovery, but all other names still depend on it. Even in a good pass, a
+  certificate goes only once Key Vault holds the ones that are now planned for its
+  hostnames.
+- As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
+  lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
   it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
   policy; those that no `Certificate` names any more are leftovers:
@@ -247,8 +251,8 @@ manage certificates yourself.
 |---|---|---|
 | `source.secretRef.name` | — | A `kubernetes.io/tls` Secret in the **same namespace**. |
 | `keyVault.name` / `keyVault.vaultURL` | — | Exactly one. `vaultURL` for sovereign clouds or private endpoints. |
-| `keyVault.certificateName` | derived | Derived from the SANs, e.g. `*.x.com` → `wildcard-x-com`. |
-| `syncPolicy.resyncInterval` | `1h` | Catches drift applied to Key Vault out of band. |
+| `keyVault.certificateName` | derived | Derived from the SANs, e.g. `*.x.com` → `wildcard-x-com`. Once chosen, it stays as long as one of the SANs leads to it. |
+| `syncPolicy.resyncInterval` | `1h` | Catches drift applied to Key Vault out of band. At least `1m`. A value that cannot be read, such as `1d`, counts as `1h` and causes a Warning event. |
 | `syncPolicy.pkcs12Profile` | `legacy` | `legacy`, `passwordless` or `modern`. |
 
 > **The Secret must carry `certsync.vileend.io/managed: "true"`.** The operator's
@@ -306,8 +310,18 @@ down.
 **Discovery is fenced.** Anyone who can create an Ingress could otherwise trigger
 ACME issuance and spend your Let's Encrypt rate limit. Three guards, none
 optional: a required zone allowlist, a Public Suffix List check that makes
-`*.com` and `*.co.uk` unreachable, and a certificate cap. Anything skipped is
+`*.com` and `*.co.uk` unreachable, and a certificate cap. A name that every public
+CA refuses, for example one with more than ten labels, is skipped as well, because
+it would block all other names on the same certificate. Anything skipped is
 reported in `status.skippedHosts` with a reason — never dropped silently.
+
+**A certificate keeps its names until it renews.** When the last route for a
+hostname disappears, the name stays on the certificate until the next renewal.
+Without it the certificate would be issued again at once, and a listener that still
+serves the name would break. `status.requiredCertificates[].keptNames` shows these
+names; the listener list leaves them out. One of them may also be the reason why an
+issuance fails. So the unused ones leave after a failure, and if the certificate still
+cannot be renewed, all of them leave before it expires.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a
@@ -531,16 +545,13 @@ moving it would deploy a new version at their next restart.
 
 ## Uninstalling
 
-Delete the `WildcardCertificatePolicy` and `KeyVaultCertificateSync` resources
-**while the operator is still running**. They carry a finalizer that only the
-operator removes, so deleting them after it is gone leaves them — and any
-namespace containing them — stuck terminating.
-[Release them by hand](docs/azure-setup.md#uninstalling-hangs-on-delete) if that
-has already happened.
+Remove the operator, the `WildcardCertificatePolicy` and the
+`KeyVaultCertificateSync` resources in any order. Nothing is ever deleted from Key
+Vault. `helm uninstall` keeps the CRDs too (`crds.keep`), because deleting a CRD
+deletes every resource of that kind.
 
-The finalizer never blocks on Azure, and nothing is ever deleted from Key Vault.
-`helm uninstall` keeps the CRDs too (`crds.keep`), because deleting a CRD deletes
-every resource of that kind.
+If a resource hangs while it is being deleted, a version before 0.2.0 left a
+finalizer on it. [This is how to release it](docs/azure-setup.md#uninstalling-hangs-on-delete).
 
 ## Not in scope
 

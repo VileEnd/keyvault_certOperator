@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -15,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -32,12 +32,6 @@ import (
 // SecretRefIndexKey indexes sync resources by the Secret they reference, so a
 // Secret event can be mapped back to the resources that care about it.
 const SecretRefIndexKey = ".spec.source.secretRef.name"
-
-// DefaultResyncInterval is used when a resource does not set one. It is
-// deliberately on the order of an hour: it exists to catch drift applied to Key
-// Vault out of band, while ordinary renewals arrive as Secret watch events
-// within seconds.
-const DefaultResyncInterval = time.Hour
 
 // SyncConcurrency is how many certificates are synced at once. With a single
 // worker, one certificate backing off against a slow or throttled vault holds
@@ -86,24 +80,32 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 
 	var sync v1alpha1.KeyVaultCertificateSync
 	if err := r.Get(ctx, req.NamespacedName, &sync); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-
-	if !sync.DeletionTimestamp.IsZero() {
-		return r.finalize(ctx, &sync)
-	}
-
-	if controllerutil.AddFinalizer(&sync, v1alpha1.FinalizerName) {
-		if err := r.Update(ctx, &sync); err != nil {
-			return ctrl.Result{}, fmt.Errorf("adding finalizer: %w", err)
+		if apierrors.IsNotFound(err) {
+			// The Key Vault certificate is deliberately left in place. Application
+			// Gateway may still be serving it, and deleting or disabling the version
+			// a listener holds takes that listener down. Cleaning up the vault is an
+			// operator decision, not something a "kubectl delete" should trigger.
+			forgetSync(req.NamespacedName)
+			return ctrl.Result{}, nil
 		}
+		return ctrl.Result{}, err
 	}
 
-	resync := resyncInterval(sync.Spec.SyncPolicy)
+	if err := dropFinalizer(ctx, r.Client, &sync); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !sync.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
+	resync, problem := resyncInterval(sync.Spec.SyncPolicy)
+	if problem != "" {
+		emit(r.Recorder, &sync, corev1.EventTypeWarning, ReasonResyncIntervalIgnored, "Sync", problem)
+	}
 
 	outcome, err := r.sync(ctx, &sync)
 	if err != nil {
-		reason, retryable := classify(err)
+		reason, retryable := classify(err, ReasonVaultError)
 		if reason == ReasonSourceNotFound {
 			log.V(1).Info("waiting for the source certificate", "reason", err.Error())
 		} else {
@@ -113,7 +115,7 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, err.Error(), sync.Generation)
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionReady, reason, err.Error(), sync.Generation)
-		r.event(&sync, corev1.EventTypeWarning, reason, "Sync", err.Error())
+		emit(r.Recorder, &sync, corev1.EventTypeWarning, reason, "Sync", err.Error())
 
 		if statusErr := r.updateStatus(ctx, &sync); statusErr != nil {
 			return ctrl.Result{}, statusErr
@@ -160,6 +162,7 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 			VaultURL:        vaultURL,
 			CertificateName: sync.Spec.KeyVault.CertificateName,
 		},
+		CurrentName: sync.Status.CertificateName,
 	})
 }
 
@@ -173,6 +176,13 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 	// certificate name, so a rename would otherwise leave the old series
 	// exported forever, reporting an expiry nothing is refreshing any more.
 	previousName := sync.Status.CertificateName
+
+	// The listener is configured by hand, so somebody has to hear of this.
+	if previous := sync.Status.SecretIdentifier; previous != "" && previous != outcome.SecretIdentifier {
+		emit(r.Recorder, sync, corev1.EventTypeWarning, ReasonTargetChanged, "Sync", fmt.Sprintf(
+			"now synced to %s; a listener that still uses %s keeps the certificate it has, which is no longer renewed there",
+			outcome.SecretIdentifier, previous))
+	}
 
 	sync.Status.ObservedGeneration = sync.Generation
 	sync.Status.CertificateName = outcome.CertificateName
@@ -190,10 +200,10 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 	if outcome.Action == domain.ActionImport {
 		reason = ReasonImported
 		message = fmt.Sprintf("imported into Key Vault (%s)", outcome.Reason)
-		r.event(sync, corev1.EventTypeNormal, ReasonImported, "Import", message)
+		emit(r.Recorder, sync, corev1.EventTypeNormal, ReasonImported, "Import", message)
 	}
 	if outcome.Warning != "" {
-		r.event(sync, corev1.EventTypeWarning, outcome.WarningReason, "Sync", outcome.Warning)
+		emit(r.Recorder, sync, corev1.EventTypeWarning, outcome.WarningReason, "Sync", outcome.Warning)
 	}
 
 	setTrue(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, message, sync.Generation)
@@ -218,38 +228,10 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 		Set(float64(outcome.NotAfter.Unix()))
 }
 
-// finalize releases the resource without touching Azure.
-//
-// The Key Vault certificate is deliberately left in place. Application Gateway
-// may still be serving it, and deleting or disabling the version a listener
-// holds takes that listener down. Cleaning up the vault is an operator decision,
-// not something a "kubectl delete" should trigger.
-func (r *KeyVaultCertificateSyncReconciler) finalize(
-	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
-) (ctrl.Result, error) {
-	if controllerutil.RemoveFinalizer(sync, v1alpha1.FinalizerName) {
-		if err := r.Update(ctx, sync); err != nil {
-			return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-		}
-	}
-	certificateNotAfter.DeleteLabelValues(sync.Namespace, sync.Name, sync.Status.CertificateName)
-	lastSuccessTimestamp.DeleteLabelValues(sync.Namespace, sync.Name)
-	return ctrl.Result{}, nil
-}
-
 func (r *KeyVaultCertificateSyncReconciler) updateStatus(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) error {
 	return updateStatus(ctx, r.Client, sync)
-}
-
-func (r *KeyVaultCertificateSyncReconciler) event(obj *v1alpha1.KeyVaultCertificateSync,
-	eventType, reason, action, note string,
-) {
-	if r.Recorder == nil {
-		return
-	}
-	r.Recorder.Eventf(obj, nil, eventType, reason, action, "%s", note)
 }
 
 // SetupWithManager registers the controller and the index that makes Secret
@@ -356,13 +338,6 @@ func vaultCloud(spec v1alpha1.KeyVaultSpec, fallback azure.Cloud) azure.Cloud {
 		return azure.Cloud(spec.Cloud)
 	}
 	return fallback
-}
-
-func resyncInterval(policy *v1alpha1.SyncPolicySpec) time.Duration {
-	if policy == nil || policy.ResyncInterval == nil || policy.ResyncInterval.Duration <= 0 {
-		return DefaultResyncInterval
-	}
-	return policy.ResyncInterval.Duration
 }
 
 func pkcs12Profile(policy *v1alpha1.SyncPolicySpec) pkcs12.Profile {
