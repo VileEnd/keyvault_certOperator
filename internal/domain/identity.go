@@ -103,7 +103,8 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 	takenByOthers := func(cert CertificateRequest) bool {
 		return slices.ContainsFunc(others, func(have ExistingCertificate) bool {
 			return have.Name == cert.Name &&
-				(!canContinue(cert, have, purposeOf(have, zones, grouping), zones) || namedDifferently(cert, have))
+				(!canContinue(cert, have, purposeOf(have, zones, grouping), zones) ||
+					shared(cert, have) == 0 && namedDifferently(cert, have))
 		})
 	}
 	for i, cert := range certs {

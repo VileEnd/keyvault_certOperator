@@ -264,6 +264,15 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			want: map[string]string{"zone:x.com": "wildcard-b-x-com"},
 		},
 		{
+			// The same, while nothing routes one of the two hostnames that lead to the name.
+			name: "another policy has the name for this hostname and another one",
+			in: domain.PlanInput{
+				Zones: []string{"x.com"}, Hosts: []string{"app.a-b.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-a-b-x-com", "*.a-b.x.com", "*.a.b.x.com")},
+			},
+			want: map[string]string{"zone:x.com": "wildcard-a-b-x-com"},
+		},
+		{
 			name: "another policy's Secret cannot be read",
 			in: domain.PlanInput{
 				Zones: []string{"x.com"}, Hosts: []string{"app.x.com"},
