@@ -65,15 +65,16 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	// OpenShift turns this on. A certificate then needs the permission to block the
 	// deletion of the policy that owns it.
 	env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
-	}
+	// Also if the start fails, because parts of it are running then.
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Errorf("stopping envtest: %v", err)
 		}
 	})
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("starting envtest: %v", err)
+	}
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
