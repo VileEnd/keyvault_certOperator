@@ -395,8 +395,8 @@ func TestReleasePublish(t *testing.T) {
 // The notes are the section of the changelog. Its links are relative to the
 // repository, and on the page of a release they would lead nowhere.
 func TestReleaseNotes(t *testing.T) {
-	t.Parallel()
 	r := newReleases(t)(t)
+	t.Parallel()
 	r.put("CHANGELOG.md", "# Changelog\n\n## 1.2.3\n\nSee [the guide](docs/install.md#upgrade) and [Go](https://go.dev/x).\n\n## 1.2.2\n\nOlder.\n")
 	if out, err := r.run("publish"); err != nil {
 		t.Fatalf("publish: %v\n%s", err, out)
