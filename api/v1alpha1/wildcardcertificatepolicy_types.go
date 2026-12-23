@@ -221,7 +221,8 @@ type PlannedCertificate struct {
 	// KeptNames are names the certificate carries in addition, because a listener
 	// may still use it for them: nothing routes them any more, or another
 	// certificate covers them now. The listeners below leave them out. A name that
-	// nothing routes leaves the certificate at its next renewal.
+	// nothing routes leaves the certificate at its next renewal. If the certificate
+	// cannot be renewed, all of these names leave it before it expires.
 	// +optional
 	// +kubebuilder:validation:MaxItems=100
 	KeptNames []string `json:"keptNames,omitempty"`

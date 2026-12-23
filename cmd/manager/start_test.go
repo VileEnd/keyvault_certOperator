@@ -37,8 +37,16 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	certManager, err := testutil.ModuleDir("github.com/cert-manager/cert-manager")
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{"../../config/crd/bases", filepath.Join(gatewayAPI, "config", "crd", "standard")},
+		CRDDirectoryPaths: []string{
+			"../../config/crd/bases",
+			filepath.Join(gatewayAPI, "config", "crd", "standard"),
+			filepath.Join(certManager, "deploy", "crds", "cert-manager.io_certificates.yaml"),
+		},
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
 	}
@@ -140,19 +148,26 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		return p
 	}
 
-	// The complete one starts last, so the others had more time than it needed.
 	// Syncs are not in the list: an index needs them, so without them the start
 	// never ends, and such an operator cannot be stopped inside a test.
 	incomplete := map[string]pod{}
-	for _, kind := range []string{"secrets", "wildcardcertificatepolicies", "ingresses", "gateways", "httproutes"} {
+	for _, kind := range []string{
+		"secrets", "wildcardcertificatepolicies", "certificates", "namespaces", "ingresses", "gateways", "httproutes",
+	} {
 		incomplete[kind] = newPod(kind)
 	}
 	complete := newPod("nothing")
 	eventually(t, func() error { return complete.ready() })
-	for kind, p := range incomplete {
-		if p.ready() == nil {
-			t.Errorf("ready although it may not read %s", kind)
+	// The others get more time than that one needed. Each question opens another watch.
+	for range 15 {
+		for kind, p := range incomplete {
+			if p.ready() == nil {
+				t.Fatalf("ready although it may not read %s", kind)
+			}
 		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	for _, p := range incomplete {
 		p.stop()
 	}
 
