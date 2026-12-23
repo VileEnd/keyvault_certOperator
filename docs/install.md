@@ -252,10 +252,7 @@ until it is applied. Then:
     clusterrole/keyvault-certoperator-metrics-reader
   ```
 
-  Then [hand the CRDs to Helm](#helm-refuses-the-crds) and install the chart. With
-  Helm 4, add `--server-side=false` to this first run; later runs remember it.
-  Otherwise Helm stops with a conflict at the next version that changes a CRD, because
-  kubectl still counts as an owner. If that already happened, the flag repairs it.
+  Then [hand the CRDs to Helm](#helm-refuses-the-crds) and install the chart.
 
 ### From the chart to kustomize
 
@@ -291,4 +288,8 @@ for crd in keyvaultcertificatesyncs wildcardcertificatepolicies; do
 done
 ```
 
-Flux takes them over by itself.
+With Helm 4, add `--server-side=false` to that one run; later runs remember it.
+Otherwise kubectl stays an owner of the CRDs, and the next version that changes one
+of them stops with a conflict. If that already happened, the flag repairs it.
+
+Flux takes the CRDs over by itself.
