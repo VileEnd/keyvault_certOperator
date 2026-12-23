@@ -298,8 +298,9 @@ func TestReleaseBuild(t *testing.T) {
 				"--annotation index:org.opencontainers.image.source=https://github.com/O/Repo " +
 				"--output type=image,name=ghcr.io/o/operator,push-by-digest=true,name-canonical=true,push=true " +
 				"--metadata-file "
-			if !strings.HasPrefix(calls, build) {
-				t.Errorf("calls = %q\nwant %q", calls, build)
+			rest, ok := strings.CutPrefix(calls, build)
+			if !ok || strings.Count(rest, "\n") != 1 || !strings.HasSuffix(rest, "/build.json .\n") {
+				t.Errorf("calls = %q\nwant only %q", calls, build)
 			}
 		})
 	}

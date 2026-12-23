@@ -69,10 +69,14 @@ run "import_only_role" {
     error_message = "Another default name renames a role that is in use."
   }
   assert {
-    condition = toset(azurerm_role_definition.importer[0].permissions[0].data_actions) == toset([
-      "Microsoft.KeyVault/vaults/certificates/import/action",
-      "Microsoft.KeyVault/vaults/certificates/read",
-    ])
+    condition = (
+      length(azurerm_role_definition.importer[0].permissions) == 1 &&
+      length(azurerm_role_definition.importer[0].permissions[0].actions) == 0 &&
+      toset(azurerm_role_definition.importer[0].permissions[0].data_actions) == toset([
+        "Microsoft.KeyVault/vaults/certificates/import/action",
+        "Microsoft.KeyVault/vaults/certificates/read",
+      ])
+    )
     error_message = "The narrow role allows something else than reading and importing."
   }
 }
@@ -149,5 +153,17 @@ run "chart_values" {
   assert {
     condition     = azurerm_role_assignment.operator.principal_id == output.principal_id
     error_message = "The role goes to somebody else than the operator."
+  }
+}
+
+# Applied, because the ID of the role is known only then.
+run "import_only_role_is_assigned" {
+  variables {
+    use_import_only_role = true
+  }
+
+  assert {
+    condition     = azurerm_role_assignment.operator.role_definition_id == azurerm_role_definition.importer[0].role_definition_resource_id
+    error_message = "The operator gets another role than the narrow one."
   }
 }

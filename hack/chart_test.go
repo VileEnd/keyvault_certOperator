@@ -279,7 +279,7 @@ func TestChartAlertsCleanWhatALabelSays(t *testing.T) {
 			t.Fatal("no alert uses a label")
 		}
 		for _, label := range used {
-			if !strings.Contains(label, `| reReplaceAll \"[^a-zA-Z0-9._-]\" \"_\" }}`) {
+			if !strings.Contains(label, `| reReplaceAll \"^-|[^a-zA-Z0-9._-]\" \"_\" }}`) {
 				t.Errorf("an alert shows a label as it is: %s", label)
 			}
 		}
