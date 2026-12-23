@@ -13,9 +13,8 @@ terraform {
     }
     helm = {
       source = "hashicorp/helm"
-      # Pinned to 2.x because of the provider block below: 3.0 turned
-      # `kubernetes` into an attribute, so there it reads `kubernetes = {`.
-      version = "~> 2.12"
+      # With 2.x, the provider block below has to say `kubernetes {` and not `kubernetes = {`.
+      version = "~> 3.3"
     }
   }
 }
@@ -38,7 +37,7 @@ data "azurerm_key_vault" "this" {
 # local accounts disabled will not return these -- use exec-based auth against
 # kubelogin there instead.
 provider "helm" {
-  kubernetes {
+  kubernetes = {
     host                   = data.azurerm_kubernetes_cluster.this.kube_config[0].host
     client_certificate     = base64decode(data.azurerm_kubernetes_cluster.this.kube_config[0].client_certificate)
     client_key             = base64decode(data.azurerm_kubernetes_cluster.this.kube_config[0].client_key)
