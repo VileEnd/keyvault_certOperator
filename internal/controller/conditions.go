@@ -24,8 +24,8 @@ const (
 	ReasonCertificateExpired = "CertificateExpired"
 	ReasonConfigInvalid      = "ConfigInvalid"
 	ReasonVaultError         = "VaultError"
-	// ReasonVaultConflict means Key Vault refused the import because the name
-	// is taken, in practice by a soft-deleted certificate.
+	// ReasonVaultConflict means Key Vault refused the import because the name is
+	// soft-deleted, taken by a key or secret, or busy with another operation.
 	ReasonVaultConflict   = "VaultConflict"
 	ReasonDiscoveryFailed = "DiscoveryFailed"
 	// ReasonDiscoveryIncomplete means the discovery pass worked but may have
@@ -132,9 +132,9 @@ func classify(err error, fallback string) (reason string, retryable bool) {
 	case errors.Is(err, domain.ErrVaultCertificateNotOwned):
 		return ReasonNotOwned, false
 	case errors.Is(err, domain.ErrVaultConflict):
-		// Someone has to recover the certificate in Azure; this operator never
-		// does that itself. Backing off against it would only bury the
-		// instruction under retries.
+		// Somebody has to act in Azure. This operator never recovers anything, and
+		// its default role would not let it. Backing off against it would only
+		// bury the instruction under retries.
 		return ReasonVaultConflict, false
 	default:
 		return fallback, true

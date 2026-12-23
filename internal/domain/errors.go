@@ -42,10 +42,11 @@ var (
 	// ErrVaultNotAllowed means the resource named a vault outside the operator's
 	// allowlist. It is terminal: no amount of retrying makes a vault permitted.
 	ErrVaultNotAllowed = errors.New("key vault is not in the operator's allowlist")
-	// ErrVaultConflict means Key Vault answered an import with 409 Conflict. The
-	// usual cause is a soft-deleted certificate holding the name: a read reports
-	// it as absent, so the import is attempted, and refused, on every pass.
-	ErrVaultConflict = errors.New("key vault refused the import because the certificate name is in conflict")
+	// ErrVaultConflict means Key Vault answered an import with 409 Conflict: the
+	// name is soft-deleted, a key or secret uses it, or another operation on it is
+	// still running. A read reports a soft-deleted certificate as absent, so the
+	// import is attempted, and refused, on every pass.
+	ErrVaultConflict = errors.New("key vault refused the import (409)")
 	// ErrForeignObject means the cluster already has an object with the name a
 	// policy needs, and that it is somebody else's. It is terminal: retrying does
 	// not change whose it is.
