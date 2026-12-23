@@ -490,9 +490,10 @@ make check-alerts  # each alert fires when it should, and only then
 make run           # against a local cluster, using az-CLI credentials
 ```
 
-`make run`, `make e2e`, `make undeploy` and `make uninstall` stop unless kubectl
-points at a cluster on this machine, because they can damage a live one. For any
-other cluster, name its context: `make undeploy CLUSTER=my-context`.
+`make run`, `make e2e`, and the targets that install or remove something (`install`,
+`deploy`, `uninstall`, `undeploy`) stop unless kubectl points at a cluster on this
+machine, because they can damage a live one. For any other cluster, name its context:
+`make deploy CLUSTER=my-context`.
 
 You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
 Everything else is installed into `./bin` on demand. `tools/go.mod` names the

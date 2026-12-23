@@ -155,6 +155,7 @@ build-installer: manifests generate kustomize ## Render a single-file install ma
 
 .PHONY: install
 install: manifests kustomize ## Install the CRDs.
+	$(CONFIRM_CLUSTER) "make install"
 	$(LOCALBIN)/kustomize build config/crd | kubectl apply -f -
 
 .PHONY: uninstall
@@ -164,6 +165,7 @@ uninstall: manifests kustomize ## Uninstall the CRDs, and with them every resour
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy the operator.
+	$(CONFIRM_CLUSTER) "make deploy"
 	cd config/manager && $(LOCALBIN)/kustomize edit set image controller=$(IMG)
 	$(LOCALBIN)/kustomize build config/default | kubectl apply -f -
 

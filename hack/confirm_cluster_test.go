@@ -120,6 +120,32 @@ func TestConfirmCluster(t *testing.T) {
 	}
 }
 
+// On a live cluster, "make deploy" replaces the operator, its roles and its settings.
+func TestATargetConfirmsTheClusterBeforeItChangesOne(t *testing.T) {
+	t.Parallel()
+	makefile, err := os.ReadFile("../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, confirmed, changes := "", false, 0
+	for line := range strings.Lines(string(makefile)) {
+		switch {
+		case !strings.HasPrefix(line, "\t"):
+			target, confirmed = strings.TrimSpace(line), false
+		case strings.Contains(line, "$(CONFIRM_CLUSTER)"):
+			confirmed = true
+		case strings.Contains(line, "| kubectl "):
+			changes++
+			if !confirmed {
+				t.Errorf("nothing stops %q on a live cluster", target)
+			}
+		}
+	}
+	if changes == 0 {
+		t.Error("no target changes a cluster, so this test looks for the wrong thing")
+	}
+}
+
 // The guard asks kubectl, and the manager reads a kubeconfig itself. Unless both
 // are told the same file, the guard looks at the local k3s while the manager
 // starts against AKS.
