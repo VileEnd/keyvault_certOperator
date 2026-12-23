@@ -17,11 +17,9 @@ const (
 	// LabelCertificate records the planned certificate a resource belongs to.
 	LabelCertificate = "certsync.vileend.io/certificate"
 
-	// FinalizerName is set on resources this operator owns.
-	//
-	// It exists only to make deletion observable and orderly. It never blocks on
-	// Azure: the Key Vault certificate is deliberately left in place, because an
-	// Application Gateway listener may still be serving it and deleting it would
-	// take that listener down.
+	// FinalizerName is what versions before 0.2.0 set on their resources. The
+	// operator only removes it: deleting a resource never touches Key Vault, so
+	// there is nothing to finish first, and a finalizer blocks the deletion while
+	// the operator is not running.
 	FinalizerName = "certsync.vileend.io/finalizer"
 )

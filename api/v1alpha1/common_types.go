@@ -1,7 +1,5 @@
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 // Condition types shared by both kinds.
 const (
 	// ConditionReady summarises whether the resource is doing its job.
@@ -98,10 +96,14 @@ type KeyVaultSpec struct {
 // SyncPolicySpec tunes how a certificate is pushed to Key Vault.
 type SyncPolicySpec struct {
 	// ResyncInterval is how often to re-check Key Vault even without a change in
-	// the cluster, catching drift applied out of band. Defaults to one hour.
+	// the cluster, catching drift applied out of band. Defaults to one hour, and
+	// is never shorter than one minute.
+	//
+	// It is written like "30m" or "1h30m"; there is no unit for days. A value that
+	// cannot be read counts as one hour and is reported in an event.
 	// +optional
 	// +kubebuilder:default="1h"
-	ResyncInterval *metav1.Duration `json:"resyncInterval,omitempty"`
+	ResyncInterval string `json:"resyncInterval,omitempty"`
 
 	// PKCS12Profile selects the archive format sent to Key Vault.
 	// +optional

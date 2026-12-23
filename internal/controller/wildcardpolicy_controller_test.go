@@ -1,8 +1,10 @@
 package controller_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/controller"
@@ -553,4 +556,147 @@ func TestPolicyPrunesWhenDiscoveryOmitsTheUnavailableSource(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The policy's name goes into a label, which may be shorter than a name. The API
+// server then turned away every Certificate the policy asked for.
+func TestPolicyMayHaveAnyNameKubernetesAllows(t *testing.T) {
+	requireEnvtest(t)
+	ctx := t.Context()
+	const apps = "long-name-apps"
+	const certs = "long-name-certs"
+
+	for _, ns := range []string{apps, certs} {
+		if err := k8sClient.Create(ctx, newNamespace(ns)); err != nil {
+			t.Fatalf("creating namespace %s: %v", ns, err)
+		}
+	}
+	if err := k8sClient.Create(ctx, newIngress(apps, "web", "www.longname.com")); err != nil {
+		t.Fatalf("creating ingress: %v", err)
+	}
+
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("team-a.", 30) + "public"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones:                []string{"longname.com"},
+			MaxCertificates:      10,
+			IssuerRef:            v1alpha1.IssuerReference{Name: "letsencrypt-dns", Kind: "ClusterIssuer", Group: "cert-manager.io"},
+			CertificateNamespace: certs,
+			KeyVault:             v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	if err := k8sClient.Create(ctx, policy); err != nil {
+		t.Fatalf("creating policy: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
+
+	key := client.ObjectKey{Namespace: certs, Name: "wildcard-longname-com"}
+	eventually(t, 30*time.Second, func() error {
+		for _, obj := range []client.Object{&cmapi.Certificate{}, &v1alpha1.KeyVaultCertificateSync{}} {
+			if err := k8sClient.Get(ctx, key, obj); err != nil {
+				return err
+			}
+		}
+		var got v1alpha1.WildcardCertificatePolicy
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), &got); err != nil {
+			return err
+		}
+		if !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionReady) {
+			return fmt.Errorf("not ready: %+v", got.Status.Conditions)
+		}
+		return nil
+	})
+}
+
+// Gateways and Ingresses get new status all the time, and each change used to
+// run every policy again.
+func TestPolicySleepsThroughTheStatusOfARoute(t *testing.T) {
+	requireEnvtest(t)
+	ctx := t.Context()
+	const apps = "route-status-apps"
+	const certs = "route-status-certs"
+
+	for _, ns := range []string{apps, certs} {
+		if err := k8sClient.Create(ctx, newNamespace(ns)); err != nil {
+			t.Fatalf("creating namespace %s: %v", ns, err)
+		}
+	}
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "route-status"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones:                []string{"routestatus.com"},
+			MaxCertificates:      10,
+			IssuerRef:            v1alpha1.IssuerReference{Name: "letsencrypt-dns", Kind: "ClusterIssuer", Group: "cert-manager.io"},
+			CertificateNamespace: certs,
+			KeyVault:             v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	if err := k8sClient.Create(ctx, policy); err != nil {
+		t.Fatalf("creating policy: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
+
+	ingress := newIngress(apps, "web", "www.routestatus.com")
+	if err := k8sClient.Create(ctx, ingress); err != nil {
+		t.Fatalf("creating ingress: %v", err)
+	}
+	eventually(t, 30*time.Second, func() error {
+		return k8sClient.Get(ctx, client.ObjectKey{Namespace: certs, Name: "wildcard-routestatus-com"}, &v1alpha1.KeyVaultCertificateSync{})
+	})
+
+	// Quiet once a whole second goes by without a pass.
+	passes := policyPasses(t)
+	eventually(t, 30*time.Second, func() error {
+		before := passes
+		time.Sleep(time.Second)
+		if passes = policyPasses(t); passes != before {
+			return fmt.Errorf("still busy after %v passes", passes)
+		}
+		return nil
+	})
+
+	ingress.Status.LoadBalancer.Ingress = []networkingv1.IngressLoadBalancerIngress{{IP: "192.0.2.1"}}
+	if err := k8sClient.Status().Update(ctx, ingress); err != nil {
+		t.Fatalf("writing the status of the ingress: %v", err)
+	}
+	consistently(t, 2*time.Second, func() error {
+		if now := policyPasses(t); now != passes {
+			return fmt.Errorf("%v more passes", now-passes)
+		}
+		return nil
+	})
+
+	ingress.Spec.Rules[0].Host = "routestatus.com"
+	if err := k8sClient.Update(ctx, ingress); err != nil {
+		t.Fatalf("changing the host of the ingress: %v", err)
+	}
+	eventually(t, 30*time.Second, func() error {
+		if policyPasses(t) == passes {
+			return fmt.Errorf("a new host caused no pass")
+		}
+		return nil
+	})
+}
+
+// policyPasses is how often the policy controller has run, for any policy.
+func policyPasses(t *testing.T) float64 {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("reading the metrics: %v", err)
+	}
+	var passes float64
+	for _, family := range families {
+		if family.GetName() != "controller_runtime_reconcile_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "controller" && label.GetValue() == "wildcardcertificatepolicy" {
+					passes += metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return passes
 }

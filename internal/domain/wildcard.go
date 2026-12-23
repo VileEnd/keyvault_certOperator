@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -43,22 +45,53 @@ type CertificateRequest struct {
 	Zone string
 	// DNSNames are the SANs, sorted, e.g. ["*.x.com", "x.com"].
 	DNSNames []string
+	// KeptNames are the SANs it carries beyond those, sorted; see keptNames.
+	KeptNames []string
+}
+
+// AllNames returns every SAN the certificate must carry, sorted.
+func (c CertificateRequest) AllNames() []string {
+	names := append(append([]string(nil), c.DNSNames...), c.KeptNames...)
+	sort.Strings(names)
+	return names
 }
 
 // SkippedHost records a hostname that was deliberately not covered, and why.
 // Nothing is ever dropped silently: every skip is reported in status.
 type SkippedHost struct {
 	Host   string
-	Reason string
+	Reason SkipReason
+	// Detail says what is wrong with this one, where the reason does not.
+	Detail string
 }
 
-// Skip reasons, kept as constants so controllers and tests agree on the text.
+// SkipReason is a fixed code, so it can label a metric. Message is for people.
+type SkipReason string
+
+// The reasons a hostname is not covered.
 const (
-	ReasonOutsideAllowlist = "hostname is not inside any configured zone"
-	ReasonMalformed        = "hostname is malformed or not a usable wildcard"
-	ReasonMaxCertificates  = "maxCertificates reached; certificate not planned"
-	ReasonMaxDNSNames      = "the zone's certificate already carries the maximum of 100 names; hostname not covered"
+	ReasonOutsideAllowlist SkipReason = "outside_zones"
+	ReasonMalformed        SkipReason = "malformed"
+	ReasonNotIssuable      SkipReason = "not_issuable"
+	ReasonMaxCertificates  SkipReason = "max_certificates"
+	ReasonMaxDNSNames      SkipReason = "max_dns_names"
 )
+
+var skipMessages = map[SkipReason]string{
+	ReasonOutsideAllowlist: "hostname is not inside any configured zone",
+	ReasonMalformed:        "hostname is malformed or not a usable wildcard",
+	ReasonNotIssuable:      "a public CA would refuse the certificate because of this name",
+	ReasonMaxCertificates:  "maxCertificates reached; certificate not planned",
+	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
+}
+
+// Message explains the skip in a sentence.
+func (s SkippedHost) Message() string {
+	if s.Detail == "" {
+		return skipMessages[s.Reason]
+	}
+	return skipMessages[s.Reason] + ": " + s.Detail
+}
 
 // PlanInput is the whole input to BuildPlan.
 type PlanInput struct {
@@ -68,20 +101,21 @@ type PlanInput struct {
 	Zones []string
 	// MaxCertificates caps how many certificates may be planned.
 	MaxCertificates int
-	// Existing names the certificates that have already been issued.
+	// Existing are the certificates this policy generated earlier.
 	//
-	// It changes nothing until MaxCertificates is reached, and then decides
-	// which certificates keep their slot: an existing one is never evicted to
-	// make room for a new one. Without that, adding a zone whose name sorts
-	// early would push an unrelated certificate out of the plan -- and under
-	// orphanPolicy: Prune, out of the plan means deleted.
-	Existing []string
-	// ExistingDNSNames are the names already on issued certificates. Like
-	// Existing, it matters only at a limit: when a zone's certificate reaches
-	// MaxDNSNamesPerCertificate, a name it already carries keeps its place and
-	// the new one is reported instead. Otherwise a hostname that merely sorts
-	// early would push a served one off the certificate.
-	ExistingDNSNames []string
+	// At a limit they come first: MaxCertificates turns away a new certificate
+	// rather than one that exists, and MaxDNSNamesPerCertificate a new name
+	// rather than one the certificate already carries. Otherwise a zone or a
+	// hostname that merely sorts early would push out one that is being served.
+	//
+	// They also decide which names a certificate keeps, see keptNames, and which
+	// certificates are orphans.
+	Existing []ExistingCertificate
+	// Now is the time the renewal of an existing certificate is compared with.
+	Now time.Time
+	// DiscoveryComplete means that Hosts can be believed. When it is false, no
+	// certificate loses a name that is in Key Vault.
+	DiscoveryComplete bool
 	// Grouping selects the packing strategy; empty means GroupingPerZone.
 	Grouping Grouping
 	// IssueZoneWildcards plans "*.zone" for every configured zone, whether or
@@ -102,13 +136,15 @@ type PlanInput struct {
 type Plan struct {
 	Certificates []CertificateRequest
 	Skipped      []SkippedHost
+	// Orphans are the existing certificates that are not in Certificates.
+	Orphans []Orphan
 }
 
 // BuildPlan turns discovered hostnames into the set of certificates to issue.
 //
 // Discovery-driven issuance is the most dangerous part of this operator: anyone
 // who can create an Ingress could otherwise trigger ACME issuance and burn the
-// Let's Encrypt rate limits for a registered domain. Four guards apply, and
+// Let's Encrypt rate limits for a registered domain. Five guards apply, and
 // none of them are optional:
 //
 //  1. Zones is a required allowlist. A hostname outside every configured zone is
@@ -117,6 +153,8 @@ type Plan struct {
 //     can never become "*.com" or "*.co.uk".
 //  3. MaxCertificates caps the plan; the overflow is reported, not issued.
 //  4. MaxDNSNamesPerCertificate caps the names under one zone, likewise.
+//  5. A name that no public CA issues is skipped, because it would block every
+//     other name on the same certificate.
 //
 // Wildcards match exactly one label, so "*.x.com" covers "a.x.com" but neither
 // "x.com" nor "a.b.x.com". The apex is therefore added as its own SAN, and a
@@ -130,6 +168,20 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	var plan Plan
 	// zone -> set of required DNS names
 	required := map[string]map[string]struct{}{}
+	// The same names in one set, before any limit applies.
+	routed := map[string]struct{}{}
+
+	existing := make(map[string]ExistingCertificate, len(in.Existing))
+	requested, issued := map[string]struct{}{}, map[string]struct{}{}
+	for _, cert := range in.Existing {
+		existing[cert.Name] = cert
+		for _, name := range normalized(cert.DNSNames) {
+			requested[name] = struct{}{}
+		}
+		for _, name := range normalized(cert.Issued) {
+			issued[name] = struct{}{}
+		}
+	}
 
 	hosts := in.Hosts
 	if in.IssueZoneWildcards {
@@ -161,10 +213,22 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			continue
 		}
 
+		// A name that has been issued before is fine, whatever the rules say: the
+		// CA may be a private one.
+		if _, ok := issued[name]; !ok {
+			if problem := whyNotIssuable(name); problem != "" {
+				plan.Skipped = append(plan.Skipped, SkippedHost{
+					Host: host, Reason: ReasonNotIssuable, Detail: name + " " + problem,
+				})
+				continue
+			}
+		}
+
 		if required[zone] == nil {
 			required[zone] = map[string]struct{}{}
 		}
 		required[zone][name] = struct{}{}
+		routed[name] = struct{}{}
 	}
 
 	grouping := in.Grouping
@@ -172,7 +236,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		grouping = GroupingPerZone
 	}
 	for zone, names := range required {
-		kept, dropped := capDNSNames(zone, names, in.ExistingDNSNames)
+		kept, dropped := capDNSNames(zone, names, requested)
 		required[zone] = kept
 		for _, name := range dropped {
 			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
@@ -184,31 +248,34 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		return Plan{}, err
 	}
 
-	certs, overflow := applyLimit(certs, in.MaxCertificates, in.Existing)
+	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
 			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxCertificates})
 		}
 	}
 
+	for i, cert := range certs {
+		if have, ok := existing[cert.Name]; ok {
+			certs[i].KeptNames = in.keptNames(cert.DNSNames, have, zones, routed)
+		}
+	}
+
 	plan.Certificates = certs
+	plan.Orphans = findOrphans(certs, in.Existing, routed)
 	sortSkipped(plan.Skipped)
 	return plan, nil
 }
 
 // capDNSNames bounds one zone's names to MaxDNSNamesPerCertificate.
 //
-// The zone's own wildcard and apex come first, then names an issued
+// The zone's own wildcard and apex come first, then names an existing
 // certificate already carries, then the rest in sort order. The cap applies to
 // the zone as a whole under either grouping: it is what bounds how much
 // issuance one zone can be made to ask for.
-func capDNSNames(zone string, names map[string]struct{}, existing []string) (kept map[string]struct{}, dropped []string) {
+func capDNSNames(zone string, names, existing map[string]struct{}) (kept map[string]struct{}, dropped []string) {
 	if len(names) <= MaxDNSNamesPerCertificate {
 		return names, nil
-	}
-	issued := make(map[string]struct{}, len(existing))
-	for _, name := range existing {
-		issued[NormalizeHost(name)] = struct{}{}
 	}
 
 	sorted := sortedKeys(names)
@@ -216,7 +283,7 @@ func capDNSNames(zone string, names map[string]struct{}, existing []string) (kep
 		if name == "*."+zone || name == zone {
 			return 0
 		}
-		if _, ok := issued[name]; ok {
+		if _, ok := existing[name]; ok {
 			return 1
 		}
 		return 2
@@ -253,6 +320,45 @@ func requiredName(host, zone string) (string, error) {
 		return "", ErrInvalidHost
 	}
 	return "*." + parent, nil
+}
+
+// The limits Let's Encrypt applies to a name, which hold for every public CA in
+// some form. https://github.com/letsencrypt/boulder/blob/main/policy/pa.go
+const (
+	maxNameLength  = 253
+	maxNameLabels  = 10
+	maxLabelLength = 63
+)
+
+// whyNotIssuable says why a public CA refuses a certificate with this name, or
+// returns "" when it does not. One such name is enough to have the whole order
+// refused, so the zone's other names could no longer be renewed. The rules
+// apply to the name on the certificate without its "*.", not to the hostname:
+// "pr--42.x.com" is fine, because all it needs is "*.x.com".
+func whyNotIssuable(name string) string {
+	base := strings.TrimPrefix(name, "*.")
+	labels := strings.Split(base, ".")
+	if len(base) > maxNameLength {
+		return fmt.Sprintf("is longer than %d characters", maxNameLength)
+	}
+	if len(labels) > maxNameLabels {
+		return fmt.Sprintf("has more than %d labels", maxNameLabels)
+	}
+	for _, label := range labels {
+		if len(label) > maxLabelLength {
+			return fmt.Sprintf("has a label longer than %d characters", maxLabelLength)
+		}
+		if len(label) < 4 || label[2:4] != "--" {
+			continue
+		}
+		if label[:2] != "xn" {
+			return fmt.Sprintf(`has "--" as the third and fourth character of the label %q, which is reserved`, label)
+		}
+		if _, err := idna.ToUnicode(label); err != nil {
+			return fmt.Sprintf("has the label %q, which is not a valid international name", label)
+		}
+	}
+	return ""
 }
 
 // group packs required SANs into certificates.
@@ -362,19 +468,13 @@ func resolveNameCollisions(certs []CertificateRequest) []CertificateRequest {
 // exist over ones that would be new.
 //
 // Truncating the sorted plan instead is what the cap used to do, and it evicts
-// whichever name happens to sort last. That is a silent outage under
-// orphanPolicy: Prune -- the evicted certificate is no longer in the plan, so
-// it is an orphan, so it is deleted -- triggered by adding an unrelated zone.
+// whichever name happens to sort last. The evicted certificate then gets no new
+// names although it is being served, and all that because of an unrelated zone.
 // Overflowing the *new* certificate says the same thing ("you are at the cap")
-// without taking down something the cluster is already serving.
-func applyLimit(certs []CertificateRequest, max int, existing []string) (kept, overflow []CertificateRequest) {
+// without that.
+func applyLimit(certs []CertificateRequest, max int, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
 	if max <= 0 || len(certs) <= max {
 		return certs, nil
-	}
-
-	issued := make(map[string]struct{}, len(existing))
-	for _, name := range existing {
-		issued[name] = struct{}{}
 	}
 
 	// Two passes over the already-sorted plan: existing certificates claim
@@ -386,7 +486,7 @@ func applyLimit(certs []CertificateRequest, max int, existing []string) (kept, o
 		if len(keep) == max {
 			break
 		}
-		if _, ok := issued[cert.Name]; ok {
+		if _, ok := existing[cert.Name]; ok {
 			keep[cert.Name] = struct{}{}
 		}
 	}
@@ -495,8 +595,13 @@ func sortedKeys(set map[string]struct{}) []string {
 	return out
 }
 
+// sortSkipped puts the hostnames inside a zone first. Status shows only the
+// first of them, and in a large cluster most hostnames belong to somebody else.
 func sortSkipped(skipped []SkippedHost) {
 	sort.SliceStable(skipped, func(i, j int) bool {
+		if outside := skipped[i].Reason == ReasonOutsideAllowlist; outside != (skipped[j].Reason == ReasonOutsideAllowlist) {
+			return !outside
+		}
 		if skipped[i].Host != skipped[j].Host {
 			return skipped[i].Host < skipped[j].Host
 		}

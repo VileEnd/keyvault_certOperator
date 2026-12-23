@@ -6,6 +6,7 @@ package controller
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -47,4 +48,20 @@ func init() {
 		certificatesRequired,
 		hostsSkipped,
 	)
+}
+
+// forgetSync drops everything measured for a sync resource that is gone. A
+// series that stays would go on reporting an expiry nobody works on any more.
+func forgetSync(key types.NamespacedName) {
+	labels := prometheus.Labels{"namespace": key.Namespace, "name": key.Name}
+	syncTotal.DeletePartialMatch(labels)
+	certificateNotAfter.DeletePartialMatch(labels)
+	lastSuccessTimestamp.DeletePartialMatch(labels)
+}
+
+// forgetPolicy does the same for a policy.
+func forgetPolicy(name string) {
+	labels := prometheus.Labels{"policy": name}
+	certificatesRequired.DeletePartialMatch(labels)
+	hostsSkipped.DeletePartialMatch(labels)
 }

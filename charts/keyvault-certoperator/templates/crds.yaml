@@ -156,7 +156,11 @@ spec:
                     default: 1h
                     description: |-
                       ResyncInterval is how often to re-check Key Vault even without a change in
-                      the cluster, catching drift applied out of band. Defaults to one hour.
+                      the cluster, catching drift applied out of band. Defaults to one hour, and
+                      is never shorter than one minute.
+
+                      It is written like "30m" or "1h30m"; there is no unit for days. A value that
+                      cannot be read counts as one hour and is reported in an event.
                     type: string
                 type: object
             required:
@@ -560,8 +564,8 @@ spec:
 
                   At the cap, certificates that already exist keep their slot and the new
                   one overflows. The alternative -- planning the first N by name -- means
-                  adding a zone that sorts early evicts an unrelated certificate, and under
-                  orphanPolicy: Prune, out of the plan means deleted.
+                  adding a zone that sorts early evicts an unrelated certificate, which then
+                  gets no new names although it is being served.
                 format: int32
                 maximum: 100
                 minimum: 1
@@ -579,6 +583,9 @@ spec:
                   Secret, unless it runs with --enable-certificate-owner-ref. Setting
                   IssueZoneWildcards removes the empty-pass case by making the plan
                   independent of discovery.
+
+                  Each certificate is judged on its own as well: it stays while a hostname on
+                  it is routed and no other certificate in Key Vault serves that hostname.
                 enum:
                 - Retain
                 - Prune
@@ -599,7 +606,11 @@ spec:
                     default: 1h
                     description: |-
                       ResyncInterval is how often to re-check Key Vault even without a change in
-                      the cluster, catching drift applied out of band. Defaults to one hour.
+                      the cluster, catching drift applied out of band. Defaults to one hour, and
+                      is never shorter than one minute.
+
+                      It is written like "30m" or "1h30m"; there is no unit for days. A value that
+                      cannot be read counts as one hour and is reported in an event.
                     type: string
                 type: object
               zones:
@@ -645,6 +656,10 @@ spec:
                     description: |-
                       Listeners is the set of listeners needed to serve every planned
                       certificate, truncated to 100. ListenerCount reports the true total.
+
+                      While the condition Discovered is False, a pass may have missed hostnames.
+                      The list then keeps what it had, so that a tool applying it does not remove
+                      a listener that is in use.
                     items:
                       description: ListenerGuidance is a ready-to-apply Application
                         Gateway listener.
@@ -765,6 +780,16 @@ spec:
                         the first 100. The issued Certificate always carries the full set; only
                         this report is bounded, because an unbounded status field would put every
                         SAN of every certificate into etcd on every reconcile.
+                      items:
+                        type: string
+                      maxItems: 100
+                      type: array
+                    keptNames:
+                      description: |-
+                        KeptNames are names the certificate carries in addition, because a listener
+                        may still use it for them: nothing routes them any more, or another
+                        certificate covers them now. The listeners below leave them out. A name that
+                        nothing routes leaves the certificate at its next renewal.
                       items:
                         type: string
                       maxItems: 100

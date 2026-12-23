@@ -370,9 +370,8 @@ func TestBuildPlanNamesAZoneCertificateAfterWhatItCovers(t *testing.T) {
 func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	t.Parallel()
 	// Reaching the cap must overflow the *new* certificate. Dropping an issued
-	// one instead takes it out of the plan, which makes it an orphan, which
-	// under orphanPolicy: Prune deletes it -- an outage caused by adding an
-	// unrelated zone.
+	// one instead takes it out of the plan, which makes it an orphan that gets no
+	// new names any more -- an outage caused by adding an unrelated zone.
 	const cap = 2
 	issued := planNames(t, domain.PlanInput{
 		Zones: []string{"m.com", "z.com"}, MaxCertificates: cap, IssueZoneWildcards: true,
@@ -387,7 +386,7 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 		Zones:              []string{"m.com", "z.com", "b.com"},
 		MaxCertificates:    cap,
 		IssueZoneWildcards: true,
-		Existing:           issued,
+		Existing:           []domain.ExistingCertificate{{Name: issued[0]}, {Name: issued[1]}},
 	})
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
@@ -445,7 +444,8 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 	}
 
 	plan, err := domain.BuildPlan(domain.PlanInput{
-		Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, ExistingDNSNames: served,
+		Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10,
+		Existing: []domain.ExistingCertificate{{Name: "wildcard-x-com", DNSNames: served}},
 	})
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)

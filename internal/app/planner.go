@@ -10,17 +10,16 @@ import (
 // PolicySpec is the discovery configuration, mirroring the CRD spec but free of
 // Kubernetes types.
 type PolicySpec struct {
+	// Name and CertificateNamespace say which certificates belong to the policy.
+	Name                 string
+	CertificateNamespace string
 	// Zones is the required allowlist of DNS zones issuance may happen inside.
 	Zones []string
 	// MaxCertificates caps the plan; zero means unlimited.
 	MaxCertificates int
-	// Existing names the certificates the policy has already generated, so the
-	// cap can overflow a new certificate rather than evict an issued one.
-	Existing []string
-	// ExistingDNSNames are the names already on the generated certificates, so
-	// the per-certificate name cap can turn away a new name rather than drop
-	// one that is being served.
-	ExistingDNSNames []string
+	// SourceMissing means that the policy requires a source of hostnames which
+	// the operator cannot read, so the discovered set is incomplete.
+	SourceMissing bool
 	// Grouping selects how SANs are packed into certificates.
 	Grouping domain.Grouping
 	// IssueZoneWildcards plans "*.zone" for every zone regardless of discovery.
@@ -39,13 +38,6 @@ type DesiredCertificate struct {
 	SecretName string
 	// SecretIdentifier is the versionless Key Vault URI for the listener.
 	SecretIdentifier string
-	// Listeners groups the SANs into Application Gateway listener-sized sets.
-	//
-	// A certificate may carry more SANs than one listener can serve: Application
-	// Gateway allows at most five host names per multi-site listener, while a
-	// certificate has no such limit. Pre-splitting them here means the status
-	// shows a configuration that can actually be applied.
-	Listeners [][]string
 }
 
 // DesiredState is the full result of a discovery pass.
@@ -53,16 +45,22 @@ type DesiredState struct {
 	Certificates    []DesiredCertificate
 	Skipped         []domain.SkippedHost
 	DiscoveredHosts []string
+	// Orphans are certificates the policy generated and does not need any more.
+	Orphans []domain.Orphan
 }
 
 // Planner turns the hostnames routed by the cluster into the certificates that
 // must exist. It is the only place discovery logic lives.
 type Planner struct {
-	Hosts HostSource
+	Hosts     HostSource
+	Inventory CertificateInventory
+	Clock     Clock
 }
 
 // NewPlanner wires a Planner.
-func NewPlanner(hosts HostSource) *Planner { return &Planner{Hosts: hosts} }
+func NewPlanner(hosts HostSource, inventory CertificateInventory, clock Clock) *Planner {
+	return &Planner{Hosts: hosts, Inventory: inventory, Clock: clock}
+}
 
 // Plan discovers hostnames and derives the desired certificate set.
 //
@@ -77,12 +75,20 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		return DesiredState{}, fmt.Errorf("discovering hostnames: %w", err)
 	}
 
+	// What exists already decides which certificates and names come first at a
+	// limit, and which names a certificate keeps although nothing routes them.
+	existing, err := p.Inventory.Existing(ctx, spec.CertificateNamespace, spec.Name)
+	if err != nil {
+		return DesiredState{}, err
+	}
+
 	plan, err := domain.BuildPlan(domain.PlanInput{
 		Hosts:              hosts,
 		Zones:              spec.Zones,
 		MaxCertificates:    spec.MaxCertificates,
-		Existing:           spec.Existing,
-		ExistingDNSNames:   spec.ExistingDNSNames,
+		Existing:           existing,
+		Now:                p.Clock.Now(),
+		DiscoveryComplete:  !spec.SourceMissing && len(hosts) > 0,
 		Grouping:           spec.Grouping,
 		IssueZoneWildcards: spec.IssueZoneWildcards,
 	})
@@ -93,6 +99,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 	state := DesiredState{
 		Skipped:         plan.Skipped,
 		DiscoveredHosts: hosts,
+		Orphans:         plan.Orphans,
 		Certificates:    make([]DesiredCertificate, 0, len(plan.Certificates)),
 	}
 	for _, cert := range plan.Certificates {
@@ -101,7 +108,6 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 			CertificateRequest: cert,
 			SecretName:         cert.Name + "-tls",
 			SecretIdentifier:   ref.SecretIdentifier(),
-			Listeners:          domain.SplitListenerHostnames(cert.DNSNames),
 		})
 	}
 	return state, nil

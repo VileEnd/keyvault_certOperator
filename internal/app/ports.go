@@ -150,6 +150,12 @@ type HostSource interface {
 	Hosts(ctx context.Context) ([]string, error)
 }
 
+// CertificateInventory knows the certificates that exist already.
+type CertificateInventory interface {
+	// Existing returns the certificates this policy has generated.
+	Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error)
+}
+
 // Clock exists so that expiry logic is testable without waiting.
 type Clock interface {
 	Now() time.Time
