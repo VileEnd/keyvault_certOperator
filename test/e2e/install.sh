@@ -156,8 +156,11 @@ docker tag "$IMAGE:v$VERSION" "$IMAGE:$VERSION"
 images=("$IMAGE:v$VERSION" "$IMAGE:$VERSION")
 if [[ -n "$RELEASE" ]]; then
   docker image inspect "$IMAGE:$RELEASE" >/dev/null 2>&1 || docker pull --quiet "$IMAGE:$RELEASE"
+  # The node has to have all of its names. Once it has pulled an image itself, it pulls
+  # the same one again for another name, and there is nothing behind the mirror's.
+  docker tag "$IMAGE:$RELEASE" "$IMAGE:${RELEASE#v}"
   docker tag "$IMAGE:$RELEASE" "$MIRROR:$RELEASE"
-  images+=("$IMAGE:$RELEASE" "$MIRROR:$RELEASE")
+  images+=("$IMAGE:$RELEASE" "$IMAGE:${RELEASE#v}" "$MIRROR:$RELEASE")
 fi
 start_cluster
 load_images "${images[@]}"
