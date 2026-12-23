@@ -192,17 +192,17 @@ endef
 # the checksums, $(5) command that prints a file of an archive, $(6) that file.
 define download-tool
 @test -x $(LOCALBIN)/$(1)-$(2) || { \
-	mkdir -p $(LOCALBIN); \
-	tmp=$$(mktemp -d); \
-	archive="$$tmp/$(notdir $(3))"; \
-	curl -sSLf -o "$$archive" "$(3)"; \
-	curl -sSLf -o "$$tmp/sums" "$(4)"; \
-	(cd "$$tmp" && grep ' $(notdir $(3))$$' sums | sha256sum -c -); \
-	$(5) "$$archive" $(6) > "$$tmp/$(1)"; \
-	chmod +x "$$tmp/$(1)"; \
-	rm -f $(LOCALBIN)/$(1)-*; \
-	mv "$$tmp/$(1)" $(LOCALBIN)/$(1)-$(2); \
-	rm "$$archive" "$$tmp/sums"; \
+	mkdir -p $(LOCALBIN) && \
+	tmp=$$(mktemp -d) && \
+	archive="$$tmp/$(notdir $(3))" && \
+	curl -sSLf -o "$$archive" "$(3)" && \
+	curl -sSLf -o "$$tmp/sums" "$(4)" && \
+	(cd "$$tmp" && grep ' $(notdir $(3))$$' sums | sha256sum -c -) && \
+	$(5) "$$archive" $(6) > "$$tmp/$(1)" && \
+	chmod +x "$$tmp/$(1)" && \
+	rm -f $(LOCALBIN)/$(1)-* && \
+	mv "$$tmp/$(1)" $(LOCALBIN)/$(1)-$(2) && \
+	rm "$$archive" "$$tmp/sums" && \
 	rmdir "$$tmp"; \
 }
 @ln -sf $(1)-$(2) $(LOCALBIN)/$(1)
