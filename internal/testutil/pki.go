@@ -101,18 +101,30 @@ func (a *Authority) Intermediate(t *testing.T, commonName string) *Authority {
 // Issue creates an end-entity certificate signed by a.
 func (a *Authority) Issue(t *testing.T, opts LeafOptions) *Leaf {
 	t.Helper()
+	key, tmpl := newLeaf(t, opts)
+	return &Leaf{Cert: signCert(t, tmpl, a.Cert, key.Public(), a.Key), Key: key, Chain: []*x509.Certificate{a.Cert}}
+}
+
+// SelfSigned creates an end-entity certificate that is its own issuer.
+func SelfSigned(t *testing.T, opts LeafOptions) *Leaf {
+	t.Helper()
+	key, tmpl := newLeaf(t, opts)
+	return &Leaf{Cert: signCert(t, tmpl, tmpl, key.Public(), key), Key: key}
+}
+
+func newLeaf(t *testing.T, opts LeafOptions) (crypto.Signer, *x509.Certificate) {
+	t.Helper()
 	if opts.NotBefore.IsZero() {
 		opts.NotBefore = time.Now().Add(-time.Hour)
 	}
 	if opts.NotAfter.IsZero() {
 		opts.NotAfter = time.Now().Add(90 * 24 * time.Hour)
 	}
-	key := newKey(t, opts.KeyType)
 	cn := ""
 	if len(opts.DNSNames) > 0 {
 		cn = opts.DNSNames[0]
 	}
-	tmpl := &x509.Certificate{
+	return newKey(t, opts.KeyType), &x509.Certificate{
 		SerialNumber:          serial(t),
 		Subject:               pkix.Name{CommonName: cn, SerialNumber: opts.SubjectSerial},
 		DNSNames:              opts.DNSNames,
@@ -122,7 +134,6 @@ func (a *Authority) Issue(t *testing.T, opts LeafOptions) *Leaf {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	return &Leaf{Cert: signCert(t, tmpl, a.Cert, key.Public(), a.Key), Key: key, Chain: []*x509.Certificate{a.Cert}}
 }
 
 // WithChain replaces the leaf's recorded issuing chain, for tests that need a

@@ -37,6 +37,9 @@ const (
 	// ReasonReplacedDisabledVersion means the version that an import replaced was
 	// disabled. The new one is enabled.
 	ReasonReplacedDisabledVersion = "ReplacedDisabledVersion"
+	// ReasonIncompleteChain means the certificate that signed the leaf is not in the
+	// Secret.
+	ReasonIncompleteChain = "IncompleteChain"
 	// ReasonReplacedInVault means somebody else replaced the certificate since the
 	// last sync, although its tags name the same Secret.
 	ReasonReplacedInVault = "ReplacedInVault"
@@ -146,6 +149,13 @@ func warnings(action Action, desired *Bundle, snap VaultSnapshot) []Warning {
 					"so Application Gateway can serve the certificate again. " +
 					"If it was disabled on purpose, disable the new version as well"})
 		}
+	}
+
+	// Imported all the same: the missing one can be a root, which clients have.
+	if desired.lacksIssuer() {
+		found = append(found, Warning{ReasonIncompleteChain, fmt.Sprintf(
+			"the issuer %q is not in the Secret, so clients that do not know it refuse the connection. "+
+				"If it is an intermediate, add its certificate to tls.crt", desired.Leaf.Issuer)})
 	}
 	return found
 }

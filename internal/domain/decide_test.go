@@ -23,8 +23,8 @@ func reasons(warnings []domain.Warning) []string {
 func TestDecide(t *testing.T) {
 	t.Parallel()
 	root := testutil.NewRootCA(t, "test root")
-	inter := root.Intermediate(t, "intermediate R10")
-	rotated := root.Intermediate(t, "intermediate R11")
+	inter := root.Intermediate(t, "intermediate")
+	rotated := root.Intermediate(t, "intermediate")
 	now := time.Now()
 
 	leaf := inter.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com", "x.com"}})
@@ -39,7 +39,7 @@ func TestDecide(t *testing.T) {
 		t.Fatalf("ParseBundle: %v", err)
 	}
 
-	// Same leaf, rotated intermediate: the CA changed its chain.
+	// Same leaf, and the CA issued its intermediate again.
 	reissued, err := domain.ParseBundle(
 		append(leaf.LeafOnlyPEM(t), testutil.EncodeCertPEM(t, rotated.Cert)...),
 		leaf.KeyPEM(t, testutil.PKCS8))
@@ -239,5 +239,54 @@ func TestDecideSaysHowToRepairADisabledCertificate(t *testing.T) {
 		if message := decision.Warnings[0].Message; !strings.Contains(message, part) {
 			t.Errorf("the warning does not contain %q: %s", part, message)
 		}
+	}
+}
+
+func TestDecideWarnsWhenTheIssuerIsNotInTheSecret(t *testing.T) {
+	t.Parallel()
+	root := testutil.NewRootCA(t, "test root")
+	inter := root.Intermediate(t, "test intermediate")
+	options := testutil.LeafOptions{DNSNames: []string{"*.x.com"}}
+	leaf := func() *testutil.Leaf { return inter.Issue(t, options) }
+
+	tests := []struct {
+		name string
+		leaf *testutil.Leaf
+		want []string
+	}{
+		{"the intermediate", leaf(), nil},
+		{"the intermediate and the root", leaf().WithChain(root.Cert, inter.Cert), nil},
+		{"nothing else", leaf().WithChain(), []string{domain.ReasonIncompleteChain}},
+		{"the root only", leaf().WithChain(root.Cert), []string{domain.ReasonIncompleteChain}},
+		{"a leaf that needs no issuer", testutil.SelfSigned(t, options), nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bundle, err := domain.ParseBundle(tc.leaf.CertPEM(t), tc.leaf.KeyPEM(t, testutil.PKCS8))
+			if err != nil {
+				t.Fatalf("ParseBundle: %v", err)
+			}
+			// Before the first import and after it.
+			for action, snapshot := range map[domain.Action]domain.VaultSnapshot{
+				domain.ActionImport: {},
+				domain.ActionNone: {
+					Exists: true, Enabled: true, Thumbprint: bundle.Thumbprint(), ChainDigest: bundle.ChainDigest(),
+				},
+			} {
+				got, err := domain.Decide(bundle, snapshot, time.Now())
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				if got.Action != action || !slices.Equal(reasons(got.Warnings), tc.want) {
+					t.Errorf("action = %q with %+v, want %q with %v", got.Action, got.Warnings, action, tc.want)
+				}
+				for _, warning := range got.Warnings {
+					if !strings.Contains(warning.Message, `"CN=test intermediate" is not in the Secret`) {
+						t.Errorf("the warning does not name the missing issuer: %s", warning.Message)
+					}
+				}
+			}
+		})
 	}
 }
