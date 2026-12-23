@@ -12,17 +12,25 @@ const (
 	deployment = "---\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: manager\n        image: " + testImage + "\n"
 	helmCRD    = "---\nkind: CustomResourceDefinition\nmetadata:\n  name: a\n  annotations:\n    helm.sh/resource-policy: keep\n"
 	fluxCRD    = "---\nkind: CustomResourceDefinition\nmetadata:\n  name: b\n  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n"
+	readOnly   = "  verbs:\n  - get\n  - list\n  - watch\n"
+	secrets    = "- apiGroups:\n  - \"\"\n  resources:\n  - secrets\n"
 )
 
 // Each of these reaches a user as an operator that does not start, cannot read
-// what it needs, or takes every policy with it when it is removed.
+// what it needs, may do more than it should, or takes every policy with it when it
+// is removed.
 func TestCheck(t *testing.T) {
 	t.Chdir("../..") // the rules are read from config/rbac
-	role, err := os.ReadFile("config/rbac/role.yaml")
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		t.Helper()
+		content, err := os.ReadFile("config/rbac/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "---\n" + string(content)
 	}
-	good := string(role) + deployment + helmCRD + fluxCRD
+	role, leader := read("role.yaml"), read("leader_election_role.yaml")
+	good := role + leader + deployment + helmCRD + fluxCRD
 
 	tests := []struct {
 		name     string
@@ -30,14 +38,35 @@ func TestCheck(t *testing.T) {
 		want     string // part of the error; empty means it passes
 	}{
 		{name: "complete", manifest: good},
-		{name: "a permission is missing", manifest: strings.Replace(good, "- gateways\n", "", 1), want: "does not grant this rule"},
-		{name: "no roles", manifest: deployment + helmCRD + fluxCRD, want: "does not grant this rule"},
+		{name: "without leader election", manifest: strings.Replace(good, leader, "", 1)},
+		{
+			name:     "rules cut into other pieces",
+			manifest: strings.Replace(good, "  - namespaces\n  - secrets\n"+readOnly, "  - namespaces\n"+readOnly+secrets+readOnly, 1),
+		},
+		{
+			name: "a permission is missing", manifest: strings.Replace(good, "  - gateways\n", "", 1),
+			want: `does not grant "ClusterRole: get gateway.networking.k8s.io/gateways"`,
+		},
+		{
+			name: "a permission too many", manifest: strings.Replace(good, "  - secrets\n", "  - secrets\n  - configmaps\n", 1),
+			want: `it grants "ClusterRole: get core/configmaps"`,
+		},
+		{
+			name: "every lease instead of one", manifest: strings.Replace(good, `  resourceNames: ["keyvault-certoperator.certsync.vileend.io"]`+"\n", "", 1),
+			want: `it grants "Role: update coordination.k8s.io/leases"`,
+		},
+		{
+			name:     "every namespace instead of one",
+			manifest: strings.Replace(good, "kind: Role\nmetadata:\n  name: leader-election-role", "kind: ClusterRole\nmetadata:\n  name: leader-election-role", 1),
+			want:     `it grants "ClusterRole: create coordination.k8s.io/leases"`,
+		},
+		{name: "no roles", manifest: deployment + helmCRD + fluxCRD, want: `does not grant "ClusterRole: get core/secrets"`},
 		{name: "another tag", manifest: strings.Replace(good, ":1.2.3", ":v1.2.3", 1), want: `it runs ["registry.example/operator:v1.2.3"]`},
 		{name: "one more image", manifest: good + strings.Replace(deployment, testImage, "other", 1), want: `"other"`},
-		{name: "no image", manifest: string(role) + helmCRD + fluxCRD, want: "it runs []"},
+		{name: "no image", manifest: role + helmCRD + fluxCRD, want: "it runs []"},
 		{name: "a CRD that goes with the chart", manifest: strings.Replace(good, "policy: keep", "policy: delete", 1), want: "CRD a would be deleted"},
 		{name: "a CRD that Flux prunes", manifest: strings.Replace(good, "prune: disabled", "prune: enabled", 1), want: "CRD b would be deleted"},
-		{name: "a CRD is missing", manifest: string(role) + deployment + helmCRD, want: "it holds 1 CRDs"},
+		{name: "a CRD is missing", manifest: role + deployment + helmCRD, want: "it holds 1 CRDs"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -178,6 +178,17 @@ case "$CASE" in
       and .spec.containers[0].securityContext.readOnlyRootFilesystem == true
       and .spec.containers[0].securityContext.allowPrivilegeEscalation == false
       and .metadata.labels["azure.workload.identity/use"] == "true"'
+
+    step "letting it read Secrets in one namespace only"
+    install_chart bin/helm "$CHART" --set 'secretNamespaces={e2e-certs}'
+    expect_running "$IMAGE:$VERSION"
+    account="system:serviceaccount:$NAMESPACE:$(kubectl get deployment -n "$NAMESPACE" \
+      -o jsonpath='{.items[0].spec.template.spec.serviceAccountName}')"
+    diff -u --label expected --label allowed <(printf '%s\n' "e2e-certs yes" "e2e-apps no" "$NAMESPACE no") \
+      <(for namespace in e2e-certs e2e-apps "$NAMESPACE"; do
+        # The exit code says "no" as well.
+        echo "$namespace $(kubectl auth can-i list secrets --as "$account" -n "$namespace" || true)"
+      done)
     ;;
 
   chart)

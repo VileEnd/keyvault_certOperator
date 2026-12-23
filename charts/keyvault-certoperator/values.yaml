@@ -78,6 +78,16 @@ serviceAccount:
 # Restrict the operator to specific namespaces. Empty means all namespaces.
 watchNamespaces: []
 
+# Read Secrets in these namespaces only. The operator then gets the right to do so
+# there and not in the whole cluster. Empty means in every namespace it watches.
+#
+# List the certificateNamespace of every policy and the namespace of every
+# KeyVaultCertificateSync that you write yourself. What is missing here is not
+# synced, and its status says so. The namespaces have to exist.
+#
+#   secretNamespaces: ["cert-system"]
+secretNamespaces: []
+
 leaderElection:
   enabled: true
 

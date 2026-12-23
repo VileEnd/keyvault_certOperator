@@ -11,7 +11,6 @@ from is what let the chart fall behind the operator once already.
   - ""
   resources:
   - namespaces
-  - secrets
   verbs:
   - get
   - list
@@ -25,14 +24,12 @@ from is what let the chart fall behind the operator once already.
   - delete
   - get
   - list
-  - patch
   - update
   - watch
 - apiGroups:
   - certsync.vileend.io
   resources:
   - keyvaultcertificatesyncs
-  - wildcardcertificatepolicies
   verbs:
   - create
   - delete
@@ -44,18 +41,27 @@ from is what let the chart fall behind the operator once already.
 - apiGroups:
   - certsync.vileend.io
   resources:
-  - keyvaultcertificatesyncs/finalizers
-  - wildcardcertificatepolicies/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - certsync.vileend.io
-  resources:
   - keyvaultcertificatesyncs/status
   - wildcardcertificatepolicies/status
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - certsync.vileend.io
+  resources:
+  - wildcardcertificatepolicies
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - certsync.vileend.io
+  resources:
+  - wildcardcertificatepolicies/finalizers
+  verbs:
   - update
 - apiGroups:
   - events.k8s.io
@@ -77,6 +83,18 @@ from is what let the chart fall behind the operator once already.
   - networking.k8s.io
   resources:
   - ingresses
+  verbs:
+  - get
+  - list
+  - watch
+{{- end }}
+
+{{/* The rest of them. With secretNamespaces they are granted only there. */}}
+{{- define "keyvault-certoperator.secretRules" -}}
+- apiGroups:
+  - ""
+  resources:
+  - secrets
   verbs:
   - get
   - list
@@ -111,18 +129,21 @@ from is what let the chart fall behind the operator once already.
 {{- define "keyvault-certoperator.leaderElectionRules" -}}
 - apiGroups:
   - coordination.k8s.io
+  resourceNames:
+  - keyvault-certoperator.certsync.vileend.io
   resources:
   - leases
   verbs:
   - get
-  - list
-  - watch
-  - create
   - update
-  - patch
-  - delete
 - apiGroups:
-  - events.k8s.io
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+- apiGroups:
+  - ""
   resources:
   - events
   verbs:

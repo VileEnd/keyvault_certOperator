@@ -56,16 +56,17 @@ func init() {
 }
 
 type options struct {
-	metricsAddr     string
-	probeAddr       string
-	secureMetrics   bool
-	enableHTTP2     bool
-	leaderElection  bool
-	watchNamespaces string
-	credentialMode  string
-	allowedVaults   string
-	vaultOwnership  string
-	azureCloud      string
+	metricsAddr      string
+	probeAddr        string
+	secureMetrics    bool
+	enableHTTP2      bool
+	leaderElection   bool
+	watchNamespaces  string
+	secretNamespaces string
+	credentialMode   string
+	allowedVaults    string
+	vaultOwnership   string
+	azureCloud       string
 }
 
 func main() {
@@ -90,6 +91,9 @@ func run() error {
 		"Enable leader election, so only one replica reconciles at a time.")
 	flag.StringVar(&opts.watchNamespaces, "watch-namespaces", "",
 		"Comma-separated namespaces to restrict the cache to. Empty means all namespaces.")
+	flag.StringVar(&opts.secretNamespaces, "secret-namespaces", "",
+		"Comma-separated namespaces to read Secrets in. The operator then needs the right to read them "+
+			"only there. Empty means every namespace it watches.")
 	flag.StringVar(&opts.allowedVaults, "allowed-vaults", "",
 		"Comma-separated Key Vault names or base URLs this operator may write to. "+
 			"Empty permits any vault the identity has rights on. Set this to the same "+
@@ -169,9 +173,10 @@ func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restar
 		Vault:    vault,
 		Clock:    clock,
 
-		Cloud:         cloud,
-		AllowedVaults: allowedVaults,
-		Ownership:     ownership,
+		Cloud:            cloud,
+		AllowedVaults:    allowedVaults,
+		Ownership:        ownership,
+		SecretNamespaces: splitNamespaces(opts.secretNamespaces),
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the certificate sync controller: %w", err)
 	}
@@ -245,6 +250,7 @@ func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restar
 		Cloud:               cloud,
 		AllowedVaults:       allowedVaults,
 		WatchNamespaces:     splitNamespaces(opts.watchNamespaces),
+		SecretNamespaces:    splitNamespaces(opts.secretNamespaces),
 	}).SetupWithManager(mgr, watches); err != nil {
 		return nil, fmt.Errorf("setting up the wildcard policy controller: %w", err)
 	}
@@ -325,23 +331,30 @@ func managerOptions(opts options) ctrl.Options {
 // alone caches -- the private keys of Secrets that are none of its business. The
 // same selector is mirrored in the controller's watch predicate.
 func cacheOptions(opts options) cache.Options {
-	options := cache.Options{
+	return cache.Options{
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {
-				Label:     controller.ManagedSecretSelector(),
-				Transform: cache.TransformStripManagedFields(),
+				Label:      controller.ManagedSecretSelector(),
+				Transform:  cache.TransformStripManagedFields(),
+				Namespaces: onlyIn(splitNamespaces(opts.secretNamespaces)),
 			},
 		},
-		DefaultTransform: cache.TransformStripManagedFields(),
+		DefaultTransform:  cache.TransformStripManagedFields(),
+		DefaultNamespaces: onlyIn(splitNamespaces(opts.watchNamespaces)),
 	}
+}
 
-	if namespaces := splitNamespaces(opts.watchNamespaces); len(namespaces) > 0 {
-		options.DefaultNamespaces = make(map[string]cache.Config, len(namespaces))
-		for _, namespace := range namespaces {
-			options.DefaultNamespaces[namespace] = cache.Config{}
-		}
+// onlyIn limits a cache to these namespaces. If there are none it returns nil and
+// not an empty map, which would let Secrets ignore the default for everything else.
+func onlyIn(namespaces []string) map[string]cache.Config {
+	if len(namespaces) == 0 {
+		return nil
 	}
-	return options
+	configs := make(map[string]cache.Config, len(namespaces))
+	for _, namespace := range namespaces {
+		configs[namespace] = cache.Config{}
+	}
+	return configs
 }
 
 // parseAllowedVaults resolves each entry through the same resolver the

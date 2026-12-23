@@ -22,14 +22,12 @@ rules:
   - delete
   - get
   - list
-  - patch
   - update
   - watch
 - apiGroups:
   - certsync.vileend.io
   resources:
   - keyvaultcertificatesyncs
-  - wildcardcertificatepolicies
   verbs:
   - create
   - delete
@@ -41,18 +39,27 @@ rules:
 - apiGroups:
   - certsync.vileend.io
   resources:
-  - keyvaultcertificatesyncs/finalizers
-  - wildcardcertificatepolicies/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - certsync.vileend.io
-  resources:
   - keyvaultcertificatesyncs/status
   - wildcardcertificatepolicies/status
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - certsync.vileend.io
+  resources:
+  - wildcardcertificatepolicies
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - certsync.vileend.io
+  resources:
+  - wildcardcertificatepolicies/finalizers
+  verbs:
   - update
 - apiGroups:
   - events.k8s.io

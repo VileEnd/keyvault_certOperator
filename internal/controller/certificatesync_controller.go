@@ -68,11 +68,14 @@ type KeyVaultCertificateSyncReconciler struct {
 	// Ownership decides which existing Key Vault certificates a sync may import
 	// over. The zero value is the default, domain.OwnershipAdoptUntagged.
 	Ownership domain.OwnershipMode
+
+	// SecretNamespaces are the namespaces the operator may read Secrets in. Empty
+	// means every namespace it sees.
+	SecretNamespaces []string
 }
 
 // +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -151,6 +154,10 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 func (r *KeyVaultCertificateSyncReconciler) sync(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) (app.SyncOutcome, error) {
+	if err := requireNamespace(r.SecretNamespaces, sync.Namespace, settingSecretNamespaces); err != nil {
+		return app.SyncOutcome{}, err
+	}
+
 	vaultURL, err := azure.ResourceVaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.SyncOutcome{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)

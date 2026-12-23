@@ -186,14 +186,6 @@ $KUBECTL create clusterrolebinding "${SA}-e2e" \
   --clusterrole=manager-role \
   --serviceaccount="${NAMESPACE}:${SA}" \
   --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null
-# Leader election is disabled for the test, but the lease permission is part of
-# the shipped configuration, so grant it the same way the chart does.
-$KUBECTL create role "${SA}-leader-election" -n "$NAMESPACE" \
-  --verb=get,list,watch,create,update,patch,delete --resource=leases.coordination.k8s.io \
-  --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null
-$KUBECTL create rolebinding "${SA}-leader-election" -n "$NAMESPACE" \
-  --role="${SA}-leader-election" --serviceaccount="${NAMESPACE}:${SA}" \
-  --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null
 
 echo "==> Minting a ServiceAccount token for the operator"
 TOKEN="$($KUBECTL create token "$SA" -n "$NAMESPACE" --duration=2h)"

@@ -2,23 +2,28 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
+	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
@@ -27,7 +32,8 @@ import (
 // An upgrade as Kubernetes does it: the old pod leads until a new one is ready.
 // A new pod that may not read something it needs must not get that far. One with
 // the roles that ship with the operator does, and takes over once the old one
-// leaves.
+// leaves. So does one that may read Secrets in some namespaces only, if it was told
+// to look nowhere else.
 func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	assets, err := testutil.EnvtestAssets()
 	if err != nil {
@@ -82,31 +88,61 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	}
 	create(lease)
 
+	secret := func(namespace string, labels map[string]string) *corev1.Secret {
+		name := "without-label"
+		if len(labels) > 0 {
+			name = "with-label"
+		}
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: labels}}
+	}
+	managed := map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedValue}
+	for _, name := range []string{"shop", "blog"} {
+		create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		create(secret(name, managed))
+		create(secret(name, nil))
+	}
+
 	t.Setenv("AZURE_CLIENT_ID", "11111111-1111-1111-1111-111111111111")
 	t.Setenv("AZURE_TENANT_ID", "22222222-2222-2222-2222-222222222222")
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
 
-	// newPod starts an operator that has every permission but the one on without.
-	newPod := func(without string) pod {
-		t.Helper()
-		user := "without-" + without
-		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}}
+	// rules are those of the shipped role for some of its kinds.
+	rules := func(which func(kind string) bool) (rules []rbacv1.PolicyRule) {
 		for _, rule := range work.Rules {
-			rule.Resources = slices.DeleteFunc(slices.Clone(rule.Resources), func(r string) bool { return r == without })
+			rule.Resources = slices.DeleteFunc(slices.Clone(rule.Resources), func(kind string) bool { return !which(kind) })
 			if len(rule.Resources) > 0 {
-				role.Rules = append(role.Rules, rule)
+				rules = append(rules, rule)
 			}
 		}
+		return rules
+	}
+	// newPod starts an operator that has every permission but the one on without. It
+	// looks for Secrets in secretNamespaces, and it may read them in the first one.
+	newPod := func(without string, secretNamespaces ...string) pod {
+		t.Helper()
+		user := strings.Join(append([]string{"without", without}, secretNamespaces...), "-")
 		subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
-		create(role)
+		create(&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: rules(func(kind string) bool { return kind != without }),
+		})
 		create(&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: user}, Subjects: subjects,
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
 		})
-		create(&rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: user}, Subjects: subjects,
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: leads.Name},
-		})
+		may := func(namespace, role string) {
+			create(&rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: user}, Subjects: subjects,
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
+			})
+		}
+		may(namespace, leads.Name)
+		if len(secretNamespaces) > 0 {
+			create(&rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secretNamespaces[0], Name: user},
+				Rules:      rules(func(kind string) bool { return kind == "secrets" }),
+			})
+			may(secretNamespaces[0], user)
+		}
 		// Every signed-in user is in this group, a ServiceAccount too.
 		identity, err := env.AddUser(envtest.User{Name: user, Groups: []string{"system:authenticated"}}, nil)
 		if err != nil {
@@ -115,9 +151,10 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 
 		opts := options{
 			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
-			credentialMode: string(azure.CredentialWorkloadIdentity),
-			vaultOwnership: string(domain.OwnershipAdoptUntagged),
-			azureCloud:     string(azure.CloudPublic),
+			credentialMode:   string(azure.CredentialWorkloadIdentity),
+			vaultOwnership:   string(domain.OwnershipAdoptUntagged),
+			azureCloud:       string(azure.CloudPublic),
+			secretNamespaces: strings.Join(secretNamespaces, ","),
 		}
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
@@ -147,14 +184,26 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	for _, kind := range []string{"secrets", "wildcardcertificatepolicies", "ingresses", "gateways", "httproutes"} {
 		incomplete[kind] = newPod(kind)
 	}
+	incomplete["Secrets in every namespace it looks in"] = newPod("secrets", "shop", "blog")
+	limited := newPod("secrets", "shop")
 	complete := newPod("nothing")
-	eventually(t, func() error { return complete.ready() })
+	eventually(t, func() error { return errors.Join(limited.ready(), complete.ready()) })
 	for kind, p := range incomplete {
 		if p.ready() == nil {
 			t.Errorf("ready although it may not read %s", kind)
 		}
 		p.stop()
 	}
+
+	// The label selector still applies when there is a list of namespaces.
+	cached := limited.GetClient()
+	if err := cached.Get(t.Context(), client.ObjectKeyFromObject(secret("shop", managed)), &corev1.Secret{}); err != nil {
+		t.Errorf("a Secret for the operator: %v", err)
+	}
+	if err := cached.Get(t.Context(), client.ObjectKeyFromObject(secret("shop", nil)), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a Secret that is not for the operator: %v, want it not to be received", err)
+	}
+	limited.stop()
 
 	select {
 	case <-complete.Elected():
@@ -177,6 +226,19 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("did not take over after the old pod had left")
 	}
+	// "kubectl describe lease" shows who led and since when.
+	eventually(t, func() error {
+		var events corev1.EventList
+		if err := admin.List(t.Context(), &events, client.InNamespace(namespace)); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(events.Items, func(event corev1.Event) bool {
+			return event.InvolvedObject.Kind == "Lease" && event.Reason == "LeaderElection"
+		}) {
+			return errors.New("no event says that the new pod leads")
+		}
+		return nil
+	})
 	complete.stop()
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)

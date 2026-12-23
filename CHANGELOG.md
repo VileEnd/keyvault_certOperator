@@ -6,6 +6,30 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.5.0
+
+The operator gets by with fewer permissions.
+
+**New**
+
+- **`secretNamespaces` limits which Secrets the operator may read.** So far its role
+  allows every Secret in the cluster. Name the namespaces that your certificates are in,
+  and it allows no others. Without the setting nothing changes.
+  [How to find the right ones](docs/install.md#read-secrets-in-fewer-namespaces).
+
+**Changed**
+
+- The role no longer allows what the operator never does: create or delete a policy,
+  patch a `Certificate`, or touch any lease but its own.
+- Another `azure.clientId`, `azure.tenantId` or annotation of the ServiceAccount now
+  restarts the operator. Before, it went on with the old identity until something else
+  restarted it.
+
+**Fixed**
+
+- The operator can record which pod leads. `kubectl describe lease` shows it, and the
+  log no longer says that this event was refused.
+
 ## 0.4.0
 
 A certificate keeps its name in Key Vault.

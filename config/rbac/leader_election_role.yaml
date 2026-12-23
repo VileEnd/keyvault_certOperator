@@ -4,10 +4,18 @@ metadata:
   name: leader-election-role
   namespace: system
 rules:
+# The operator takes and renews this one lease. "create" cannot be limited to a name,
+# because a new object has none yet when Kubernetes decides.
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["events.k8s.io"]
+  resourceNames: ["keyvault-certoperator.certsync.vileend.io"]
+  verbs: ["get", "update"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["create"]
+# Who leads is recorded with the old events API. The rest uses events.k8s.io, which
+# the ClusterRole allows.
+- apiGroups: [""]
   resources: ["events"]
   verbs: ["create", "patch"]
 ---

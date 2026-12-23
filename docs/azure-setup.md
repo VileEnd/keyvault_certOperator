@@ -38,7 +38,7 @@ data "azurerm_key_vault" "this" {
 }
 
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.4.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -60,7 +60,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.4.0"
+  version    = "0.5.0"
 
   values = [module.certoperator_identity.helm_values_yaml]
 }
@@ -395,6 +395,12 @@ The Secret cannot be used as it is, and the message says why:
   `Certificate`, set `privateKey.algorithm` to one of the two.
 
 As soon as the Secret changes, the operator tries again.
+
+### A resource reports ConfigInvalid naming a namespace
+
+The operator may not look there. The message names the setting that says so,
+`watchNamespaces` or `secretNamespaces`, and what it holds. Add the namespace, or move
+the resource.
 
 ### A resource reports ConfigInvalid naming a vault
 

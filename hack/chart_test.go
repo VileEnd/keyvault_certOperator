@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,11 +86,13 @@ func expectChange(t *testing.T, before, after string, removed, added []string) {
 type document struct {
 	Kind     string `json:"kind"`
 	Metadata struct {
-		Name string `json:"name"`
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
 	} `json:"metadata"`
-	Rules   []rbacv1.PolicyRule `json:"rules"`
-	RoleRef rbacv1.RoleRef      `json:"roleRef"`
-	Spec    struct {
+	Rules    []rbacv1.PolicyRule `json:"rules"`
+	RoleRef  rbacv1.RoleRef      `json:"roleRef"`
+	Subjects []rbacv1.Subject    `json:"subjects"`
+	Spec     struct {
 		Template corev1.PodTemplateSpec `json:"template"`
 	} `json:"spec"`
 }
@@ -261,6 +264,102 @@ func TestChartRoleForTheMetrics(t *testing.T) {
 		}
 		if !reflect.DeepEqual(rules, want) {
 			t.Errorf("the role %s has the rules %v, want %v", name, rules, want)
+		}
+	})
+}
+
+// Told where to look, the operator must not be able to read any other Secret of the
+// cluster. Everything else that it may do stays the same.
+func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
+	withEachHelm(t, func(t *testing.T, helm string) {
+		// rights returns who may do what with Secrets, and the other rules for the cluster.
+		rights := func(manifest string) (secrets []string, others []rbacv1.PolicyRule) {
+			docs := documents(t, manifest)
+			for _, binding := range docs {
+				for _, role := range docs {
+					if role.Kind != binding.RoleRef.Kind || role.Metadata.Name != binding.RoleRef.Name ||
+						role.Metadata.Namespace != binding.Metadata.Namespace {
+						continue
+					}
+					for _, rule := range role.Rules {
+						if !slices.Contains(rule.Resources, "secrets") {
+							if role.Kind == "ClusterRole" {
+								others = append(others, rule)
+							}
+							continue
+						}
+						for _, subject := range binding.Subjects {
+							secrets = append(secrets, fmt.Sprintf("%s %s/%s: %v %v in %q",
+								subject.Kind, subject.Namespace, subject.Name, rule.Verbs, rule.Resources, role.Metadata.Namespace))
+						}
+					}
+				}
+			}
+			return secrets, others
+		}
+
+		everywhere := render(t, helm, chart)
+		limited := render(t, helm, chart, "secretNamespaces={certs,web,certs}")
+		const may = "ServiceAccount default/ci-keyvault-certoperator: [get list watch] [secrets] in "
+		secrets, others := rights(everywhere)
+		if want := []string{may + `""`}; !slices.Equal(secrets, want) {
+			t.Errorf("by default: %q, want %q", secrets, want)
+		}
+		limitedSecrets, limitedOthers := rights(limited)
+		if want := []string{may + `"certs"`, may + `"web"`}; !slices.Equal(limitedSecrets, want) {
+			t.Errorf("with secretNamespaces: %q, want %q", limitedSecrets, want)
+		}
+		if len(others) == 0 || !reflect.DeepEqual(others, limitedOthers) {
+			t.Errorf("with secretNamespaces, the other rules are\n%v\nwant\n%v", limitedOthers, others)
+		}
+		if flag := "- --secret-namespaces=certs,web,certs"; !slices.Contains(missing(limited, everywhere), flag) {
+			t.Errorf("the operator does not get %q", flag)
+		}
+	})
+}
+
+// A pod learns its identity when it is created, so another one takes a new pod. A new
+// version of the chart is not another identity.
+func TestChartReplacesThePodForAnotherIdentity(t *testing.T) {
+	withEachHelm(t, func(t *testing.T, helm string) {
+		identity := func(chart string, settings ...string) string {
+			t.Helper()
+			for _, doc := range documents(t, render(t, helm, chart, settings...)) {
+				if doc.Kind == "Deployment" {
+					return doc.Spec.Template.Annotations["checksum/serviceaccount"]
+				}
+			}
+			t.Fatal("there is no Deployment")
+			return ""
+		}
+
+		seen := map[string]string{identity(chart): "no other setting"}
+		for _, setting := range []string{"azure.clientId=another", "azure.tenantId=another", "serviceAccount.annotations.any=another"} {
+			sum := identity(chart, setting)
+			if other, ok := seen[sum]; ok || sum == "" {
+				t.Errorf("%s gives %q, the same as %s", setting, sum, other)
+			}
+			seen[sum] = setting
+		}
+		if sum := identity(chart, "serviceAccount.create=false", "serviceAccount.name=mine"); sum != "" {
+			t.Errorf("the pod depends on a ServiceAccount that the chart does not write: %q", sum)
+		}
+
+		newer := t.TempDir()
+		if err := os.CopyFS(newer, os.DirFS(chart)); err != nil {
+			t.Fatal(err)
+		}
+		about := filepath.Join(newer, "Chart.yaml")
+		content, err := os.ReadFile(about)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content = regexp.MustCompile(`(?m)^(version|appVersion): .*$`).ReplaceAll(content, []byte("$1: 99.0.0"))
+		if err := os.WriteFile(about, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if is, was := identity(newer), identity(chart); is != was {
+			t.Errorf("a new version changes %q to %q", was, is)
 		}
 	})
 }

@@ -60,6 +60,7 @@ func TestClassify(t *testing.T) {
 		{"invalid vault name", domain.ErrInvalidVaultName, ReasonConfigInvalid, false},
 		{"invalid zone", domain.ErrInvalidZone, ReasonConfigInvalid, false},
 		{"invalid host", domain.ErrInvalidHost, ReasonConfigInvalid, false},
+		{"namespace out of reach", fmt.Errorf("x: %w", domain.ErrNamespaceNotWatched), ReasonConfigInvalid, false},
 		// A soft-deleted certificate holding the name: only a person can clear it.
 		{"not owned", fmt.Errorf("x: %w", domain.ErrVaultCertificateNotOwned), ReasonNotOwned, false},
 		{"vault conflict", fmt.Errorf("x: %w", domain.ErrVaultConflict), ReasonVaultConflict, false},

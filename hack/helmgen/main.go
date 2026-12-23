@@ -16,12 +16,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -43,6 +44,10 @@ type source struct {
 	kind string
 	name string
 	note string
+	// takes picks the resources of the role that belong here. Nil takes everything.
+	takes func(resource string) bool
+	// optional means that the operator works without it.
+	optional bool
 }
 
 var sources = []source{
@@ -52,6 +57,15 @@ var sources = []source{
 		kind:     "ClusterRole",
 		name:     "manager-role",
 		note:     "The operator's own permissions, from the +kubebuilder:rbac markers.",
+		takes:    func(resource string) bool { return resource != "secrets" },
+	},
+	{
+		template: "keyvault-certoperator.secretRules",
+		file:     "config/rbac/role.yaml",
+		kind:     "ClusterRole",
+		name:     "manager-role",
+		note:     "The rest of them. With secretNamespaces they are granted only there.",
+		takes:    func(resource string) bool { return resource == "secrets" },
 	},
 	{
 		template: "keyvault-certoperator.metricsAuthRules",
@@ -59,6 +73,7 @@ var sources = []source{
 		kind:     "ClusterRole",
 		name:     "metrics-auth-role",
 		note:     "What the metrics endpoint needs to authenticate and authorize a scraper.",
+		optional: true,
 	},
 	{
 		template: "keyvault-certoperator.metricsReaderRules",
@@ -66,6 +81,7 @@ var sources = []source{
 		kind:     "ClusterRole",
 		name:     "metrics-reader",
 		note:     "What a scraper needs to read the metrics endpoint.",
+		optional: true,
 	},
 	{
 		template: "keyvault-certoperator.leaderElectionRules",
@@ -73,6 +89,7 @@ var sources = []source{
 		kind:     "Role",
 		name:     "leader-election-role",
 		note:     "Namespaced, and only granted when leader election is turned on.",
+		optional: true,
 	},
 }
 
@@ -122,8 +139,8 @@ func main() {
 	crds := flag.Bool("crds", false,
 		"render the CRDs from config/crd/bases instead of the RBAC rules")
 	verify := flag.String("verify", "",
-		"rendered chart or installer to check, instead of generating: it must grant every rule in "+
-			"config/rbac, keep its CRDs on uninstall, and run -image")
+		"rendered chart or installer to check, instead of generating: it must grant what config/rbac "+
+			"does and no more, keep its CRDs on uninstall, and run -image")
 	image := flag.String("image", "", "the image the manifest given to -verify must run")
 	flag.Parse()
 
@@ -221,23 +238,23 @@ func generateCRDs(out string) error {
 }
 
 // check asserts what nothing else notices before somebody installs a manifest:
-// that it grants what config/rbac says, that its CRDs outlive the operator, and
-// that it runs the image it was released with.
+// that it grants what config/rbac says and no more, that its CRDs outlive the
+// operator, and that it runs the image it was released with.
 //
 // It reads the finished manifest, because every one of these can go wrong while
 // the generated files are up to date: a template loses its include, a kustomize
 // overlay its annotation, and the image name is only put together at the end.
 func check(manifest, image string) error {
 	var (
-		rules  []rbacv1.PolicyRule
 		images []string
 		crds   int
 		errs   []error
 	)
+	granted := map[string]bool{}
 	err := eachDocument(manifest, func(doc document) bool {
 		switch doc.Kind {
 		case "ClusterRole", "Role":
-			rules = append(rules, doc.Rules...)
+			maps.Copy(granted, permissions(doc.Kind, doc.Rules))
 		case "Deployment":
 			pod := doc.Spec.Template.Spec
 			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -264,24 +281,55 @@ func check(manifest, image string) error {
 	if !slices.Equal(images, []string{image}) {
 		errs = append(errs, fmt.Errorf("it runs %q, want only %q", images, image))
 	}
-	// Leader election and metrics are optional by design, so only the operator's
-	// own permissions are required to be present.
-	manager := sources[0]
-	want, err := rulesFrom(manager)
-	if err != nil {
-		return err
+	known := map[string]bool{}
+	for _, src := range sources {
+		rules, err := rulesFrom(src)
+		if err != nil {
+			return err
+		}
+		for _, permission := range slices.Sorted(maps.Keys(permissions(src.kind, rules))) {
+			known[permission] = true
+			if !src.optional && !granted[permission] {
+				errs = append(errs, fmt.Errorf("it does not grant %q from %s; run 'make helm-rbac', "+
+					"and check that rbac.yaml still includes %q", permission, src.file, src.template))
+			}
+		}
 	}
-	for _, rule := range want {
-		if !slices.ContainsFunc(rules, func(got rbacv1.PolicyRule) bool { return reflect.DeepEqual(got, rule) }) {
-			encoded, _ := yaml.Marshal([]rbacv1.PolicyRule{rule})
-			errs = append(errs, fmt.Errorf("it does not grant this rule from %s:\n%s"+
-				"run 'make helm-rbac', and check that rbac.yaml still includes %q", manager.file, encoded, manager.template))
+	for _, permission := range slices.Sorted(maps.Keys(granted)) {
+		if !known[permission] {
+			errs = append(errs, fmt.Errorf("it grants %q, which no role in config/rbac does", permission))
 		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%s: %w", manifest, errors.Join(errs...))
 	}
 	return nil
+}
+
+// permissions takes rules apart into lines like "ClusterRole: get core/secrets". The
+// chart cuts them into other pieces than config/rbac, so whole rules never match.
+func permissions(role string, rules []rbacv1.PolicyRule) map[string]bool {
+	lines := map[string]bool{}
+	for _, rule := range rules {
+		names := []string{""} // any object
+		if len(rule.ResourceNames) > 0 {
+			names = rule.ResourceNames
+		}
+		for _, verb := range rule.Verbs {
+			for _, url := range rule.NonResourceURLs {
+				lines[role+": "+verb+" "+url] = true
+			}
+			for _, group := range rule.APIGroups {
+				for _, resource := range rule.Resources {
+					for _, name := range names {
+						line := fmt.Sprintf("%s: %s %s/%s %s", role, verb, cmp.Or(group, "core"), resource, name)
+						lines[strings.TrimSpace(line)] = true
+					}
+				}
+			}
+		}
+	}
+	return lines
 }
 
 // document is the part of a manifest this needs. Decoding into the API's own
@@ -316,8 +364,14 @@ func rulesFrom(src source) ([]rbacv1.PolicyRule, error) {
 	if found == nil {
 		return nil, fmt.Errorf("no %s named %q in %s", src.kind, src.name, src.file)
 	}
+	if src.takes != nil {
+		for i := range found {
+			found[i].Resources = slices.DeleteFunc(found[i].Resources, func(resource string) bool { return !src.takes(resource) })
+		}
+		found = slices.DeleteFunc(found, func(rule rbacv1.PolicyRule) bool { return len(rule.Resources) == 0 })
+	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("%s %s in %s has no rules", src.kind, src.name, src.file)
+		return nil, fmt.Errorf("%s %s in %s has no rules for %s", src.kind, src.name, src.file, src.template)
 	}
 	return found, nil
 }

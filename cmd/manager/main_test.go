@@ -1,10 +1,13 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -123,5 +126,36 @@ func TestCRDWatcherRestartsOnceTheKindIsServed(t *testing.T) {
 	case <-restarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not restart after the kind appeared")
+	}
+}
+
+// The operator receives nothing from outside these namespaces. Without a list for
+// Secrets they follow the one for everything else, which an empty list would undo.
+func TestCacheOptionsLimitTheNamespaces(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		watch, secrets  string
+		all, forSecrets []string // nil means that nothing is said
+	}{
+		{},
+		{watch: "web, certs", all: []string{"certs", "web"}},
+		{secrets: "certs", forSecrets: []string{"certs"}},
+		{watch: "web,certs", secrets: "certs", all: []string{"certs", "web"}, forSecrets: []string{"certs"}},
+	} {
+		got := cacheOptions(options{watchNamespaces: tc.watch, secretNamespaces: tc.secrets})
+		if namespaces := slices.Sorted(maps.Keys(got.DefaultNamespaces)); !slices.Equal(namespaces, tc.all) {
+			t.Errorf("%+v: the operator sees %q, want %q", tc, namespaces, tc.all)
+		}
+		for kind, config := range got.ByObject {
+			if _, ok := kind.(*corev1.Secret); !ok {
+				t.Errorf("%T has options of its own", kind)
+			}
+			if namespaces := slices.Sorted(maps.Keys(config.Namespaces)); !slices.Equal(namespaces, tc.forSecrets) {
+				t.Errorf("%+v: it sees Secrets in %q, want %q", tc, namespaces, tc.forSecrets)
+			}
+			if tc.forSecrets == nil && config.Namespaces != nil {
+				t.Errorf("%+v: an empty list, which means every namespace", tc)
+			}
+		}
 	}
 }

@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
+	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
 
 // dropFinalizer takes off the finalizer that versions before 0.2.0 set. It is
@@ -33,6 +36,23 @@ func dropFinalizer(ctx context.Context, c client.Client, obj client.Object) erro
 		return fmt.Errorf("removing the finalizer: %w", err)
 	}
 	return nil
+}
+
+// The settings that limit the operator to some namespaces.
+const (
+	settingWatchNamespaces  = "--watch-namespaces (watchNamespaces in the chart)"
+	settingSecretNamespaces = "--secret-namespaces (secretNamespaces in the chart)"
+)
+
+// requireNamespace refuses a namespace that a setting leaves out. An empty setting
+// leaves none out. Without this check the cache refuses it, with an error that looks
+// as if it were worth another try.
+func requireNamespace(allowed []string, namespace, setting string) error {
+	if len(allowed) == 0 || slices.Contains(allowed, namespace) {
+		return nil
+	}
+	return fmt.Errorf("%w: %q is not one of [%s], set with %s",
+		domain.ErrNamespaceNotWatched, namespace, strings.Join(allowed, ", "), setting)
 }
 
 // maxEventNote is how many bytes an event's note may have. The API server turns
