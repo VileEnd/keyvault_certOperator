@@ -50,6 +50,8 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 
 - **The operator's own.** Whoever may start a pod there can give it the operator's
   ServiceAccount, and with that all of its rights, in the cluster and in Azure.
-- **The `certificateNamespace` of a policy.** Whoever may create Secrets, Certificates or
-  sync resources there decides which names the certificates get, and so what they replace
-  in Key Vault.
+- **The `certificateNamespace` of a policy.** Whoever may write Secrets, Certificates or
+  sync resources there decides which certificate goes to Key Vault, with which private key
+  and under which name. That can replace what a listener serves. The operator cannot tell
+  such a resource from its own, and `azure.vaultOwnership: strict` protects only
+  certificates that it did not create.

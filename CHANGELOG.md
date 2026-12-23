@@ -6,6 +6,48 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.5.1
+
+It fixes what was still open, above all for zones with more than 100 hostnames and for
+policies that share a namespace.
+
+**New**
+
+- **A Secret name that cannot exist is refused at once**, for example `My-Secret` or
+  `other-namespace/my-secret` in a `KeyVaultCertificateSync`. Before, the resource waited
+  for ever. One that is in your cluster already stays there and says `SourceInvalid`. A
+  new cluster refuses the same file, so correct it.
+
+**Fixed**
+
+- **A full certificate keeps the names that are in use.** A certificate holds 100 names.
+  In a zone with more, a new hostname could push out one that a listener still uses, if
+  nothing routed that one at the moment or if it had got a zone of its own. Now the new one
+  waits in `status.skippedHosts` until the certificate renews. 0.4.0 fixed only a part of
+  this.
+- **Policies no longer take each other's names.** With zones like `foo.example.com` and
+  `foo-example.com`, the second policy never got a certificate. With `orphanPolicy: Prune`
+  it could also take over the name, and a listener got a certificate for other hostnames.
+  Now it gets a name of its own if both have the same `certificateNamespace`. If one of
+  your policies says that a certificate belongs to another policy, look at its
+  `status.applicationGateway.listeners` after the upgrade.
+- **A certificate that Key Vault refuses is `SourceInvalid`**, for example one with an RSA
+  key of 8192 bits. The message ends in Key Vault's own words. Before, the operator sent it
+  again every few minutes.
+
+**Changed**
+
+- The role no longer allows `get`, nor `patch` for a status, because no version uses them.
+  That does not hide any Secret, because `list` shows its content as well.
+  [`secretNamespaces`](docs/install.md#read-secrets-in-fewer-namespaces) does.
+- The Terraform example for AKS uses version 3 of the Helm provider. If you apply the
+  example itself and not a copy, run `terraform init -upgrade` once. The module is the same.
+- There are now [rules for contributions](CONTRIBUTING.md).
+
+**Before you go back to 0.5.0 or older**, look at `status.skippedHosts`. If a zone has more
+than 100 hostnames, the older version gives those that wait the places of names that
+nothing routes at the moment. Take these out of your listeners first.
+
 ## 0.5.0
 
 The operator gets by with fewer permissions.

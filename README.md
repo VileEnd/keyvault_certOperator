@@ -401,7 +401,9 @@ the name stays, whatever hostnames come or go. A new one is called `wildcard-x-c
 if it covers `*.x.com`, and otherwise after its first name in the alphabet.
 `foo.example.com` and `foo-example.com` lead to the same name, so the second one gets a
 few more characters at the end. That also works between policies with the same
-`certificateNamespace`, as soon as the first certificate is issued.
+`certificateNamespace`, as soon as the first certificate is issued. So give all policies
+for one vault the same namespace, and name each zone in only one of them. The same zone
+for a second vault needs a policy with another namespace.
 
 What a certificate is for is written on its `Certificate` and its sync resource, in the
 annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
