@@ -17,6 +17,7 @@ import (
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -61,6 +62,9 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
 	}
+	// OpenShift turns this on. A certificate then needs the permission to block the
+	// deletion of the policy that owns it.
+	env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatalf("starting envtest: %v", err)
@@ -249,19 +253,6 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("did not take over after the old pod had left")
 	}
-	// "kubectl describe lease" shows who led and since when.
-	eventually(t, func() error {
-		var events corev1.EventList
-		if err := admin.List(t.Context(), &events, client.InNamespace(namespace)); err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(events.Items, func(event corev1.Event) bool {
-			return event.InvolvedObject.Kind == "Lease" && event.Reason == "LeaderElection"
-		}) {
-			return errors.New("no event says that the new pod leads")
-		}
-		return nil
-	})
 	doesItsWork(t, admin, create)
 	complete.stop()
 	if name := holder(); name != "" {
@@ -302,7 +293,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 }
 
 // doesItsWork checks what an operator can do with the roles and the flags it has, and
-// that includes deleting what it has made.
+// that includes changing and deleting what it has made.
 func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) {
 	t.Helper()
 	const namespace = "default"
@@ -322,7 +313,8 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 			ObjectMeta: metav1.ObjectMeta{Name: "for-" + vault},
 			Spec: v1alpha1.WildcardCertificatePolicySpec{
 				Zones: []string{"gateway.com", "route.com"}, MaxCertificates: 5, OrphanPolicy: v1alpha1.OrphanPrune,
-				IssuerRef: v1alpha1.IssuerReference{Name: "any"}, CertificateNamespace: namespace, KeyVault: v1alpha1.KeyVaultSpec{Name: vault},
+				SyncPolicy: &v1alpha1.SyncPolicySpec{ResyncInterval: "1h"},
+				IssuerRef:  v1alpha1.IssuerReference{Name: "any"}, CertificateNamespace: namespace, KeyVault: v1alpha1.KeyVaultSpec{Name: vault},
 			},
 		}
 	}
@@ -336,10 +328,10 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 			}
 			var got []string
 			for _, certificate := range certificates.Items {
-				got = append(got, "Certificate "+certificate.Name)
+				got = append(got, "Certificate "+certificate.Name+" from "+certificate.Spec.IssuerRef.Name)
 			}
 			for _, sync := range syncs.Items {
-				got = append(got, "sync "+sync.Name)
+				got = append(got, "sync "+sync.Name+" every "+sync.Spec.SyncPolicy.ResyncInterval)
 			}
 			if !slices.Equal(got, want) {
 				return fmt.Errorf("there are %q, want %q", got, want)
@@ -349,15 +341,17 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	}
 	policy := policyFor("my-vault")
 	create(policy)
-	generated("Certificate wildcard-gateway-com", "Certificate wildcard-route-com", "sync wildcard-gateway-com", "sync wildcard-route-com")
+	generated("Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
+		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h")
 	eventually(t, func() error {
 		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
 			return err
 		}
 		policy.Spec.Zones = []string{"gateway.com"}
+		policy.Spec.IssuerRef.Name, policy.Spec.SyncPolicy.ResyncInterval = "another", "2h"
 		return admin.Update(t.Context(), policy)
 	})
-	generated("Certificate wildcard-gateway-com", "sync wildcard-gateway-com")
+	generated("Certificate wildcard-gateway-com from another", "sync wildcard-gateway-com every 2h")
 
 	// Both controllers know the vaults and the cloud from the flags. In another cloud,
 	// my-vault would have an address that is not on the list.
@@ -373,6 +367,16 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	create(forbidden)
 	says(t, admin, elsewhere, &elsewhere.Status.Conditions, "https://another-vault.vault.azure.cn")
 	says(t, admin, forbidden, &forbidden.Status.Conditions, "https://another-vault.vault.azure.cn")
+	eventually(t, func() error {
+		var events eventsv1.EventList
+		if err := admin.List(t.Context(), &events, client.InNamespace(namespace)); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(events.Items, func(event eventsv1.Event) bool { return event.Regarding.Name == forbidden.Name }) {
+			return fmt.Errorf("no event says what is wrong with %s", forbidden.Name)
+		}
+		return nil
+	})
 }
 
 // says waits until the Ready condition of a resource has this in its reason or message.

@@ -238,23 +238,27 @@ func generateCRDs(out string) error {
 }
 
 // check asserts what nothing else notices before somebody installs a manifest:
-// that it grants what config/rbac says and no more, that its CRDs outlive the
-// operator, and that it runs the image it was released with.
+// that it grants what config/rbac says and no more, and only to the operator, that
+// its CRDs outlive the operator, and that it runs the image it was released with.
 //
 // It reads the finished manifest, because every one of these can go wrong while
 // the generated files are up to date: a template loses its include, a kustomize
 // overlay its annotation, and the image name is only put together at the end.
 func check(manifest, image string) error {
 	var (
-		images []string
-		crds   int
-		errs   []error
+		images   []string
+		crds     int
+		errs     []error
+		bindings []document
 	)
-	granted := map[string]bool{}
+	granted, inside := map[string]bool{}, map[string]bool{}
 	err := eachDocument(manifest, func(doc document) bool {
+		inside[doc.Kind+" "+doc.Metadata.Name] = true
 		switch doc.Kind {
 		case "ClusterRole", "Role":
 			maps.Copy(granted, permissions(doc.Kind, doc.Rules))
+		case "ClusterRoleBinding", "RoleBinding":
+			bindings = append(bindings, doc)
 		case "Deployment":
 			pod := doc.Spec.Template.Spec
 			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -280,6 +284,17 @@ func check(manifest, image string) error {
 	}
 	if !slices.Equal(images, []string{image}) {
 		errs = append(errs, fmt.Errorf("it runs %q, want only %q", images, image))
+	}
+	// The roles say what may be done. This is about who may do it.
+	for _, binding := range bindings {
+		if role := binding.RoleRef.Kind + " " + binding.RoleRef.Name; !inside[role] {
+			errs = append(errs, fmt.Errorf("%s %s grants %s, which is not in the manifest", binding.Kind, binding.Metadata.Name, role))
+		}
+		for _, subject := range binding.Subjects {
+			if who := subject.Kind + " " + subject.Name; subject.Kind != "ServiceAccount" || !inside[who] {
+				errs = append(errs, fmt.Errorf("%s %s is for %s, want only its ServiceAccount", binding.Kind, binding.Metadata.Name, who))
+			}
+		}
 	}
 	known := map[string]bool{}
 	for _, src := range sources {
@@ -341,8 +356,10 @@ type document struct {
 		Name        string            `json:"name"`
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
-	Rules []rbacv1.PolicyRule `json:"rules"`
-	Spec  struct {
+	Rules    []rbacv1.PolicyRule `json:"rules"`
+	RoleRef  rbacv1.RoleRef      `json:"roleRef"`
+	Subjects []rbacv1.Subject    `json:"subjects"`
+	Spec     struct {
 		Template corev1.PodTemplateSpec `json:"template"`
 	} `json:"spec"`
 }
@@ -402,8 +419,7 @@ func eachDocument(path string, visit func(document) bool) error {
 			continue
 		}
 
-		// Deliberately not strict: these files also hold the binding
-		// documents, whose fields this struct does not model.
+		// Deliberately not strict: this struct has only the fields that are needed here.
 		var doc document
 		if err := yaml.Unmarshal(raw, &doc); err != nil {
 			return fmt.Errorf("decoding a document in %s: %w", path, err)

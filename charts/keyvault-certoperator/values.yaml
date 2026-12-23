@@ -83,7 +83,8 @@ watchNamespaces: []
 #
 # List the certificateNamespace of every policy and the namespace of every
 # KeyVaultCertificateSync that you write yourself. What is missing here is not
-# synced, and its status says so. The namespaces have to exist.
+# synced, and its status says so. The namespaces have to exist. Take one out of this
+# list before you delete it, or the operator does not start any more.
 #
 #   secretNamespaces: ["cert-system"]
 secretNamespaces: []

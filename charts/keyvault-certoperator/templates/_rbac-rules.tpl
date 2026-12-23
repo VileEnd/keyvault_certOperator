@@ -142,11 +142,4 @@ from is what let the chart fall behind the operator once already.
   - leases
   verbs:
   - create
-- apiGroups:
-  - ""
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
 {{- end }}

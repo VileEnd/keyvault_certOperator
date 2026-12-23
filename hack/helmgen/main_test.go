@@ -44,7 +44,8 @@ func TestCheck(t *testing.T) {
 		return "---\n" + string(content)
 	}
 	role, leader := read("role.yaml"), read("leader_election_role.yaml")
-	good := role + leader + deployment + helmCRD + fluxCRD
+	bound := read("service_account.yaml") + read("role_binding.yaml")
+	good := role + leader + bound + deployment + helmCRD + fluxCRD
 
 	tests := []struct {
 		name     string
@@ -66,6 +67,10 @@ func TestCheck(t *testing.T) {
 			want: `it grants "ClusterRole: get core/configmaps"`,
 		},
 		{
+			name: "every URL", manifest: strings.Replace(good, "\nrules:\n", "\nrules:\n- nonResourceURLs:\n  - '*'\n"+readOnly, 1),
+			want: `it grants "ClusterRole: get *"`,
+		},
+		{
 			name: "every lease instead of one", manifest: strings.Replace(good, `  resourceNames: ["keyvault-certoperator.certsync.vileend.io"]`+"\n", "", 1),
 			want: `it grants "Role: update coordination.k8s.io/leases"`,
 		},
@@ -75,6 +80,14 @@ func TestCheck(t *testing.T) {
 			want:     `it grants "ClusterRole: create coordination.k8s.io/leases"`,
 		},
 		{name: "no roles", manifest: deployment + helmCRD + fluxCRD, want: `does not grant "ClusterRole: get core/secrets"`},
+		{
+			name: "a role from elsewhere", manifest: strings.Replace(good, "  name: manager-role\nsubjects:", "  name: cluster-admin\nsubjects:", 1),
+			want: "ClusterRoleBinding manager-rolebinding grants ClusterRole cluster-admin",
+		},
+		{
+			name: "everybody instead of the operator", manifest: strings.Replace(good, bound, strings.Replace(bound, "- kind: ServiceAccount\n  name: controller-manager\n", "- kind: Group\n  name: system:serviceaccounts\n", 1), 1),
+			want: "ClusterRoleBinding manager-rolebinding is for Group system:serviceaccounts",
+		},
 		{name: "another tag", manifest: strings.Replace(good, ":1.2.3", ":v1.2.3", 1), want: `it runs ["registry.example/operator:v1.2.3"]`},
 		{name: "one more image", manifest: good + strings.Replace(deployment, testImage, "other", 1), want: `"other"`},
 		{name: "no image", manifest: role + helmCRD + fluxCRD, want: "it runs []"},

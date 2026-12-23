@@ -156,7 +156,9 @@ kubectl get kvcs -A
 ```
 
 - **They have to exist** before you install or upgrade the chart. If one does not, Helm
-  names it and changes nothing.
+  names it and changes nothing. To find out, it has to be allowed to read namespaces.
+- **Take a namespace out of the list before you delete it.** Otherwise the operator does
+  not start any more after its next restart, and nothing at all is synced.
 - **What you leave out is not synced any more.** Its status says `ConfigInvalid`, and
   what is in Key Vault stays as it is.
 - With kustomize, add `--secret-namespaces=cert-system` the way `--allowed-vaults` is
@@ -207,8 +209,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-So far there is for every step from 0.4.0 down to 0.1.x, so go back one version at a
-time.
+So far there is for every version, so go back one at a time.
 
 ## Check afterwards
 
@@ -288,7 +289,8 @@ namespace there first.
 
 5. When the new policy says `True` under `CERTS READY`, delete the old one. Its
    Certificates and sync resources go with it. Its Secrets and everything in Key Vault
-   stay.
+   stay. If you delete the old namespace as well, take it out of `secretNamespaces`
+   first.
 
 **With `force: true` in your Flux Kustomization, do not even try to edit the field.**
 Flux answers a refused change by deleting the policy and creating it again. The old

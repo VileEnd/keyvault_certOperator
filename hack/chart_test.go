@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,11 +9,13 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -258,8 +261,14 @@ func TestChartRoleForTheMetrics(t *testing.T) {
 	want := []rbacv1.PolicyRule{{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}
 
 	withEachHelm(t, func(t *testing.T, helm string) {
-		if strings.Contains(render(t, helm, chart, monitoring...), name) {
+		usual := render(t, helm, chart, monitoring...)
+		if strings.Contains(usual, name) {
 			t.Errorf("the chart makes the role %s, and nobody asked for it", name)
+		}
+		for _, question := range []string{"tokenreviews", "subjectaccessreviews"} {
+			if !strings.Contains(usual, "- "+question+"\n") {
+				t.Errorf("without %s the operator cannot find out who scrapes, and turns everybody away", question)
+			}
 		}
 
 		var rules []rbacv1.PolicyRule
@@ -273,6 +282,66 @@ func TestChartRoleForTheMetrics(t *testing.T) {
 		}
 		if !reflect.DeepEqual(rules, want) {
 			t.Errorf("the role %s has the rules %v, want %v", name, rules, want)
+		}
+	})
+}
+
+// Kubernetes lets nobody grant what they may not do themselves. Somebody may upgrade the
+// chart with an account that has just the rights an older chart asked for, so a new right
+// needs a value that asks for it.
+func TestChartGrantsNothingNew(t *testing.T) {
+	content, err := os.ReadFile("testdata/roles-v0.1.3.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := documents(t, string(content))
+
+	withEachHelm(t, func(t *testing.T, helm string) {
+		for _, role := range documents(t, render(t, helm, chart, monitoring...)) {
+			for _, rule := range role.Rules {
+				for _, verb := range rule.Verbs {
+					for _, group := range rule.APIGroups {
+						for _, resource := range rule.Resources {
+							if !slices.ContainsFunc(old, func(had document) bool {
+								return (had.Kind == role.Kind || had.Kind == "ClusterRole") &&
+									slices.ContainsFunc(had.Rules, func(rule rbacv1.PolicyRule) bool {
+										return slices.Contains(rule.Verbs, verb) &&
+											slices.Contains(rule.APIGroups, group) && slices.Contains(rule.Resources, resource)
+									})
+							}) {
+								t.Errorf("%s %s allows to %s %s/%s, and older charts did not", role.Kind, role.Metadata.Name, verb, group, resource)
+							}
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
+// Somebody may bring a ServiceAccount of their own. Then the operator runs as this one,
+// and every right has to go to it.
+func TestChartWithAnotherServiceAccount(t *testing.T) {
+	want := []string{
+		"ClusterRoleBinding /ci-keyvault-certoperator: default/mine",
+		"RoleBinding default/ci-keyvault-certoperator-leader-election: default/mine",
+		"RoleBinding certs/ci-keyvault-certoperator-secrets: default/mine",
+		"Deployment default/ci-keyvault-certoperator: default/mine",
+	}
+	withEachHelm(t, func(t *testing.T, helm string) {
+		var got []string
+		for _, doc := range documents(t, render(t, helm, chart,
+			"serviceAccount.create=false", "serviceAccount.name=mine", "secretNamespaces={certs}")) {
+			about := doc.Kind + " " + doc.Metadata.Namespace + "/" + doc.Metadata.Name + ": "
+			for _, subject := range doc.Subjects {
+				got = append(got, about+subject.Namespace+"/"+subject.Name)
+			}
+			if doc.Kind == "Deployment" {
+				got = append(got, about+doc.Metadata.Namespace+"/"+doc.Spec.Template.Spec.ServiceAccountName)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("who may do something, and who does it:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
 }
@@ -297,9 +366,13 @@ func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
 							}
 							continue
 						}
+						where := strconv.Quote(role.Metadata.Namespace)
+						if role.Kind == "ClusterRole" {
+							where = "every namespace"
+						}
 						for _, subject := range binding.Subjects {
-							secrets = append(secrets, fmt.Sprintf("%s %s/%s: %v %v in %q",
-								subject.Kind, subject.Namespace, subject.Name, rule.Verbs, rule.Resources, role.Metadata.Namespace))
+							secrets = append(secrets, fmt.Sprintf("%s %s/%s: %v %v in %s",
+								subject.Kind, subject.Namespace, subject.Name, rule.Verbs, rule.Resources, where))
 						}
 					}
 				}
@@ -311,7 +384,7 @@ func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
 		limited := render(t, helm, chart, "secretNamespaces={certs,web,certs}")
 		const may = "ServiceAccount default/ci-keyvault-certoperator: [get list watch] [secrets] in "
 		secrets, others := rights(everywhere)
-		if want := []string{may + `""`}; !slices.Equal(secrets, want) {
+		if want := []string{may + "every namespace"}; !slices.Equal(secrets, want) {
 			t.Errorf("by default: %q, want %q", secrets, want)
 		}
 		limitedSecrets, limitedOthers := rights(limited)
@@ -320,6 +393,10 @@ func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
 		}
 		if len(others) == 0 || !reflect.DeepEqual(others, limitedOthers) {
 			t.Errorf("with secretNamespaces, the other rules are\n%v\nwant\n%v", limitedOthers, others)
+		}
+		// This is how one empties a list on the command line, and Helm makes [""] of it.
+		if blank, _ := rights(render(t, helm, chart, "secretNamespaces={}")); !slices.Equal(blank, secrets) {
+			t.Errorf("with an empty list: %q, want %q", blank, secrets)
 		}
 		if flag := "- --secret-namespaces=certs,web,certs"; !slices.Contains(missing(limited, everywhere), flag) {
 			t.Errorf("the operator does not get %q", flag)
@@ -347,6 +424,11 @@ func TestChartChangesNothingWhileASecretNamespaceIsMissing(t *testing.T) {
 	})
 	admin, err := client.New(cfg, client.Options{})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Nobody finishes the deletion of a namespace here, so this one stays half-way.
+	leaving := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "leaving"}}
+	if err := errors.Join(admin.Create(t.Context(), leaving), admin.Delete(t.Context(), leaving)); err != nil {
 		t.Fatal(err)
 	}
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
@@ -380,8 +462,10 @@ func TestChartChangesNothingWhileASecretNamespaceIsMissing(t *testing.T) {
 			t.Fatalf("without a limit: %v\n%s", err, out)
 		}
 		before := role()
-		if out, err := upgrade("secretNamespaces={kube-system,missing}"); err == nil || !strings.Contains(out, `there is no namespace "missing"`) {
-			t.Errorf("with a namespace that is missing: %v, want it to say so\n%s", err, out)
+		for _, name := range []string{"missing", "leaving"} {
+			if out, err := upgrade("secretNamespaces={kube-system," + name + "}"); err == nil || !strings.Contains(out, fmt.Sprintf("there is no namespace %q", name)) {
+				t.Errorf("with the namespace %q: %v, want it to say that there is none\n%s", name, err, out)
+			}
 		}
 		if after := role(); after.ResourceVersion != before.ResourceVersion {
 			t.Errorf("the rules are now\n%v\nand were\n%v", after.Rules, before.Rules)

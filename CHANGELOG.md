@@ -25,10 +25,10 @@ The operator gets by with fewer permissions.
   restarts the operator. Before, it went on with the old identity until something else
   restarted it.
 
-**Fixed**
-
-- The operator can record which pod leads. `kubectl describe lease` shows it, and the
-  log no longer says that this event was refused.
+**Before you go back to 0.4.0 or older** with kustomize, take `--secret-namespaces` out
+again if you have added it, and undo your changes to the roles. The older program does
+not know the flag and does not start. An older chart ignores `secretNamespaces` and
+allows every Secret again.
 
 ## 0.4.0
 

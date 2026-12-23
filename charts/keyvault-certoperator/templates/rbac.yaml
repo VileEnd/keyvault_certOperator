@@ -1,13 +1,16 @@
+{{- /* "--set secretNamespaces={}" is meant to empty the list, but leaves a blank name in it. */}}
+{{- $secretNamespaces := .Values.secretNamespaces | default list | compact | uniq }}
 {{- /*
 Helm changes the ClusterRole first and only then finds out that there is no namespace for
 one of the Roles below. The operator that still runs would see no Secret any more. So this
 looks before anything changes, unless there is no cluster to ask, as in "helm template".
 The namespace of the release may not exist yet, because Helm creates it after this.
 */}}
-{{- if and .Values.secretNamespaces (lookup "v1" "Namespace" "" "kube-system") }}
-{{- range without .Values.secretNamespaces .Release.Namespace }}
-{{- if not (lookup "v1" "Namespace" "" (toString .)) }}
-{{- fail (printf "secretNamespaces: there is no namespace %q. Create it first, or correct the name" (toString .)) }}
+{{- if and $secretNamespaces (lookup "v1" "Namespace" "" "kube-system") }}
+{{- range without $secretNamespaces .Release.Namespace }}
+{{- $found := lookup "v1" "Namespace" "" (toString .) }}
+{{- if or (not $found) (dig "metadata" "deletionTimestamp" "" $found) }}
+{{- fail (printf "secretNamespaces: there is no namespace %q, or it is being deleted. Create it first, or correct the name" (toString .)) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -29,7 +32,7 @@ metadata:
 # resources are writable.
 rules:
 {{- include "keyvault-certoperator.managerRules" . | nindent 0 }}
-{{- if not .Values.secretNamespaces }}
+{{- if not $secretNamespaces }}
 {{- include "keyvault-certoperator.secretRules" . | nindent 0 }}
 {{- end }}
 {{- if (.Values.metrics).enabled }}
@@ -78,8 +81,7 @@ subjects:
   name: {{ include "keyvault-certoperator.serviceAccountName" . }}
   namespace: {{ .Release.Namespace }}
 {{- end }}
-{{- with .Values.secretNamespaces }}
-{{- range uniq . }}
+{{- range $secretNamespaces }}
 ---
 # Instead of a rule in the ClusterRole above.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -107,5 +109,4 @@ subjects:
 - kind: ServiceAccount
   name: {{ include "keyvault-certoperator.serviceAccountName" $ }}
   namespace: {{ $.Release.Namespace }}
-{{- end }}
 {{- end }}

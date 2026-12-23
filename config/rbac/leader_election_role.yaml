@@ -13,11 +13,6 @@ rules:
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
   verbs: ["create"]
-# Who leads is recorded with the old events API. The rest uses events.k8s.io, which
-# the ClusterRole allows.
-- apiGroups: [""]
-  resources: ["events"]
-  verbs: ["create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
