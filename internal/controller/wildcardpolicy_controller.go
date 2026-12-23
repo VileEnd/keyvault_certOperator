@@ -390,7 +390,7 @@ func listErrors(errs []error) string {
 // when it can be trusted. While it cannot, nothing is taken away because of it:
 // no certificate, no name on one, and no listener from the list in status.
 //
-// Both cases refuse rather than trying to tell apart states that genuinely look
+// All cases refuse rather than trying to tell apart states that genuinely look
 // identical from inside the operator.
 func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState,
@@ -401,9 +401,19 @@ func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	// and one of them costs every issued certificate.
 	if len(state.Certificates) == 0 && len(state.Orphans) > 0 {
 		return "the discovery pass planned no certificates at all, which cannot be told apart " +
-			"from a misconfiguration; set issueZoneWildcards to make the plan independent of discovery"
+			"from a misconfiguration; set issueZoneWildcards to plan the wildcard of every zone without discovery"
+	}
+	// The same, but with issueZoneWildcards, which plans no other name.
+	if len(state.DiscoveredHosts) == 0 && missesNames(state) {
+		return "the discovery pass found no hostnames at all, which cannot be told apart from a misconfiguration"
 	}
 	return r.missingSource(policy)
+}
+
+// missesNames reports whether the plan lacks a name that a hostname could bring back.
+func missesNames(state app.DesiredState) bool {
+	return slices.ContainsFunc(state.Orphans, func(orphan domain.Orphan) bool { return !orphan.ZoneGone }) ||
+		slices.ContainsFunc(state.Certificates, func(cert app.DesiredCertificate) bool { return len(cert.KeptNames) > 0 })
 }
 
 // missingSource names a source the policy asked for but which the operator could
@@ -438,7 +448,7 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 		setTrue(&policy.Status.Conditions, v1alpha1.ConditionDiscovered, ReasonSynced, found(state), policy.Generation)
 	} else {
 		setFalse(&policy.Status.Conditions, v1alpha1.ConditionDiscovered, ReasonDiscoveryIncomplete,
-			found(state)+"; "+doubt+". The certificates and listeners listed in this status stay as they were",
+			found(state)+"; "+doubt+". Until that is solved, nothing that is in Key Vault leaves the lists in this status",
 			policy.Generation)
 	}
 

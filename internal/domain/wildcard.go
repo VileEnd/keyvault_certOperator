@@ -280,7 +280,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 
 	plan.Certificates = certs
-	plan.Orphans = findOrphans(certs, in.Existing, routed)
+	plan.Orphans = findOrphans(certs, in.Existing, zones, routed)
 	sortSkipped(plan.Skipped)
 	return plan, nil
 }
