@@ -1,15 +1,62 @@
 package main
 
 import (
+	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 )
+
+// The Kubernetes client logs what the API server answers, if the level is high enough.
+func TestNoLogLevelShowsAPrivateKey(t *testing.T) {
+	t.Parallel()
+	const key = "cHJpdmF0ZSBrZXk="
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"kind":"Secret","apiVersion":"v1","data":{"tls.key":"`+key+`"}}`)
+	}))
+	defer server.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, level := range []string{"7", "8", "10", "300"} {
+		var out strings.Builder
+		flags := flag.NewFlagSet("", flag.ContinueOnError)
+		options := zap.Options{DestWriter: &out}
+		options.BindFlags(flags)
+		if err := flags.Parse([]string{"--zap-log-level=" + level}); err != nil {
+			t.Fatal(err)
+		}
+		limitLogLevel(flags)
+
+		log := zap.New(zap.UseFlagOptions(&options))
+		if _, err := client.CoreV1().Secrets("certs").Get(logf.IntoContext(t.Context(), log), "tls", metav1.GetOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), key) {
+			t.Errorf("level %s logs the private key:\n%s", level, &out)
+		}
+		if !log.V(7).Enabled() {
+			t.Errorf("level %s logs less than level 7", level)
+		}
+	}
+}
 
 func TestParseAllowedVaultsResolvesAgainstTheOperatorsCloud(t *testing.T) {
 	t.Parallel()

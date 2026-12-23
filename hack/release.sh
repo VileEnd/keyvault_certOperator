@@ -153,6 +153,9 @@ publish() {
   tagged="$(tag_commit)"
   [[ "${tagged:-$COMMIT}" == "$COMMIT" ]] || stop "$TAG points to $tagged, not to $COMMIT."
 
+  # The job that signs can be missing: GitHub goes on after one that ran out of time.
+  retry signed "$DIGEST" || stop "$IMAGE@$DIGEST is not signed for $COMMIT."
+
   login docker
   login bin/helm registry
 
@@ -211,13 +214,12 @@ the automatic tests talk to a stand-in for Key Vault and not to Azure.
 EOF
 }
 
-# Runs without a login, like most users. Only gh needs a token to read signatures.
+# Runs without a login, like most users.
 verify() {
   local flags
   [[ "$(tag_commit)" == "$COMMIT" ]] || stop "$TAG does not point to $COMMIT."
 
   check_names
-  signed "$DIGEST" || stop "$IMAGE@$DIGEST is not signed for $COMMIT."
   docker run --rm "$IMAGE:$VERSION" --help
 
   # dist/ holds the files that were checked before anything was published.

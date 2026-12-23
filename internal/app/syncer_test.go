@@ -524,6 +524,19 @@ func TestSyncDerivesTheVaultNameFromTheCertificateSANs(t *testing.T) {
 
 // A hostname more on the certificate used to move it to another name in Key
 // Vault. The listener stayed behind on the old one, which nobody renewed.
+// With a certificateName it was the Secret's fault already.
+func TestSyncBlamesTheSecretForACertificateWithoutNames(t *testing.T) {
+	t.Parallel()
+	req := request()
+	for _, name := range []string{req.Vault.CertificateName, ""} {
+		req.Vault.CertificateName = name
+		_, err := newSyncer(&fakeSource{bundle: newBundle(t)}, &fakeVault{}, &fakeEncoder{}).Sync(t.Context(), req)
+		if !errors.Is(err, domain.ErrNoDNSNames) {
+			t.Errorf("with certificateName %q: %v, want %v", name, err, domain.ErrNoDNSNames)
+		}
+	}
+}
+
 func TestSyncKeepsTheDerivedVaultName(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

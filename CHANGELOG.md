@@ -45,7 +45,7 @@ with `Prune` it deletes the one that your listener uses.
 It tells you when something is wrong, and where to look.
 
 **Do you use the chart's alerts?** If something is broken already, the first ones fire
-about six minutes after the upgrade, and the last ones after about half an hour.
+about six minutes after the upgrade, and the last ones after about an hour.
 
 **New**
 
@@ -66,7 +66,7 @@ about six minutes after the upgrade, and the last ones after about half an hour.
     cluster. Only one active cluster may write a certificate name in a vault.
   - `OwnedByAnotherSource`: the certificate matches, but it belongs to another Secret, so
     the next renewal will be refused.
-  - `IncompleteChain`: the issuer of the certificate is not in the Secret.
+  - `IncompleteChain`: the issuer of the certificate is not in `tls.crt`.
   - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
 - **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
   `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
@@ -74,15 +74,17 @@ about six minutes after the upgrade, and the last ones after about half an hour.
   for it. [All alerts](README.md#monitoring).
 - **Three new metrics** for them: since when something is not ready, since when a
   certificate is missing, and how many hostnames in your zones have none.
-- With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
-  metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
-  with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
-  it changes anything. Delete yours and upgrade again: a binding to it stays, and works
-  with the new one. Flux takes yours over by itself. If you install with an account that
-  is not cluster admin, it needs `get` on `/metrics` as well.
-- Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
-  Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
-  its token from a file, and `logging.level`.
+- Four chart values: `metrics.readerRole.create` for a ClusterRole that
+  [a scraper with a 403](README.md#monitoring) needs, `metrics.serviceMonitor.apiVersion`
+  for the Prometheus that Azure Monitor runs in AKS, `metrics.serviceMonitor.authorization`
+  for one that must not read its token from a file, and `logging.level`.
+
+**Fixed: security**
+
+- **No log level shows a private key.** From `--zap-log-level=8` on, the operator could
+  write whole Secrets into its log. The flag now stops at 7. The chart had no value for
+  it, so this only concerns you if you patched it into the Deployment. If you did, renew
+  the certificates with new keys.
 
 **Fixed: status**
 
@@ -90,10 +92,10 @@ about six minutes after the upgrade, and the last ones after about half an hour.
   of time could not write its result either.
 - **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
   certificate.
-- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+- **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
   type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
   the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
-  does not take.
+  does not take. A certificate without DNS names was `ConfigInvalid`.
 - **Without a client ID the operator does not start.** With an empty one, or with the
   zeros that `install.yaml` comes with, it said that it is ready and failed at every
   sync. The message names what to check.
@@ -139,8 +141,8 @@ about six minutes after the upgrade, and the last ones after about half an hour.
 
 **Changed**
 
-- A `vaultURL` that no vault can have is `ConfigInvalid` at once. Before, the operator
-  tried it again and again. A user name in the URL is refused as well.
+- A `vaultURL` that no vault can have is `ConfigInvalid` at once, and a policy with one
+  orders no certificates. Before, the operator tried it again and again.
 - The event about a mistake in a policy has the reason `ConfigInvalid`, like its
   condition. It was `DiscoveryFailed`.
 
@@ -154,7 +156,8 @@ One bad entry no longer harms the others.
   was taken off the certificate at once, so the certificate was issued again, and the
   listener that served the name got one without it. A name now stays until the next
   renewal, and longer if something still routes it. The new status field `keptNames`
-  shows such names.
+  shows such names. They never cost you the certificate: if it cannot be renewed, they
+  leave it in time.
 - **A hostname that the CA refuses no longer blocks its zone.** The zone's
   certificate could not be renewed any more, and the policy still said Ready. Names
   that every public CA refuses are now skipped and listed in `status.skippedHosts`.
@@ -209,11 +212,18 @@ One bad entry no longer harms the others.
   identity, and for using the module more than once.
 - **The Terraform module needs `azurerm` 4.65.0 or newer.** It changes nothing that
   it already created.
+- **The example `terraform/examples/aks` uses the import-only role.** If you applied
+  an older copy of it, [create the role first](terraform/README.md#which-role), or
+  leave `use_import_only_role` out.
 
 **Before you go back to 0.1.x**
 
-Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
-stops when it reads one.
+- Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
+  stops when it reads one.
+- Set `keyVault.certificateName` in every sync that has none, to the name in its
+  `status.certificateName`. Version 0.1.x takes the first hostname of the certificate
+  instead. If that has changed since, it imports under another name, and the listener
+  no longer gets renewals.
 
 ## 0.1.4
 

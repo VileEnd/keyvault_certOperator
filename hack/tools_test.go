@@ -65,7 +65,7 @@ func TestANewVersionReplacesTheTool(t *testing.T) {
 				t.Helper()
 				cmd := exec.Command("make", tc.tool)
 				cmd.Dir = dir
-				cmd.Env = append(withStubs(programs), "MAKEFLAGS=")
+				cmd.Env = withStubs(programs)
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("make %s: %v\n%s", tc.tool, err, out)
 				}

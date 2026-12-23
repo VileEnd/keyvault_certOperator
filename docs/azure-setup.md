@@ -500,7 +500,7 @@ at every pass until it is gone. Only `DisabledInVault` sets `Ready` to False.
 | `ReplacedDisabledVersion` | The version in Key Vault was disabled. An import replaced it with a new, enabled one. | Nothing, if it was a mistake. If somebody disabled it on purpose, disable the new version as well. |
 | `ReplacedInVault` | Somebody else replaced the certificate since the last sync, most likely a second cluster. The operator imported its own again. | Let [only one cluster](#one-cluster-for-each-certificate-name) write the name. |
 | `OwnedByAnotherSource` | The certificate matches, but it belongs to another Secret. Under `vaultOwnership: strict`, this is also said of one that the operator never imported. The next renewal will be refused. | The same as for [VaultCertificateNotOwned](#a-resource-reports-vaultcertificatenotowned), but before anything expires: run the command at the end of the message, or give the resource a `certificateName` of its own. |
-| `IncompleteChain` | The issuer of the certificate is not in the Secret. Clients that do not know it refuse the connection. | If it is an intermediate, add its certificate to `tls.crt`, below the first one. If it is a root that your clients trust, nothing. |
+| `IncompleteChain` | The issuer of the certificate is not in `tls.crt`. Clients that do not know it refuse the connection. | If it is an intermediate, add its certificate there, below the first one. If it is a root that your clients trust, nothing. |
 | `ExpiryRegression` | The Secret holds a certificate that expires before the one in Key Vault. It was imported all the same. | Find out what wrote the Secret, for example a restored backup. |
 
 ### Imports fail with 403 and the role assignment looks correct

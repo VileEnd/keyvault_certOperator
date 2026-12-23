@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -208,5 +209,28 @@ func TestASyncRefusesAnAddressThatNoVaultHas(t *testing.T) {
 	}
 	if vault.reads != 0 {
 		t.Errorf("Key Vault was asked %d times, want never", vault.reads)
+	}
+}
+
+// Its syncs could only ever fail, so no certificate may be ordered for them.
+func TestAPolicyRefusesAnAddressThatNoVaultHas(t *testing.T) {
+	t.Parallel()
+	policy := testPolicy("x.com")
+	policy.Spec.KeyVault = v1alpha1.KeyVaultSpec{VaultURL: "https://my-vault.westeurope.vault.azure.net"}
+	c := newCluster(t, interceptor.Funcs{}, policy, routes("www.x.com"))
+
+	got, _, err := c.pass(t)
+	if err != nil {
+		t.Errorf("Reconcile: %v, want no retry", err)
+	}
+	if condition := ready(got); condition.Status != metav1.ConditionFalse || condition.Reason != ReasonConfigInvalid {
+		t.Errorf("Ready = %+v, want False because of %s", condition, ReasonConfigInvalid)
+	}
+	var certificates cmapi.CertificateList
+	if err := c.List(t.Context(), &certificates); err != nil {
+		t.Fatal(err)
+	}
+	if len(certificates.Items) != 0 {
+		t.Errorf("%d certificate(s) ordered, want none", len(certificates.Items))
 	}
 }

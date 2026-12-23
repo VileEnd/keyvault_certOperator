@@ -18,7 +18,8 @@ name="${0##*/}"
 # Every line of "late" is a program that gets a "not found" once, for something that the
 # registry has already accepted.
 late() {
-  [ "$(head -n 1 late)" = "$name" ] && tail -n +2 late > rest && mv rest late
+  [ "$(head -n 1 late)" = "$name" ] && tail -n +2 late > rest && mv rest late &&
+    echo "$name: not found" >&2
 }
 case "$name $*" in
   "make -s print-IMAGE") echo ghcr.io/o/operator ;;
@@ -47,16 +48,17 @@ case "$name $*" in
     cp build.json "$2" ;;
   "docker buildx imagetools create "*)
     echo "$name $*" >> calls
+    if late; then exit 1; fi
     cp built "registry/o_operator:${5##*:}" ;;
   "docker run "*) echo "$name $*" >> calls ;;
   "helm template "*) cat published/chart.yaml ;;
   "helm push "*)
     echo "$name $*" >> calls
-    if late; then echo "the chart was not found" >&2; exit 1; fi ;;
+    if late; then exit 1; fi ;;
   "sleep "*) ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
-  "gh attestation verify "*) echo "$*" | cmp - signature ;;
+  "gh attestation verify "*) ! late && echo "$*" | cmp - signature ;;
   "gh release create "*)
     echo "$name $*" >> calls
     while [ "$1" != --notes-file ]; do shift; done
@@ -283,12 +285,21 @@ func TestReleaseBuild(t *testing.T) {
 				t.Errorf("output = %q, want %q", got, want)
 			}
 			calls := r.read("calls")
-			if (tc.output == built) != strings.HasPrefix(calls, "docker buildx build ") {
-				t.Errorf("calls = %q", calls)
+			if tc.output == found {
+				if calls != "" {
+					t.Errorf("it built an image that exists: %s", calls)
+				}
+				return
 			}
-			// It gets its names from the next job, after it was signed.
-			if strings.Contains(calls, "--tag") || strings.Contains(calls, "--push") {
-				t.Errorf("the image got a name: %s", calls)
+			// It has no name here. It gets its names after it was signed.
+			const build = "docker buildx build --platform linux/amd64,linux/arm64 --provenance=mode=max --sbom=true " +
+				"--annotation index:org.opencontainers.image.revision=new " +
+				"--annotation index:org.opencontainers.image.version=1.2.3 " +
+				"--annotation index:org.opencontainers.image.source=https://github.com/O/Repo " +
+				"--output type=image,name=ghcr.io/o/operator,push-by-digest=true,name-canonical=true,push=true " +
+				"--metadata-file "
+			if !strings.HasPrefix(calls, build) {
+				t.Errorf("calls = %q\nwant %q", calls, build)
 			}
 		})
 	}
@@ -343,12 +354,12 @@ func TestReleasePublish(t *testing.T) {
 		{name: "the tag was pushed by hand", files: map[string]string{"tag": tagged},
 			calls: []string{first, second, chart, create}},
 		// It stopped the release of 0.1.4 half-way.
-		{name: "the registry needs a moment for the image", files: map[string]string{"late": "curl\ncurl\n"},
-			calls: []string{first, second, chart, tag, ref, create}},
+		{name: "the registry needs a moment for everything", files: map[string]string{"late": "gh\ndocker\ncurl\nhelm\n"},
+			calls: []string{first, first, second, chart, chart, tag, ref, create}},
 		{name: "the registry needs a moment for the chart", files: map[string]string{"late": "helm\nhelm\n"},
 			calls: []string{first, second, chart, chart, chart, tag, ref, create}},
 		{name: "the registry never finds the chart", files: map[string]string{"late": strings.Repeat("helm\n", 9)},
-			calls: []string{first, second, chart, chart, chart, chart, chart}, stopped: "the chart was not found"},
+			calls: []string{first, second, chart, chart, chart, chart, chart}, stopped: "helm: not found"},
 		{name: "a draft was left behind", files: func() map[string]string {
 			files := without()
 			files["drafts"] = "true\n"
@@ -356,6 +367,8 @@ func TestReleasePublish(t *testing.T) {
 		}(), calls: []string{
 			"gh release upload v1.2.3 dist/install.yaml --clobber", "gh release edit v1.2.3 --draft=false"}},
 
+		// GitHub calls a job that ran into its time limit cancelled, not failed, and goes on.
+		{name: "no signature", files: map[string]string{"signature": ""}, stopped: "is not signed"},
 		{name: "the tag points elsewhere", files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			stopped: "points to old"},
 		{name: "somebody else pushed the image since it was signed",
@@ -434,7 +447,6 @@ func TestReleaseVerify(t *testing.T) {
 		{name: "another image under one name", files: map[string]string{"registry/o_operator:1.2.3": foreign}, fails: true},
 		{name: "another image under both names",
 			files: map[string]string{"registry/o_operator:v1.2.3": foreign, "registry/o_operator:1.2.3": foreign}, fails: true},
-		{name: "no signature", files: map[string]string{"signature": ""}, fails: true},
 		{name: "another chart", files: map[string]string{"published/chart.yaml": "other\n"}, fails: true},
 		{name: "another installer", files: map[string]string{"published/install.yaml": "other\n"}, fails: true},
 	}

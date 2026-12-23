@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +111,7 @@ func run() error {
 	zapOpts := zap.Options{Development: false}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	limitLogLevel(flag.CommandLine)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
@@ -124,6 +126,15 @@ func run() error {
 		return fmt.Errorf("running the manager: %w", err)
 	}
 	return nil
+}
+
+// limitLogLevel lowers --zap-log-level to 7. From 8 on, the Kubernetes client logs what
+// the API server answers, and for a Secret that is the private key.
+func limitLogLevel(flags *flag.FlagSet) {
+	level := flags.Lookup("zap-log-level").Value
+	if number, err := strconv.Atoi(level.String()); err == nil && number > 7 {
+		_ = level.Set("7")
+	}
 }
 
 // newManager puts the operator together. restart ends the process, which the
@@ -234,11 +245,12 @@ func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restar
 		}
 	}
 
+	certificates := kube.NewCertificateWriter(mgr.GetClient(), mgr.GetRESTMapper())
 	if err := (&controller.WildcardCertificatePolicyReconciler{
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
 		Recorder:            mgr.GetEventRecorder("wildcardcertificatepolicy"),
-		Certificates:        kube.NewCertificateWriter(mgr.GetClient(), mgr.GetRESTMapper()),
+		Certificates:        certificates,
 		Clock:               clock,
 		HTTPRoutesAvailable: httpRoutes,
 		GatewaysAvailable:   gateways,
@@ -255,8 +267,16 @@ func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restar
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return nil, fmt.Errorf("adding the health check: %w", err)
 	}
-	watched := append(slices.Clone(watches),
+	watched := append(slices.Clone(watches), &corev1.Namespace{},
 		&corev1.Secret{}, &v1alpha1.KeyVaultCertificateSync{}, &v1alpha1.WildcardCertificatePolicy{})
+	// Without cert-manager the operator works as well, and there is nothing to watch.
+	certManager, err := certificates.Available(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if certManager {
+		watched = append(watched, &cmapi.Certificate{})
+	}
 	if err := mgr.AddReadyzCheck("readyz", watching(mgr.GetCache(), watched)); err != nil {
 		return nil, fmt.Errorf("adding the readiness check: %w", err)
 	}

@@ -244,14 +244,19 @@ func TestChartWithTheValuesOfAnOldRelease(t *testing.T) {
 }
 
 // Whoever scrapes the metrics needs this role. The chart does not know who that is, so
-// it must not give the role to anybody.
+// it must not give the role to anybody. And it makes one only on request: the account
+// that upgrades the chart may not be allowed to, or somebody made one by that name.
 func TestChartRoleForTheMetrics(t *testing.T) {
 	const name = "ci-keyvault-certoperator-metrics-reader"
 	want := []rbacv1.PolicyRule{{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}
 
 	withEachHelm(t, func(t *testing.T, helm string) {
+		if strings.Contains(render(t, helm, chart, monitoring...), name) {
+			t.Errorf("the chart makes the role %s, and nobody asked for it", name)
+		}
+
 		var rules []rbacv1.PolicyRule
-		for _, doc := range documents(t, render(t, helm, chart, "metrics.enabled=true")) {
+		for _, doc := range documents(t, render(t, helm, chart, append(monitoring, "metrics.readerRole.create=true")...)) {
 			if doc.Kind == "ClusterRole" && doc.Metadata.Name == name {
 				rules = doc.Rules
 			}
@@ -261,6 +266,22 @@ func TestChartRoleForTheMetrics(t *testing.T) {
 		}
 		if !reflect.DeepEqual(rules, want) {
 			t.Errorf("the role %s has the rules %v, want %v", name, rules, want)
+		}
+	})
+}
+
+// People paste the commands in an alert into a shell, and every pod that is scraped can
+// put any text into a label.
+func TestChartAlertsCleanWhatALabelSays(t *testing.T) {
+	withEachHelm(t, func(t *testing.T, helm string) {
+		used := regexp.MustCompile(`{{[^}]*\$labels\.[^}]*}}`).FindAllString(render(t, helm, chart, monitoring...), -1)
+		if len(used) == 0 {
+			t.Fatal("no alert uses a label")
+		}
+		for _, label := range used {
+			if !strings.Contains(label, `| reReplaceAll \"[^a-zA-Z0-9._-]\" \"_\" }}`) {
+				t.Errorf("an alert shows a label as it is: %s", label)
+			}
 		}
 	})
 }

@@ -2,7 +2,6 @@
 package azure
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -59,10 +58,9 @@ func KnownClouds() []string {
 
 // address is where a vault is said to be: https://<name>.<suffix>:<port>.
 type address struct {
-	name    string
-	suffix  string // one of vaultSuffixes
-	port    string // empty for 443
-	hasUser bool   // the URL carries a user name
+	name   string
+	suffix string // one of vaultSuffixes
+	port   string // empty for 443
 }
 
 func (a address) String() string {
@@ -99,11 +97,8 @@ func ResourceVaultURL(nameOrURL string, cloud Cloud) (string, error) {
 	switch {
 	case err != nil:
 		return "", err
-	case vault.hasUser:
-		// The URL is not repeated here, because it may hold a password.
-		return "", errors.New("key vault URL must not contain a user name or password")
 	case vault.port != "":
-		return "", fmt.Errorf("key vault URL %q must not name a port other than 443", nameOrURL)
+		return "", fmt.Errorf("key vault URL %q must not name a port other than 443", vault)
 	}
 	if err := validateVaultName(vault.name); err != nil {
 		return "", err
@@ -144,7 +139,7 @@ func parseAddress(nameOrURL string, cloud Cloud) (address, error) {
 		if port == "443" {
 			port = ""
 		}
-		return address{name: name, suffix: suffix, port: port, hasUser: parsed.User != nil}, nil
+		return address{name: name, suffix: suffix, port: port}, nil
 	}
 
 	if cloud == "" {

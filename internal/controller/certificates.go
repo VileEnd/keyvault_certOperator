@@ -51,7 +51,7 @@ func (g generated) problem() *problem {
 		return &problem{reason: ReasonNotSynced, message: g.err.Error()}
 	}
 	if why, since := unready(g.sync, meta.FindStatusCondition(g.sync.Status.Conditions, v1alpha1.ConditionReady)); why != "" {
-		return &problem{ReasonNotSynced, "issued, but not in Key Vault: " + why, since}
+		return &problem{ReasonNotSynced, "issued, but its sync is not ready: " + why, since}
 	}
 	return nil
 }

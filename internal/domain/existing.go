@@ -29,9 +29,14 @@ type ExistingCertificate struct {
 	RenewalTime time.Time
 	// IssuingSince is when the running issuance began. Zero means none is running.
 	IssuingSince time.Time
+	// NotAfter is when the certificate expires. Zero means that it is not known.
+	NotAfter time.Time
 	// Failed means that the last issuance failed and that the certificate asks
 	// for something it does not have yet.
 	Failed bool
+	// RenewalFailed means that the last issuance failed, also if the certificate is
+	// still good.
+	RenewalFailed bool
 }
 
 // names returns the DNS names that the certificate is meant to have, or the ones it
@@ -66,12 +71,27 @@ func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
 	case c.Failed:
 		return true
 	case !c.IssuingSince.IsZero():
-		return now.Sub(c.IssuingSince) > nameChangeWindow
+		return c.stuck(now)
 	case c.RenewalTime.IsZero():
 		return false
 	default:
 		return now.Add(nameChangeWindow).After(c.RenewalTime)
 	}
+}
+
+// stuck reports whether an issuance has been running for too long.
+func (c ExistingCertificate) stuck(now time.Time) bool {
+	return !c.IssuingSince.IsZero() && now.Sub(c.IssuingSince) > nameChangeWindow
+}
+
+// runsOut reports whether the certificate cannot be renewed, and half of the time
+// that was left for it is over. One that nobody has tried to renew is fine: the
+// cluster may have been switched off.
+func (c ExistingCertificate) runsOut(now time.Time) bool {
+	if !c.RenewalFailed && !c.stuck(now) || c.RenewalTime.IsZero() || c.NotAfter.IsZero() {
+		return false
+	}
+	return now.After(c.RenewalTime.Add(c.NotAfter.Sub(c.RenewalTime) / 2))
 }
 
 // keptNames returns what a certificate goes on carrying beyond the names it is
@@ -84,7 +104,13 @@ func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
 // moment that mayLoseNames picks. A pass that may have missed routes takes
 // nothing away. Whatever the zones no longer allow, and whatever never got into
 // Key Vault, leaves at once.
+//
+// All of that ends when the certificate runs out, because one of these names may be
+// the reason. Without a renewal, the listener loses every name.
 func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
+	if have.runsOut(in.Now) {
+		return nil
+	}
 	issued := normalized(have.Issued)
 	mayLose := in.DiscoveryComplete && have.mayLoseNames(in.Now)
 
