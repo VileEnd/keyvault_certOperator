@@ -4,7 +4,7 @@ name: Release
 # install.yaml. hack/release.sh holds the steps and the reasons for their order.
 #
 # Only what is missing gets published, and nothing that exists is changed. If a run
-# fails, start it again.
+# fails, run its failed jobs again.
 on:
   push:
     tags: ["v*"]
@@ -35,7 +35,7 @@ jobs:
     outputs:
       commit: ${{ steps.plan.outputs.commit }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The tag can point to any commit.
           fetch-depth: 0
@@ -68,13 +68,13 @@ jobs:
     # another run left in a cache.
     cache-mode: none
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: ./.github/actions/go-tools
       - run: make package
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -88,42 +88,69 @@ jobs:
     permissions:
       contents: write # the tag and the GitHub release
       packages: write # the image and the chart
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
     cache-mode: none
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: ./.github/actions/go-tools
       - run: make helm
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - run: hack/release.sh publish
+      - id: publish
+        run: hack/release.sh publish
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
 
+  # Proves that this workflow built the image, and from which commit. In a job of
+  # its own, so that nothing which can publish is able to sign as well.
+  sign:
+    name: Sign the image
+    needs: [plan, publish]
+    # A signature names the commit of its run. For an older tag, a run on main would
+    # name the wrong one.
+    if: needs.plan.outputs.commit == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write # proves to the signing service which workflow this is
+      attestations: write
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.publish.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+
   # A push that succeeded does not prove that anybody can install the result.
   verify:
     name: Compare what users get with what was tested
-    needs: [plan, publish]
+    needs: [plan, publish, sign]
+    # Also if this run had nothing to sign.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      attestations: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.commit }}
           persist-credentials: false
       - uses: ./.github/actions/go-tools
       - run: make helm
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
       - run: hack/release.sh verify
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}

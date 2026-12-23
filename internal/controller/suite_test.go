@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -123,10 +125,17 @@ func runSuite(m *testing.M) int {
 	utilMust(v1alpha1.AddToScheme(testScheme))
 	utilMust(cmapi.AddToScheme(testScheme))
 
+	// The module brings its CRDs along, so they always fit the version in go.mod.
+	certManager, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/cert-manager/cert-manager").Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "looking for the cert-manager module: %v\n", err)
+		return 1
+	}
+
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "config", "crd", "bases"),
-			filepath.Join("..", "..", "test", "testdata", "crds"),
+			filepath.Join(strings.TrimSpace(string(certManager)), "deploy", "crds", "cert-manager.io_certificates.yaml"),
 		},
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,

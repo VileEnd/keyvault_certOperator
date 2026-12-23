@@ -355,6 +355,7 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 
 ```bash
 make test          # unit suites + envtest controller suite
+make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
 make lint
 make check-manifests   # fail if generated files drift
@@ -366,8 +367,10 @@ points at a cluster on this machine, because they can damage a live one. For any
 other cluster, name its context: `make undeploy CLUSTER=my-context`.
 
 You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
-Everything else — controller-gen, setup-envtest, golangci-lint, kustomize, helm —
-is installed into `./bin` on demand.
+Everything else is installed into `./bin` on demand. `tools/go.mod` names the
+versions of controller-gen, golangci-lint, govulncheck, kustomize and helm. Envtest,
+the Gateway API and cert-manager follow `go.mod`, so the tests use what the operator
+is built with.
 
 To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
 chart from `./charts/keyvault-certoperator`.
@@ -385,7 +388,7 @@ chart from `./charts/keyvault-certoperator`.
 | `test/e2e` | A real cluster, the real built binary, a real HTTPS Key Vault endpoint | a cluster (`make e2e`) |
 | `test/e2e` full stack | The above **plus cert-manager actually issuing** the certificate | a cluster + cert-manager (`make e2e-fullstack`) |
 | `test/e2e/install.sh` | The image, the chart and `install.yaml` as they get published, new and as an upgrade | Docker (`make test-install`) |
-| `hack` | The scripts that guard your cluster, set versions and publish releases | nothing |
+| `hack` | The scripts that guard your cluster, set versions, publish releases and judge updates, and the rules for the workflows | nothing |
 
 Everything except the controller and e2e suites runs with no cluster and no Azure
 account. The controller suite skips cleanly if the envtest binaries are missing,
@@ -473,6 +476,28 @@ Azure outage into a CrashLoopBackOff. And the hardened pod spec (`runAsNonRoot`,
 `readOnlyRootFilesystem`, no privilege escalation, the workload identity label) is
 really in effect.
 
+### Updates
+
+Dependabot raises the versions of modules, tools, images, actions and Terraform
+providers. Patch and minor updates merge by themselves once all required checks
+pass. The others are assigned to the owner:
+
+- Major versions.
+- GitHub Actions, once a month. An action runs with this repository's permissions,
+  so somebody has to look at it first.
+- A new minor version of controller-runtime or go-pkcs12, even if another module
+  brings it along. Both are below 1.0, where a minor version may change how the
+  operator behaves.
+- controller-gen, because it writes the CRDs. Run `make helm-manifests generate` on
+  that branch, read what changes, and commit it.
+
+`hack/dependabot-automerge.sh` decides this. Three versions are raised by hand in the
+`Makefile`: Kubernetes for envtest, k3s and Terraform.
+
+A vulnerability can become known without any change here. So CI also runs on `main`
+every Monday and Wednesday, and **Scan the newest release** checks every Thursday what
+people have installed. If that one fails, a new release is due.
+
 ### Cutting a release
 
 1. Run `make set-version VERSION=x.y.z`. It writes the version into the chart, the
@@ -486,9 +511,17 @@ installer. Then it publishes: the image as `vx.y.z` and `x.y.z`, the chart, and
 last the tag and the GitHub release. At the end it checks all of it logged out,
 the way a user gets it.
 
+It also signs the image, from 0.2.0 on. That proves that this workflow built it, and
+from which commit. Anybody can check it:
+
+```bash
+gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:vx.y.z \
+  --repo VileEnd/keyvault_certOperator
+```
+
 Each step first looks at what exists, and never overwrites anything. If a run
-fails, start it again. If a release is wrong, do not repair it: release the next
-version.
+fails, run its failed jobs again. If a release is wrong, do not repair it: release
+the next version.
 
 The image name `latest` stays on v0.1.3 for good. Old installations use it, and
 moving it would deploy a new version at their next restart.

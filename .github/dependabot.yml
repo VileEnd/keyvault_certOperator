@@ -1,11 +1,16 @@
 # govulncheck (in CI) says when a dependency is exploitable. Nothing opened the
 # pull request that bumps it, which is the other half of that story.
+#
+# hack/dependabot-automerge.sh decides which of these pull requests merge by
+# themselves. They come early on Wednesdays, because CI checks main later that day.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+      day: wednesday
+      time: "06:00"
     open-pull-requests-limit: 5
     # controller-runtime decides which Kubernetes minor works: 0.25 does not
     # compile against k8s.io 0.38. Its own next minor raises k8s.io with it.
@@ -34,7 +39,37 @@ updates:
         update-types:
           - minor
           - patch
+      # The groups above do not cover security updates. CI fails on every known
+      # vulnerability, so with one pull request for each of two, both stay red.
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
+  # The tools that CI and developers install.
+  - package-ecosystem: gomod
+    directory: /tools
+    schedule:
+      interval: weekly
+      day: wednesday
+      time: "06:00"
+    groups:
+      # controller-gen comes on its own. It writes files that we ship, so its
+      # update needs a person and would hold up the others.
+      tools:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - sigs.k8s.io/controller-tools
+      tools-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # An action runs with our permissions, so a person has to merge these, once a
+  # month. Do look at them: GitHub sends no security alert for an action that is
+  # pinned by commit, so nothing else says that one has to be replaced.
+  #
   # The composite action is listed by name: "/" covers .github/workflows only,
   # which is how its actions fell two major versions behind the workflows'.
   - package-ecosystem: github-actions
@@ -42,7 +77,7 @@ updates:
       - /
       - /.github/actions/go-tools
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions:
         patterns:
@@ -54,12 +89,22 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: wednesday
+      time: "06:00"
 
   - package-ecosystem: terraform
-    directory: /terraform
+    directories:
+      - /terraform
+      - /terraform/examples/aks
     schedule:
       interval: weekly
+      day: wednesday
+      time: "06:00"
     groups:
+      # A major version is a decision here as well, and would hold up the others.
       providers:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch

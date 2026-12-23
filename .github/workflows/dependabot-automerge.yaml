@@ -1,9 +1,8 @@
 name: Dependabot auto-merge
 
 # Dependency updates sat open for two months because merging each one was a
-# manual step. This asks GitHub to merge a patch or minor update by itself once
-# the required checks pass. A major bump is a decision, so it still waits for a
-# person.
+# manual step. hack/dependabot-automerge.sh decides which ones GitHub merges by
+# itself once the required checks pass, and gives the others to the owner.
 #
 # It depends entirely on main requiring status checks. "--auto" means "when the
 # requirements are met", and with none configured that is immediately: the
@@ -12,27 +11,53 @@ name: Dependabot auto-merge
 # remove this with it.
 on: pull_request
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   automerge:
-    name: Enable auto-merge
+    name: Merge the update or assign it
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    timeout-minutes: 5
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      !startsWith(github.head_ref, 'dependabot/github_actions/')
+    permissions:
+      contents: write # merging
+      pull-requests: write
     steps:
+      # The script comes from main, so no pull request changes how it is judged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          persist-credentials: false
+      # Its third version works out the kind of a security update, which Dependabot
+      # does not name.
       - id: metadata
-        uses: dependabot/fetch-metadata@v2
-      # Below 1.0 a minor may change behaviour, so these two wait for a person as
-      # well: one runs every controller, the other writes the file Key Vault
-      # imports.
-      - if: >-
-          steps.metadata.outputs.update-type != 'version-update:semver-major' &&
-          !(steps.metadata.outputs.update-type == 'version-update:semver-minor' &&
-            (contains(steps.metadata.outputs.dependency-names, 'sigs.k8s.io/controller-runtime') ||
-             contains(steps.metadata.outputs.dependency-names, 'software.sslmate.com/src/go-pkcs12')))
-        run: gh pr merge --auto --merge "$PR_URL"
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # Also if the last step failed. An update of an unknown kind waits, and one that
+      # was fine before must not merge now.
+      - if: ${{ !cancelled() }}
+        run: hack/dependabot-automerge.sh
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          GH_TOKEN: ${{ github.token }}
+
+  # An action that gets updated runs in its new version right here, before anybody
+  # has looked at it. So this job uses none, and its token cannot merge.
+  actions:
+    name: Assign the update of an action
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.head_ref, 'dependabot/github_actions/')
+    permissions:
+      pull-requests: write
+    steps:
+      - run: gh api "repos/$GITHUB_REPOSITORY/issues/$PR/assignees" -f "assignees[]=$GITHUB_REPOSITORY_OWNER" --silent
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
