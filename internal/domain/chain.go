@@ -6,6 +6,11 @@ import (
 	"sort"
 )
 
+// maxChainLinks bounds the walk below. A real chain has two or three links. Each
+// link may check a signature against every other certificate in the Secret, so a
+// large Secret full of CA certificates with one name would take minutes.
+const maxChainLinks = 10
+
 // orderChain arranges the non-leaf certificates into issuer order, walking from
 // the leaf outwards: leaf's issuer first, then that certificate's issuer, and so
 // on.
@@ -27,7 +32,7 @@ func orderChain(leaf *x509.Certificate, rest []*x509.Certificate) []*x509.Certif
 	ordered := make([]*x509.Certificate, 0, len(rest))
 
 	current := leaf
-	for {
+	for len(ordered) < maxChainLinks {
 		idx := findIssuer(current, rest, used)
 		if idx < 0 {
 			break

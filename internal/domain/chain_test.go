@@ -1,6 +1,10 @@
 package domain_test
 
 import (
+	"bytes"
+	"crypto/x509"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +71,56 @@ func TestParseBundleIsStableForAGivenInput(t *testing.T) {
 			t.Fatalf("chain digest changed on iteration %d: %s vs %s",
 				i, first.ChainDigest(), next.ChainDigest())
 		}
+	}
+}
+
+func TestParseBundleOrdersALongChain(t *testing.T) {
+	t.Parallel()
+	authority := testutil.NewRootCA(t, "ca 0")
+	want := []*x509.Certificate{authority.Cert}
+	for i := range 9 {
+		authority = authority.Intermediate(t, fmt.Sprintf("ca %d", i+1))
+		want = slices.Insert(want, 0, authority.Cert)
+	}
+	leaf := authority.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}}).WithChain(want...)
+
+	bundle, err := domain.ParseBundle(leaf.CertPEMReversed(t), leaf.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	if !slices.EqualFunc(bundle.Chain, want, (*x509.Certificate).Equal) {
+		t.Error("ten links are not in issuer order")
+	}
+}
+
+func TestParseBundleStopsWalkingAfterTenLinks(t *testing.T) {
+	t.Parallel()
+	// Every link can cost a signature check for each certificate in the Secret. One
+	// that is full of CA certificates with the same name would keep the operator
+	// busy for minutes, and no other certificate would be synced meanwhile.
+	root := testutil.NewRootCA(t, "same name")
+	issuer := root.Intermediate(t, "same name")
+	leaf := issuer.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}})
+	certPEM := leaf.CertPEM(t)
+	for range 30 {
+		certPEM = append(certPEM, testutil.EncodeCertPEM(t, root.Intermediate(t, "same name").Cert)...)
+	}
+
+	bundle, err := domain.ParseBundle(certPEM, leaf.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	if len(bundle.Chain) != 31 {
+		t.Fatalf("chain = %d certificates, want all 31", len(bundle.Chain))
+	}
+	if !bundle.Chain[0].Equal(issuer.Cert) {
+		t.Error("the issuer should lead the chain")
+	}
+	// Whatever is not walked is appended in this order. The walk itself would have
+	// followed the order of the Secret.
+	byContent := func(a, b *x509.Certificate) int { return bytes.Compare(a.Raw, b.Raw) }
+	if !slices.IsSortedFunc(bundle.Chain[10:], byContent) {
+		t.Error("the walk went on after ten links")
 	}
 }
 
