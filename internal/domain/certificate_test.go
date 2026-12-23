@@ -3,7 +3,9 @@ package domain_test
 import (
 	"bytes"
 	"crypto/sha1" // #nosec G505 -- test asserts the identifier Azure uses.
+	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,23 +97,34 @@ func TestParseBundleErrors(t *testing.T) {
 	root := testutil.NewRootCA(t, "test root")
 	leafA := root.Issue(t, testutil.LeafOptions{DNSNames: []string{"a.example.com"}})
 	leafB := root.Issue(t, testutil.LeafOptions{DNSNames: []string{"b.example.com"}})
+	edwards := root.Issue(t, testutil.LeafOptions{DNSNames: []string{"c.example.com"}, KeyType: testutil.Ed25519})
+	garbled := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")})
 
 	tests := []struct {
 		name    string
 		certPEM []byte
 		keyPEM  []byte
 		want    error
+		text    string
 	}{
-		{"no certificates", []byte("not a pem"), leafA.KeyPEM(t, testutil.PKCS8), domain.ErrNoCertificates},
-		{"no private key", leafA.CertPEM(t), []byte("not a pem"), domain.ErrNoPrivateKey},
-		{"key does not match", leafA.CertPEM(t), leafB.KeyPEM(t, testutil.PKCS8), domain.ErrKeyMismatch},
+		{"no certificates", []byte("not a pem"), leafA.KeyPEM(t, testutil.PKCS8), domain.ErrNoCertificates, ""},
+		{"no certificate in a certificate block", garbled, leafA.KeyPEM(t, testutil.PKCS8), nil, "parsing certificate"},
+		{"no private key", leafA.CertPEM(t), []byte("not a pem"), domain.ErrNoPrivateKey, ""},
+		{"key does not match", leafA.CertPEM(t), leafB.KeyPEM(t, testutil.PKCS8), domain.ErrKeyMismatch, ""},
+		// cert-manager issues it, and Key Vault would refuse it with its own words.
+		{"a key that Key Vault does not take", edwards.CertPEM(t), edwards.KeyPEM(t, testutil.PKCS8),
+			domain.ErrUnsupportedKey, "RSA and ECDSA"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := domain.ParseBundle(tc.certPEM, tc.keyPEM); !errors.Is(err, tc.want) {
+			_, err := domain.ParseBundle(tc.certPEM, tc.keyPEM)
+			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+			if !errors.Is(err, domain.ErrInvalidSource) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("err = %v, want ErrInvalidSource with %q in it", err, tc.text)
 			}
 		})
 	}

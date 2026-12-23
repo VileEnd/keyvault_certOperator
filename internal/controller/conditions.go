@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,8 +25,8 @@ const (
 	ReasonCertificateExpired = "CertificateExpired"
 	ReasonConfigInvalid      = "ConfigInvalid"
 	ReasonVaultError         = "VaultError"
-	// ReasonVaultConflict means Key Vault refused the import because the name
-	// is taken, in practice by a soft-deleted certificate.
+	// ReasonVaultConflict means Key Vault refused the import because the name is
+	// soft-deleted, taken by a key or secret, or busy with another operation.
 	ReasonVaultConflict   = "VaultConflict"
 	ReasonDiscoveryFailed = "DiscoveryFailed"
 	// ReasonDiscoveryIncomplete means the discovery pass worked but may have
@@ -112,6 +113,15 @@ func setFalse(conditions *[]metav1.Condition, conditionType, reason, message str
 	setCondition(conditions, conditionType, reason, message, metav1.ConditionFalse, generation)
 }
 
+// withWarnings writes the message of a condition: text, if any, and then every
+// warning behind its reason.
+func withWarnings(warnings []domain.Warning, text ...string) string {
+	for _, warning := range warnings {
+		text = append(text, warning.Reason+": "+warning.Message)
+	}
+	return strings.Join(text, "; ")
+}
+
 // classify decides whether an error can be fixed by retrying.
 //
 // Domain errors describe the data, not a transient failure: an expired
@@ -131,11 +141,7 @@ func classify(err error, fallback string) (reason string, retryable bool) {
 		return ReasonSourceNotFound, false
 	case errors.Is(err, domain.ErrExpired), errors.Is(err, domain.ErrNotYetValid):
 		return ReasonCertificateExpired, false
-	case errors.Is(err, domain.ErrNoCertificates),
-		errors.Is(err, domain.ErrNoPrivateKey),
-		errors.Is(err, domain.ErrKeyMismatch),
-		errors.Is(err, domain.ErrUnsupportedKey),
-		errors.Is(err, domain.ErrNoDNSNames):
+	case errors.Is(err, domain.ErrInvalidSource):
 		return ReasonSourceInvalid, false
 	case errors.Is(err, domain.ErrInvalidVaultName),
 		errors.Is(err, domain.ErrInvalidPKCS12Profile),
@@ -149,9 +155,9 @@ func classify(err error, fallback string) (reason string, retryable bool) {
 	case errors.Is(err, domain.ErrVaultCertificateNotOwned):
 		return ReasonNotOwned, false
 	case errors.Is(err, domain.ErrVaultConflict):
-		// Someone has to recover the certificate in Azure; this operator never
-		// does that itself. Backing off against it would only bury the
-		// instruction under retries.
+		// Somebody has to act in Azure. This operator never recovers anything, and
+		// its default role would not let it. Backing off against it would only
+		// bury the instruction under retries.
 		return ReasonVaultConflict, false
 	default:
 		return fallback, true

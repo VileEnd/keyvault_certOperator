@@ -23,6 +23,16 @@ It tells you when something is wrong.
   also whether its certificates are ready and how many hostnames it skipped.
 - **Three new metrics** say since when something is not ready, since when a certificate
   is missing, and how many hostnames in your zones have none.
+- **Warnings about a certificate that is synced and still needs a look.** Each one is a
+  Warning event, and the message of `Ready` names all of them.
+  The [guide](docs/azure-setup.md#a-sync-works-and-still-warns)
+  says what to do.
+  - `ReplacedInVault`: somebody else replaced the certificate, most likely a second
+    cluster. Only one active cluster may write a certificate name in a vault.
+  - `OwnedByAnotherSource`: the certificate matches, but it belongs to another Secret, so
+    the next renewal will be refused.
+  - `IncompleteChain`: the issuer of the certificate is not in the Secret.
+  - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
 
 **Fixed**
 
@@ -36,6 +46,32 @@ It tells you when something is wrong.
 - A sync of a certificate with more than 100 names reports its result.
 - Somebody who changes a generated resource at the same moment no longer makes the
   policy say Ready=False.
+- **A vault with a private endpoint works with every address of it.** A `vaultURL` with
+  `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
+  never log in there. It now means the same vault as the plain name, and so does an
+  entry in `allowedVaults`. A private endpoint only changes DNS, so the name is enough.
+- **An import is sent again only when Key Vault is throttling.** After a server error or
+  a lost connection it was sent up to three more times, although Key Vault may have
+  stored it already. Each of them could add a version, and a version stays for good.
+- **A renewal over a disabled version is Ready.** The new version is enabled, but the
+  resource said for an hour that Application Gateway cannot serve it.
+- **cert-manager's temporary certificate is not imported.** With the annotation
+  `cert-manager.io/issue-temporary-certificate`, the Secret first holds a certificate
+  that no client trusts. The operator now waits for the real one.
+- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+  type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
+  the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
+  does not take.
+- **Without a client ID the operator does not start.** With an empty one, or with the
+  zeros that `install.yaml` comes with, it said that it is ready and failed at every
+  sync. The message names what to check.
+- **`VaultConflict` names all three causes.** A soft-deleted certificate is one. A key or
+  a secret can have the name as well, or another operation on it is still running.
+
+**Changed**
+
+- A `vaultURL` that no vault can have is `ConfigInvalid` at once. Before, the operator
+  tried it again and again. A user name in the URL is refused as well.
 
 ## 0.2.0
 

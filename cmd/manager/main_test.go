@@ -55,6 +55,19 @@ func TestParseAllowedVaultsRejectsWhatIsNotAVault(t *testing.T) {
 	}
 }
 
+// An entry that no vault can match has to stay. Without it the list could be
+// empty, and an empty list allows every vault.
+func TestParseAllowedVaultsKeepsAnEntryThatMatchesNothing(t *testing.T) {
+	t.Parallel()
+	allowed, err := parseAllowedVaults("https://my-vault.westeurope.vault.azure.net", azure.CloudPublic)
+	if err != nil {
+		t.Fatalf("parseAllowedVaults: %v", err)
+	}
+	if !allowed.Enforced() || allowed.Permits("https://my-vault.vault.azure.net") {
+		t.Errorf("allowlist [%s] does not bound anything", allowed)
+	}
+}
+
 func TestParseAllowedVaultsEmptyMeansUnrestricted(t *testing.T) {
 	t.Parallel()
 	allowed, err := parseAllowedVaults("  ,  ", azure.CloudPublic)

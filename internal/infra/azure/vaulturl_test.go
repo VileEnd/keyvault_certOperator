@@ -1,9 +1,11 @@
 package azure_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
+	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 )
 
@@ -22,7 +24,16 @@ func TestVaultURL(t *testing.T) {
 		{"china", "my-vault", azure.CloudChina, "https://my-vault.vault.azure.cn", false},
 		{"explicit URL passes through", "https://my-vault.vault.azure.net", "", "https://my-vault.vault.azure.net", false},
 		{"trailing slash is trimmed", "https://my-vault.vault.azure.net/", "", "https://my-vault.vault.azure.net", false},
-		{"private endpoint URL", "https://my-vault.privatelink.vaultcore.azure.net", "", "https://my-vault.privatelink.vaultcore.azure.net", false},
+		// The client compares the host with what the vault says about itself, and
+		// does not log in under any other name.
+		{"private endpoint URL", "https://my-vault.privatelink.vaultcore.azure.net", "", "https://my-vault.vault.azure.net", false},
+		{"private endpoint, us government", "https://my-vault.privatelink.vaultcore.usgovcloudapi.net", "", "https://my-vault.vault.usgovcloudapi.net", false},
+		{"private endpoint, china", "https://my-vault.privatelink.vaultcore.azure.cn", "", "https://my-vault.vault.azure.cn", false},
+		{"the other name in DNS", "https://my-vault.vaultcore.azure.net", "", "https://my-vault.vault.azure.net", false},
+		{"port 443 is what https means", "https://my-vault.vault.azure.net:443/", "", "https://my-vault.vault.azure.net", false},
+		{"path is dropped", "https://my-vault.vault.azure.net/secrets/x?y=z", "", "https://my-vault.vault.azure.net", false},
+		// It is in the secret identifier, which must not change under a listener.
+		{"case of the name is kept", "https://My-Vault.VAULT.azure.net", "", "https://My-Vault.vault.azure.net", false},
 		{"empty", "", "", "", true},
 		{"plaintext URL", "http://my-vault.vault.azure.net", "", "", true},
 		{"name too short", "ab", "", "", true},
@@ -84,6 +95,58 @@ func TestVaultURLRejectsHostsThatAreNotKeyVaults(t *testing.T) {
 	}
 }
 
+// A resource with one of these says what is wrong with it. --allowed-vaults is
+// another matter: an entry that matches nothing must neither stop the operator nor
+// disappear, as an empty list allows every vault.
+func TestAnAddressThatIsNoVaultIsRefusedOnlyInAResource(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{
+		"https://a.b.vault.azure.net",
+		"https://.vault.azure.net",
+		"https://ab.vault.azure.net",
+		"https://a-name-of-more-than-24-chars.vault.azure.net",
+		"https://m\u00fcnchen.vault.azure.net",
+		"https://my-vault.vault.azure.net:8443",
+		"https://somebody:hunter2@my-vault.vault.azure.net",
+	} {
+		if _, err := azure.VaultURL(target, azure.CloudPublic); err != nil {
+			t.Errorf("VaultURL(%q) returned %v, want it accepted", target, err)
+		}
+		got, err := azure.ResourceVaultURL(target, azure.CloudPublic)
+		if err == nil {
+			t.Errorf("ResourceVaultURL(%q) = %q, want an error", target, got)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error shows the password in the URL: %v", err)
+		}
+	}
+}
+
+func TestAResourceMayWriteTheAddressInEveryWayThatNamesAVault(t *testing.T) {
+	t.Parallel()
+	const want = "https://my-vault.vault.azure.net"
+	entry, err := azure.VaultURL("my-vault", azure.CloudPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		"my-vault",
+		"https://my-vault.vault.azure.net",
+		"https://my-vault.vault.azure.net/",
+		"https://my-vault.vault.azure.net:443",
+		"https://my-vault.vault.azure.net/certificates",
+		"https://my-vault.vaultcore.azure.net",
+		"https://my-vault.privatelink.vaultcore.azure.net",
+	} {
+		got, err := azure.ResourceVaultURL(target, azure.CloudPublic)
+		if err != nil || got != want {
+			t.Errorf("ResourceVaultURL(%q) = %q, %v; want %q", target, got, err, want)
+		}
+		if !(domain.VaultAllowlist{entry}).Permits(got) {
+			t.Errorf("the allowlist entry my-vault does not permit %q", target)
+		}
+	}
+}
+
 func TestVaultURLAcceptsEveryCloudsVaultHost(t *testing.T) {
 	t.Parallel()
 	// Accepted regardless of the cloud argument: cloud describes how a bare
@@ -92,11 +155,6 @@ func TestVaultURLAcceptsEveryCloudsVaultHost(t *testing.T) {
 		"https://v.vault.azure.net",
 		"https://v.vault.usgovcloudapi.net",
 		"https://v.vault.azure.cn",
-		// Private endpoints are addressed through the privatelink zone, which
-		// is a different host from the public one -- not merely a different IP.
-		"https://v.privatelink.vaultcore.azure.net",
-		"https://v.privatelink.vaultcore.usgovcloudapi.net",
-		"https://v.privatelink.vaultcore.azure.cn",
 	} {
 		if _, err := azure.VaultURL(target, azure.CloudPublic); err != nil {
 			t.Errorf("VaultURL(%q) returned %v, want it accepted", target, err)

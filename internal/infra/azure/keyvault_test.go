@@ -53,7 +53,22 @@ func (c checkedTransport) Do(req *http.Request) (*http.Response, error) {
 	if got := req.URL.Query().Get("api-version"); got != apiVersion {
 		c.t.Errorf("%s asks for Key Vault API version %q, want %q", req.Method, got, apiVersion)
 	}
-	return c.next.Do(req)
+	resp, err := c.next.Do(req)
+
+	// The fake marks each of its errors as one that is not worth a second request.
+	// A vault cannot do that: it sends a response, or the connection breaks. What
+	// happens then is up to the client, which is what the tests are about.
+	var failed *azcore.ResponseError
+	switch {
+	case errors.As(err, &failed):
+		resp, err = failed.RawResponse, nil
+	case err != nil:
+		err = errors.New(err.Error())
+	}
+	if resp != nil {
+		resp.Header.Set("Retry-After-Ms", "1") // so that no test waits for a back-off
+	}
+	return resp, err
 }
 
 func TestSnapshotTreatsAMissingCertificateAsAbsent(t *testing.T) {
@@ -230,8 +245,19 @@ func TestImportReportsAConflictAsItsOwnError(t *testing.T) {
 	if !errors.Is(err, domain.ErrVaultConflict) {
 		t.Fatalf("Import error = %v, want ErrVaultConflict", err)
 	}
-	if !strings.Contains(err.Error(), "az keyvault certificate recover") {
-		t.Errorf("the error does not say how to recover the certificate: %v", err)
+	// Each of these has the same answer, and only Key Vault's own text tells which
+	// one it is.
+	for _, part := range []string{
+		"az keyvault certificate recover",
+		"re-enable it or hand it over",
+		"a key or secret already uses the name",
+		"another operation on it is still running",
+		"within about 66 minutes",
+		"RESPONSE 409",
+	} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("the error does not contain %q: %v", part, err)
+		}
 	}
 	testutil.NoDestructiveAdvice(t, err.Error())
 }
@@ -241,7 +267,28 @@ func TestImportReportsAConflictAsItsOwnError(t *testing.T) {
 type vaultModel struct {
 	bundle  *domain.Bundle
 	stored  *azcertificates.Certificate // nil while the vault is empty
+	reads   int
 	imports int
+	// How the next read and the next import fail. The import is stored all the
+	// same: an error does not say that nothing happened.
+	readFails, importFails failure
+}
+
+// failure is the status code of a failed answer, lost for none at all, or 0.
+type failure int
+
+const lost failure = -1
+
+// next reports whether this answer has to fail. The one after it does not.
+func (f *failure) next(answer *azfake.ErrorResponder) bool {
+	status := *f
+	*f = 0
+	if status == lost {
+		answer.SetError(errors.New("connection reset by peer"))
+	} else if status != 0 {
+		answer.SetResponseError(int(status), http.StatusText(int(status)))
+	}
+	return status != 0
 }
 
 func newVaultModel(t *testing.T) *vaultModel {
@@ -264,6 +311,10 @@ func (v *vaultModel) syncer(t *testing.T) *app.Syncer {
 	server := &fake.Server{
 		GetCertificate: func(_ testContext, _, _ string, _ *azcertificates.GetCertificateOptions) (
 			resp azfake.Responder[azcertificates.GetCertificateResponse], errResp azfake.ErrorResponder) {
+			v.reads++
+			if v.readFails.next(&errResp) {
+				return
+			}
 			if v.stored == nil {
 				errResp.SetResponseError(http.StatusNotFound, "CertificateNotFound")
 				return
@@ -279,6 +330,9 @@ func (v *vaultModel) syncer(t *testing.T) *app.Syncer {
 				ID:             &id,
 				X509Thumbprint: v.bundle.Thumbprint(),
 				Tags:           params.Tags,
+			}
+			if v.importFails.next(&errResp) {
+				return
 			}
 			resp.SetResponse(http.StatusOK, azcertificates.ImportCertificateResponse{Certificate: *v.stored}, nil)
 			return
@@ -325,6 +379,53 @@ func TestSyncAgainstTheVaultImportsOnceThenStops(t *testing.T) {
 	// steadily degrade the vault.
 	vault := newVaultModel(t)
 	vault.wantOneImport(t, vault.syncer(t))
+}
+
+// Every import is a version that stays for good. So an import whose outcome is not
+// known is not sent again. The next pass reads first, and sees what became of it.
+func TestAnImportIsSentAgainOnlyWhenItWasThrottled(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		fails   failure
+		imports int
+	}{
+		"throttled":       {http.StatusTooManyRequests, 2},
+		"unavailable":     {http.StatusServiceUnavailable, 1},
+		"gateway timeout": {http.StatusGatewayTimeout, 1},
+		"answer lost":     {lost, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vault := newVaultModel(t)
+			vault.importFails = tc.fails
+			syncer := vault.syncer(t)
+
+			_, err := syncer.Sync(t.Context(), testRequest())
+			if again := tc.imports > 1; (err == nil) != again {
+				t.Errorf("first pass: err = %v, want none only after a second request", err)
+			}
+			outcome, err := syncer.Sync(t.Context(), testRequest())
+			if err != nil || outcome.Action != domain.ActionNone {
+				t.Errorf("second pass: action = %q, err = %v; want nothing left to do", outcome.Action, err)
+			}
+			if vault.imports != tc.imports {
+				t.Errorf("%d import requests, want %d", vault.imports, tc.imports)
+			}
+		})
+	}
+}
+
+func TestAReadIsSentAgain(t *testing.T) {
+	t.Parallel()
+	vault := newVaultModel(t)
+	vault.readFails = http.StatusServiceUnavailable
+
+	if _, err := vault.syncer(t).Sync(t.Context(), testRequest()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if vault.reads != 2 {
+		t.Errorf("%d read requests, want 2", vault.reads)
+	}
 }
 
 func TestTheHandOverCommandEndsInExactlyOneImport(t *testing.T) {

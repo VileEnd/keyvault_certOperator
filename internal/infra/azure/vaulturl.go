@@ -2,8 +2,11 @@
 package azure
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -24,20 +27,6 @@ var vaultSuffixes = map[Cloud]string{
 	CloudPublic:       "vault.azure.net",
 	CloudUSGovernment: "vault.usgovcloudapi.net",
 	CloudChina:        "vault.azure.cn",
-}
-
-// vaultHostSuffixes is what an explicit URL's host is checked against. It is
-// wider than vaultSuffixes, which only has to build a URL from a bare name.
-//
-// The vaultcore entries are not redundant. Microsoft lists both vault.<cloud>
-// and vaultcore.<cloud> as Key Vault's public DNS forwarders, and a private
-// endpoint is addressed through privatelink.vaultcore.<cloud> -- which ends in
-// ".vaultcore.<cloud>" and is therefore covered by these without needing its
-// own entry.
-var vaultHostSuffixes = []string{
-	"vault.azure.net", "vaultcore.azure.net",
-	"vault.usgovcloudapi.net", "vaultcore.usgovcloudapi.net",
-	"vault.azure.cn", "vaultcore.azure.cn",
 }
 
 // ParseCloud validates a cloud name, treating empty as the public cloud.
@@ -68,26 +57,73 @@ func KnownClouds() []string {
 	return out
 }
 
+// address is where a vault is said to be: https://<name>.<suffix>:<port>.
+type address struct {
+	name    string
+	suffix  string // one of vaultSuffixes
+	port    string // empty for 443
+	hasUser bool   // the URL carries a user name
+}
+
+func (a address) String() string {
+	out := "https://" + a.name + "." + a.suffix
+	if a.port != "" {
+		out += ":" + a.port
+	}
+	return out
+}
+
 // VaultURL resolves a vault name or an explicit URL into a base vault URL.
 //
 // Accepting a bare name keeps the common case terse while an explicit URL still
-// covers sovereign clouds and private endpoints. The result never has a trailing
-// slash, so callers can append paths without producing a double slash -- which
-// matters because the versionless secret identifier is compared as a string by
-// Application Gateway.
+// covers sovereign clouds. The result has no path and no trailing slash, so
+// callers can append paths without producing a double slash. That matters because
+// Application Gateway compares the versionless secret identifier as a string.
+//
+// It accepts addresses that no vault can have. --allowed-vaults is read with it,
+// and an entry that matches nothing must neither stop the operator nor disappear,
+// as an empty list allows every vault. ResourceVaultURL is for everything else.
 func VaultURL(nameOrURL string, cloud Cloud) (string, error) {
+	vault, err := parseAddress(nameOrURL, cloud)
+	if err != nil {
+		return "", err
+	}
+	return vault.String(), nil
+}
+
+// ResourceVaultURL is VaultURL for the address in a resource. It refuses what no
+// vault can have, so that the resource says what is wrong instead of trying an
+// address that never answers.
+func ResourceVaultURL(nameOrURL string, cloud Cloud) (string, error) {
+	vault, err := parseAddress(nameOrURL, cloud)
+	switch {
+	case err != nil:
+		return "", err
+	case vault.hasUser:
+		// The URL is not repeated here, because it may hold a password.
+		return "", errors.New("key vault URL must not contain a user name or password")
+	case vault.port != "":
+		return "", fmt.Errorf("key vault URL %q must not name a port other than 443", nameOrURL)
+	}
+	if err := validateVaultName(vault.name); err != nil {
+		return "", err
+	}
+	return vault.String(), nil
+}
+
+func parseAddress(nameOrURL string, cloud Cloud) (address, error) {
 	value := strings.TrimSpace(nameOrURL)
 	if value == "" {
-		return "", fmt.Errorf("key vault name or URL is required")
+		return address{}, fmt.Errorf("key vault name or URL is required")
 	}
 
 	if strings.Contains(value, "://") {
 		parsed, err := url.Parse(value)
 		if err != nil {
-			return "", fmt.Errorf("parsing key vault URL %q: %w", value, err)
+			return address{}, fmt.Errorf("parsing key vault URL %q: %w", value, err)
 		}
 		if parsed.Scheme != "https" || parsed.Host == "" {
-			return "", fmt.Errorf("key vault URL %q must be an https URL with a host", value)
+			return address{}, fmt.Errorf("key vault URL %q must be an https URL with a host", value)
 		}
 		// The host has to actually be a Key Vault. Without this the field
 		// accepts any https URL, so anyone able to write the resource could
@@ -97,15 +133,18 @@ func VaultURL(nameOrURL string, cloud Cloud) (string, error) {
 		//
 		// Every cloud's suffix is accepted rather than only the one named in
 		// spec.cloud, because cloud describes how a bare *name* is resolved
-		// and is not necessarily set alongside an explicit URL. A private
-		// endpoint does not change the suffix -- it changes what the name
-		// resolves to -- so this stays compatible with one.
-		if !isVaultHost(parsed.Hostname()) {
-			return "", fmt.Errorf(
+		// and is not necessarily set alongside an explicit URL.
+		name, suffix, ok := splitVaultHost(parsed.Hostname())
+		if !ok {
+			return address{}, fmt.Errorf(
 				"key vault URL %q does not name a Key Vault host; expected one ending in %s",
-				value, strings.Join(knownVaultSuffixes(), ", "))
+				value, strings.Join(slices.Sorted(maps.Values(vaultSuffixes)), ", "))
 		}
-		return strings.TrimSuffix(parsed.Scheme+"://"+parsed.Host+parsed.Path, "/"), nil
+		port := parsed.Port()
+		if port == "443" {
+			port = ""
+		}
+		return address{name: name, suffix: suffix, port: port, hasUser: parsed.User != nil}, nil
 	}
 
 	if cloud == "" {
@@ -113,35 +152,35 @@ func VaultURL(nameOrURL string, cloud Cloud) (string, error) {
 	}
 	suffix, ok := vaultSuffixes[cloud]
 	if !ok {
-		return "", fmt.Errorf("unknown Azure cloud %q", cloud)
+		return address{}, fmt.Errorf("unknown Azure cloud %q", cloud)
 	}
 	if err := validateVaultName(value); err != nil {
-		return "", err
+		return address{}, err
 	}
-	return "https://" + value + "." + suffix, nil
+	return address{name: value, suffix: suffix}, nil
 }
 
-// isVaultHost reports whether a hostname belongs to a Key Vault in any Azure
-// cloud. The comparison is on the DNS name only: url.Hostname() has already
-// stripped any port, and a port is not part of a vault's identity.
-func isVaultHost(hostname string) bool {
-	host := strings.ToLower(hostname)
-	for _, suffix := range vaultHostSuffixes {
-		// The dot matters: "notvault.azure.net" must not pass as
-		// "vault.azure.net", and a bare suffix is not itself a vault.
-		if strings.HasSuffix(host, "."+suffix) {
-			return true
+// splitVaultHost finds the vault's name in a host name, and the suffix of its
+// cloud.
+//
+// DNS knows a vault by two more names: <name>.vaultcore.<cloud>, and
+// <name>.privatelink.vaultcore.<cloud> when it has a private endpoint. Both end
+// up as <name>.vault.<cloud> here. The client compares the host with what the
+// vault says about itself, and never logs in under one of the others. A private
+// endpoint changes where the name leads to, not the name.
+func splitVaultHost(host string) (name, suffix string, ok bool) {
+	for _, suffix := range vaultSuffixes {
+		core := strings.Replace(suffix, "vault.", "vaultcore.", 1)
+		for _, known := range []string{suffix, "privatelink." + core, core} {
+			// The dot matters: "notvault.azure.net" must not pass as
+			// "vault.azure.net", and a bare suffix is not itself a vault.
+			end := len(host) - len("."+known)
+			if end >= 0 && strings.EqualFold(host[end:], "."+known) {
+				return host[:end], suffix, true
+			}
 		}
 	}
-	return false
-}
-
-// knownVaultSuffixes lists the accepted suffixes, sorted so the error message
-// is stable rather than dependent on map iteration order.
-func knownVaultSuffixes() []string {
-	suffixes := append([]string(nil), vaultHostSuffixes...)
-	sort.Strings(suffixes)
-	return suffixes
+	return "", "", false
 }
 
 // validateVaultName applies Azure's vault naming rules: 3-24 characters of

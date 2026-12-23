@@ -249,7 +249,7 @@ manage certificates yourself.
 | Field | Default | Notes |
 |---|---|---|
 | `source.secretRef.name` | — | A `kubernetes.io/tls` Secret in the **same namespace**. |
-| `keyVault.name` / `keyVault.vaultURL` | — | Exactly one. `vaultURL` for sovereign clouds or private endpoints. |
+| `keyVault.name` / `keyVault.vaultURL` | — | Exactly one. The name is right with a private endpoint too, which only changes DNS. `vaultURL` names the cloud as well. |
 | `keyVault.certificateName` | derived | Derived from the SANs, e.g. `*.x.com` → `wildcard-x-com`. Once chosen, it stays as long as one of the SANs leads to it. |
 | `syncPolicy.resyncInterval` | `1h` | Catches drift applied to Key Vault out of band. At least `1m`. A value that cannot be read, such as `1d`, counts as `1h` and causes a Warning event. |
 | `syncPolicy.pkcs12Profile` | `legacy` | `legacy`, `passwordless` or `modern`. |
@@ -258,6 +258,10 @@ manage certificates yourself.
 > cache only watches labelled Secrets, so an unlabelled one is invisible to it by
 > design. Generated certificates get the label automatically via cert-manager's
 > `secretTemplate`.
+
+**Only one active cluster may write a certificate name in a vault.** Two of them
+replace each other's certificate at every resync. Give each cluster
+[a vault or a name of its own](docs/azure-setup.md#one-cluster-for-each-certificate-name).
 
 ### What the status says
 
@@ -272,6 +276,10 @@ not ready. `kubectl describe` shows the whole message.
 | policy | `CertManagerAvailable` | cert-manager is installed. |
 | sync | `Ready` | The certificate is in Key Vault, and Application Gateway can use it. |
 | sync | `Synced` | Key Vault holds the certificate of the cluster. It may still be disabled there. |
+
+A sync can work and still warn, for example that the intermediate is missing or that
+somebody else replaced the certificate in Key Vault. The message of `Ready` says so,
+and [this table](docs/azure-setup.md#a-sync-works-and-still-warns) says what to do.
 
 A certificate that the policy no longer requires stays unless `orphanPolicy` is
 `Prune`. `status.retainedCertificates` lists it with its issuer. A change to the
@@ -313,7 +321,9 @@ deleted, past 500 versions that certificate can no longer be backed up, the
 throttle is 300 per 10 seconds, and each new version is a candidate Application
 Gateway rotation within four hours. So each reconcile does one cheap
 `GetCertificate` and imports only on a real difference. In steady state the
-operator makes no writes at all.
+operator makes no writes at all. A failed import is sent again at once only if Key
+Vault throttled it. After any other error the version may be stored all the same, so
+the next reconcile looks first.
 
 **The leaf thumbprint is not enough.** Key Vault's `X509Thumbprint` covers the
 leaf only. When a CA rotates its intermediates — Let's Encrypt has done this

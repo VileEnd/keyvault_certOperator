@@ -3,10 +3,13 @@ package kube
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 
+	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -49,16 +52,17 @@ func (s *SecretSource) Load(ctx context.Context, ref app.SecretRef) (*domain.Bun
 	}
 
 	if secret.Type != corev1.SecretTypeTLS {
-		return nil, fmt.Errorf("secret %s has type %q, want %q", ref, secret.Type, corev1.SecretTypeTLS)
+		return nil, fmt.Errorf("%w: secret %s has type %q, want %q",
+			domain.ErrInvalidSource, ref, secret.Type, corev1.SecretTypeTLS)
 	}
 
 	certPEM, ok := secret.Data[corev1.TLSCertKey]
 	if !ok || len(certPEM) == 0 {
-		return nil, fmt.Errorf("secret %s has no %s", ref, corev1.TLSCertKey)
+		return nil, fmt.Errorf("%w: secret %s has no %s", domain.ErrInvalidSource, ref, corev1.TLSCertKey)
 	}
 	keyPEM, ok := secret.Data[corev1.TLSPrivateKeyKey]
 	if !ok || len(keyPEM) == 0 {
-		return nil, fmt.Errorf("secret %s has no %s", ref, corev1.TLSPrivateKeyKey)
+		return nil, fmt.Errorf("%w: secret %s has no %s", domain.ErrInvalidSource, ref, corev1.TLSPrivateKeyKey)
 	}
 
 	bundle, err := domain.ParseBundle(certPEM, keyPEM)
@@ -67,5 +71,27 @@ func (s *SecretSource) Load(ctx context.Context, ref app.SecretRef) (*domain.Bun
 		// Certificate and key material must never reach the logs.
 		return nil, fmt.Errorf("parsing secret %s: %w", ref, err)
 	}
+	if isTemporary(&secret, bundle.Leaf) {
+		// Not issued yet, so it gets the answer for a Secret that is not there.
+		return nil, &apierrors.StatusError{ErrStatus: metav1.Status{
+			Reason: metav1.StatusReasonNotFound,
+			Message: fmt.Sprintf("secret %s holds a temporary certificate that cert-manager signed itself; "+
+				"the sync waits for the real one", ref),
+		}}
+	}
 	return bundle, nil
+}
+
+// isTemporary reports whether cert-manager signed the certificate itself. The
+// annotation cert-manager.io/issue-temporary-certificate has it do so, to fill the
+// Secret until the real certificate is issued.
+//
+// A private CA can have the issuer's name as well, so a second mark has to agree:
+// cert-manager wrote the Secret and names no issuer in it. Before version 1.13 it
+// always named one, but put a fixed serial number into the subject.
+func isTemporary(secret *corev1.Secret, leaf *x509.Certificate) bool {
+	_, writtenByCertManager := secret.Annotations[cmapi.CertificateNameKey]
+	_, namesIssuer := secret.Annotations[cmapi.IssuerNameAnnotationKey]
+	return leaf.Issuer.CommonName == "cert-manager.local" &&
+		(writtenByCertManager && !namesIssuer || leaf.Subject.SerialNumber == "1234567890")
 }

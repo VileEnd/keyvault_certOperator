@@ -60,15 +60,17 @@ type CertificateSourceSpec struct {
 // KeyVaultSpec identifies the target vault and certificate object.
 // +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.vaultURL)",message="exactly one of name or vaultURL must be set"
 type KeyVaultSpec struct {
-	// Name is the Key Vault's short name, resolved against Cloud. Mutually
+	// Name is the Key Vault's short name, resolved against Cloud. It is also right
+	// for a vault with a private endpoint, which only changes DNS. Mutually
 	// exclusive with VaultURL.
 	// +optional
 	// +kubebuilder:validation:MinLength=3
 	// +kubebuilder:validation:MaxLength=24
 	Name string `json:"name,omitempty"`
 
-	// VaultURL is the vault's full base URL. Use this for sovereign clouds or a
-	// private endpoint. Mutually exclusive with Name.
+	// VaultURL is the vault's full base URL, such as
+	// https://my-vault.vault.azure.net. It names the vault and its cloud at once.
+	// Mutually exclusive with Name.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^https://.+$`
 	VaultURL string `json:"vaultURL,omitempty"`

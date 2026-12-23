@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -150,7 +151,7 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 func (r *KeyVaultCertificateSyncReconciler) sync(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) (app.SyncOutcome, error) {
-	vaultURL, err := azure.VaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
+	vaultURL, err := azure.ResourceVaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.SyncOutcome{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)
 	}
@@ -173,7 +174,9 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 			VaultURL:        vaultURL,
 			CertificateName: sync.Spec.KeyVault.CertificateName,
 		},
-		CurrentName: sync.Status.CertificateName,
+		CurrentName:    sync.Status.CertificateName,
+		LastThumbprint: sync.Status.LastSyncedThumbprint,
+		LastIdentifier: sync.Status.SecretIdentifier,
 	})
 }
 
@@ -213,20 +216,20 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 		message = fmt.Sprintf("imported into Key Vault (%s)", outcome.Reason)
 		emit(r.Recorder, sync, corev1.EventTypeNormal, ReasonImported, "Import", message)
 	}
-	if outcome.Warning != "" {
-		emit(r.Recorder, sync, corev1.EventTypeWarning, outcome.WarningReason, "Sync", outcome.Warning)
+	for _, warning := range outcome.Warnings {
+		emit(r.Recorder, sync, corev1.EventTypeWarning, warning.Reason, "Sync", warning.Message)
 	}
 
 	setTrue(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, message, sync.Generation)
-	if outcome.WarningReason == domain.ReasonDisabledInVault {
+	if slices.ContainsFunc(outcome.Warnings, func(w domain.Warning) bool { return w.Reason == domain.ReasonDisabledInVault }) {
 		// Synced is true -- the vault holds the right bytes -- but Ready is not,
 		// because the certificate is not actually being served. Reporting Ready
 		// here is what would let a listener stay down with nothing to look at.
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionReady,
-			domain.ReasonDisabledInVault, outcome.Warning, sync.Generation)
+			domain.ReasonDisabledInVault, withWarnings(outcome.Warnings), sync.Generation)
 	} else {
 		setTrue(&sync.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced,
-			"certificate is available at "+outcome.SecretIdentifier, sync.Generation)
+			withWarnings(outcome.Warnings, "certificate is available at "+outcome.SecretIdentifier), sync.Generation)
 	}
 
 	syncTotal.WithLabelValues(sync.Namespace, sync.Name, string(outcome.Action)).Inc()

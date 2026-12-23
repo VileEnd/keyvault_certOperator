@@ -186,7 +186,7 @@ by Azure's Application Gateway certificate requirements table:
 
 | Requirement | Azure's wording | What the operator does |
 |---|---|---|
-| Chain | *"Full chain: leaf → intermediate(s) → root (root is optional but recommended)"* | Sends leaf + intermediates. Let's Encrypt's `fullchain` has no root, and that is accepted. |
+| Chain | *"Full chain: leaf → intermediate(s) → root (root is optional but recommended)"* | Sends every certificate in the Secret, in this order, and adds none. The sync warns with `IncompleteChain` when the leaf's issuer is not in the Secret. Let's Encrypt's `fullchain` has no root, and that is accepted. |
 | Encryption | *"TripleDES-SHA1 recommended (maximum compatibility)"* | Defaults to the `legacy` profile, which is exactly TripleDES-SHA1. |
 | Password | *"Can be blank or have a password (Key Vault handles this)"* | Either works; Key Vault strips it on import. |
 | Private key | *"Must be included"* | Always included. |

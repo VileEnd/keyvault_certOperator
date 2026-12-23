@@ -3,6 +3,7 @@ package domain
 import (
 	"bytes"
 	"crypto/x509"
+	"slices"
 	"sort"
 )
 
@@ -80,4 +81,12 @@ func findIssuer(child *x509.Certificate, candidates []*x509.Certificate, used []
 
 func isSelfSigned(cert *x509.Certificate) bool {
 	return bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil
+}
+
+// lacksIssuer reports whether the certificate that signed the leaf is missing.
+func (b *Bundle) lacksIssuer() bool {
+	return !bytes.Equal(b.Leaf.RawIssuer, b.Leaf.RawSubject) &&
+		!slices.ContainsFunc(b.Chain, func(cert *x509.Certificate) bool {
+			return bytes.Equal(b.Leaf.RawIssuer, cert.RawSubject)
+		})
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azcertificates"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
@@ -114,14 +115,22 @@ func (r *Repository) Import(ctx context.Context, ref app.VaultRef, req app.Impor
 		params.Password = &req.Password
 	}
 
+	// An error or a lost answer does not say that nothing was stored, and a second
+	// request would then store a second version, for good. Only a throttled request
+	// is safe to send again. After any other failure the next pass reads first.
+	ctx = policy.WithRetryOptions(ctx, policy.RetryOptions{ShouldRetry: func(resp *http.Response, _ error) bool {
+		return resp != nil && resp.StatusCode == http.StatusTooManyRequests
+	}})
 	resp, err := client.ImportCertificate(ctx, ref.CertificateName, params, nil)
 	if err != nil {
 		if isConflict(err) {
 			// Kept short: Azure's own text follows, with the vault and the name in
 			// it, and an event holds no more than 1,024 bytes.
-			return app.ImportResult{}, fmt.Errorf("%w: the certificate is most likely soft-deleted; "+
-				"recover it (az keyvault certificate recover), and the next resync imports it, "+
-				"or says how to hand it over if another Secret owns it: %w", domain.ErrVaultConflict, err)
+			return app.ImportResult{}, fmt.Errorf("%w. Either the name is soft-deleted: "+
+				"recover it (az keyvault certificate recover), then re-enable it or hand it over. "+
+				"Or a key or secret already uses the name. Or another operation on it is still running. "+
+				"The next try is within about 66 minutes, unless resyncInterval says otherwise. "+
+				"Key Vault says: %w", domain.ErrVaultConflict, err)
 		}
 		return app.ImportResult{}, fmt.Errorf("importing certificate %q: %w", ref.CertificateName, err)
 	}
@@ -172,7 +181,7 @@ func managedSource(tags map[string]*string) string {
 }
 
 // isConflict picks out the 409 Key Vault returns when the name cannot be written
-// to, which a retry never resolves.
+// to, which trying again at once does not resolve.
 func isConflict(err error) bool {
 	var respErr *azcore.ResponseError
 	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusConflict
