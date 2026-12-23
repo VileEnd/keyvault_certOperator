@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,13 +159,18 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	}
 	complete := newPod("nothing")
 	eventually(t, func() error { return complete.ready() })
-	// The others get more time than that one needed. Each question opens another watch.
+	// The others get more time than that one needed. Each question opens another watch,
+	// and the answer takes half a second.
 	for range 15 {
+		var asked sync.WaitGroup
 		for kind, p := range incomplete {
-			if p.ready() == nil {
-				t.Fatalf("ready although it may not read %s", kind)
-			}
+			asked.Go(func() {
+				if p.ready() == nil {
+					t.Errorf("ready although it may not read %s", kind)
+				}
+			})
 		}
+		asked.Wait()
 		time.Sleep(200 * time.Millisecond)
 	}
 	for _, p := range incomplete {
