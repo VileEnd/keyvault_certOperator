@@ -1,7 +1,10 @@
 package controller_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,9 +12,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
@@ -415,6 +420,91 @@ func TestATimeThatTheOperatorCannotReadIsRefused(t *testing.T) {
 		patch := client.RawPatch(types.MergePatchType, []byte(`{"status":`+status+`}`))
 		if err := k8sClient.Status().Patch(t.Context(), sync.DeepCopy(), patch); !apierrors.IsInvalid(err) {
 			t.Errorf("%s: %v, want it refused", status, err)
+		}
+	}
+}
+
+// A sync would wait for ever for a Secret that cannot exist, so the API server refuses it
+// at once. But an upgrade has to leave alone what is there already, also if no operator
+// has ever looked at it.
+func TestAnImpossibleSecretNameIsRefusedOnlyInANewSync(t *testing.T) {
+	requireEnvtest(t)
+	content, err := os.ReadFile("../../config/crd/bases/certsync.vileend.io_keyvaultcertificatesyncs.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A copy in another group, because the other tests need theirs as it is.
+	crd := &unstructured.Unstructured{}
+	copied := strings.ReplaceAll(string(content), "certsync.vileend.io", "upgrade.vileend.io")
+	if err := yaml.Unmarshal([]byte(copied), &crd.Object); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := json.Marshal(map[string]any{"spec": crd.Object["spec"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropRules(crd.Object)
+	if err := k8sClient.Create(t.Context(), crd); err != nil {
+		t.Fatal(err)
+	}
+	naming := func(sync, secret string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "upgrade.vileend.io/v1alpha1", "kind": "KeyVaultCertificateSync",
+			"metadata": map[string]any{"namespace": "default", "name": sync},
+			"spec": map[string]any{
+				"source": map[string]any{"secretRef": map[string]any{"name": secret}}, "keyVault": map[string]any{"name": "my-vault"},
+			},
+		}}
+	}
+	existing := naming("existing", "My_Secret")
+	eventually(t, 10*time.Second, func() error { return k8sClient.Create(t.Context(), existing) })
+
+	if err := k8sClient.Patch(t.Context(), crd, client.RawPatch(types.MergePatchType, rules)); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(name string) error {
+		err := k8sClient.Create(t.Context(), naming("new", name), client.DryRunAll)
+		if reason := apierrors.ReasonForError(err); reason != metav1.StatusReasonInvalid {
+			return fmt.Errorf("a new sync that names %.30s: %q, want %q", name, reason, metav1.StatusReasonInvalid)
+		}
+		return nil
+	}
+	eventually(t, 10*time.Second, func() error { return refused("My_Secret") })
+	for _, name := range []string{"My-Secret", "other-namespace/my-secret", "-tls", "tls.", "my..secret", strings.Repeat("a", 254)} {
+		if err := refused(name); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, name := range []string{"x", "my-secret.x.com-tls", "0", strings.Repeat("a", 253)} {
+		if err := k8sClient.Create(t.Context(), naming("new", name), client.DryRunAll); err != nil {
+			t.Errorf("%.30s: %v", name, err)
+		}
+	}
+
+	existing.SetLabels(map[string]string{"team": "shop"})
+	if err := k8sClient.Update(t.Context(), existing); err != nil {
+		t.Errorf("a label for the existing sync: %v", err)
+	}
+	for name, allowed := range map[string]bool{"my_secret": false, "my-secret": true} {
+		sync := naming("existing", name)
+		sync.SetResourceVersion(existing.GetResourceVersion())
+		if err := k8sClient.Update(t.Context(), sync, client.DryRunAll); apierrors.IsInvalid(err) == allowed {
+			t.Errorf("%s for the existing sync: %v", name, err)
+		}
+	}
+}
+
+// dropRules removes all rules from a schema, as if an older version had made it.
+func dropRules(schema any) {
+	switch schema := schema.(type) {
+	case map[string]any:
+		delete(schema, "x-kubernetes-validations")
+		for _, part := range schema {
+			dropRules(part)
+		}
+	case []any:
+		for _, part := range schema {
+			dropRules(part)
 		}
 	}
 }

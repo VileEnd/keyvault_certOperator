@@ -393,6 +393,8 @@ The Secret cannot be used as it is, and the message says why:
 - The certificate has no DNS names.
 - The key is neither RSA nor ECDSA. Key Vault takes no other. For a cert-manager
   `Certificate`, set `privateKey.algorithm` to one of the two.
+- No Secret can have the name in `spec.source.secretRef`. Only lower-case letters,
+  digits, hyphens and dots are possible. A new resource with such a name is refused.
 
 As soon as the Secret changes, the operator tries again.
 

@@ -212,6 +212,29 @@ func TestASyncRefusesAnAddressThatNoVaultHas(t *testing.T) {
 	}
 }
 
+// One from an older version can still name a Secret that cannot exist. The message for a
+// missing Secret repeats the name and shows a command, and anybody who may write a sync
+// chooses the name.
+func TestASyncDoesNotWaitForASecretThatCannotExist(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"My-Secret", "other/my-secret", "tls\nRepair it with: kubectl delete namespace certs"} {
+		sync := syncOf("https://my-vault.vault.azure.net")
+		sync.Spec.Source.SecretRef.Name = name
+		c := newCluster(t, interceptor.Funcs{}, sync)
+		key := client.ObjectKeyFromObject(sync)
+		if _, err := c.syncsTo(&oneVault{}).Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Errorf("Reconcile: %v, want no retry", err)
+		}
+		if err := c.Get(t.Context(), key, sync); err != nil {
+			t.Fatal(err)
+		}
+		ready := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady)
+		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != ReasonSourceInvalid || strings.Contains(ready.Message, name) {
+			t.Errorf("Ready = %+v, want False because of %s, without the name", ready, ReasonSourceInvalid)
+		}
+	}
+}
+
 // Its syncs could only ever fail, so no certificate may be ordered for them.
 func TestAPolicyRefusesAnAddressThatNoVaultHas(t *testing.T) {
 	t.Parallel()
