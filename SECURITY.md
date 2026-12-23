@@ -46,6 +46,10 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 | `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
 | The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. The setup script assigns this role from 0.2.0 on. In Terraform, set `use_import_only_role = true`. |
 
-Let nobody else write into the `certificateNamespace` of a policy. Whoever may create
-Secrets, Certificates or sync resources there decides which names the certificates get,
-and so what they replace in Key Vault.
+## Two namespaces to keep others out of
+
+- **The operator's own.** Whoever may start a pod there can give it the operator's
+  ServiceAccount, and with that all of its rights, in the cluster and in Azure.
+- **The `certificateNamespace` of a policy.** Whoever may create Secrets, Certificates or
+  sync resources there decides which names the certificates get, and so what they replace
+  in Key Vault.
