@@ -25,10 +25,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
+	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
 	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
@@ -49,7 +51,9 @@ type cluster struct {
 func newCluster(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) *cluster {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, cmapi.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{
+		clientgoscheme.AddToScheme, cmapi.AddToScheme, gatewayv1.Install, v1alpha1.AddToScheme,
+	} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -438,31 +442,178 @@ func TestANameLeavesOnlyAfterACompletePass(t *testing.T) {
 func TestAFailedPassSaysWhatFailedAndKeepsTheList(t *testing.T) {
 	t.Parallel()
 	down := errors.New("the API server is down")
-	fails := false
-	c := newCluster(t, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*networkingv1.IngressList); ok && fails {
-				return down
-			}
-			return c.List(ctx, list, opts...)
+	for _, refused := range []client.ObjectList{&networkingv1.IngressList{}, &cmapi.CertificateList{}} {
+		fails := false
+		c := newCluster(t, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if fails && reflect.TypeOf(list) == reflect.TypeOf(refused) {
+					return down
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}, testPolicy("x.com"), routes("www.x.com"))
+		before, _, err := c.pass(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fails = true
+		after, _, err := c.pass(t)
+		if !errors.Is(err, down) {
+			t.Errorf("%T: Reconcile() = %v, want a retry with backoff", refused, err)
+		}
+		if condition := ready(after); condition.Status != metav1.ConditionFalse || condition.Reason != ReasonDiscoveryFailed ||
+			!strings.Contains(condition.Message, down.Error()) {
+			t.Errorf("%T: Ready = %+v, want False because of %s", refused, condition, ReasonDiscoveryFailed)
+		}
+		if !meta.IsStatusConditionFalse(after.Status.Conditions, v1alpha1.ConditionDiscovered) {
+			t.Errorf("%T: conditions = %+v, want Discovered=False", refused, after.Status.Conditions)
+		}
+		if !slices.EqualFunc(after.Status.RequiredCertificates, before.Status.RequiredCertificates, samePlanned) {
+			t.Errorf("%T: requiredCertificates = %+v, want them as they were", refused, after.Status.RequiredCertificates)
+		}
+	}
+}
+
+// Each setting has to reach the plan. The limit and the selector also bound what
+// somebody who may create an Ingress can have issued.
+func TestEverySettingOfAPolicyCounts(t *testing.T) {
+	t.Parallel()
+	hostname := gatewayv1.Hostname("www.gateway.com")
+	for _, tc := range []struct {
+		name   string
+		change func(*v1alpha1.WildcardCertificatePolicySpec)
+		want   []string
+	}{
+		{"defaults", func(*v1alpha1.WildcardCertificatePolicySpec) {},
+			[]string{"*.gateway.com", "*.route.com", "*.sub.x.com *.x.com"}},
+		{"maxCertificates", func(s *v1alpha1.WildcardCertificatePolicySpec) { s.MaxCertificates = 1 },
+			[]string{"*.gateway.com"}},
+		{"grouping", func(s *v1alpha1.WildcardCertificatePolicySpec) { s.Grouping = v1alpha1.GroupingPerWildcard },
+			[]string{"*.gateway.com", "*.route.com", "*.sub.x.com", "*.x.com"}},
+		{"issueZoneWildcards", func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Zones, s.IssueZoneWildcards = []string{"z.com"}, true
 		},
-	}, testPolicy("x.com"), routes("www.x.com"))
-	before, _, err := c.pass(t)
+			[]string{"*.z.com"}},
+		{"ingress", func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Discovery = &v1alpha1.DiscoverySpec{Ingress: new(false)}
+		},
+			[]string{"*.gateway.com", "*.route.com"}},
+		{"httpRoutes", func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Discovery = &v1alpha1.DiscoverySpec{HTTPRoutes: new(false)}
+		},
+			[]string{"*.gateway.com", "*.sub.x.com *.x.com"}},
+		{"gateways", func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Discovery = &v1alpha1.DiscoverySpec{Gateways: new(false)}
+		},
+			[]string{"*.route.com", "*.sub.x.com *.x.com"}},
+		{"namespaceSelector", func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Discovery = &v1alpha1.DiscoverySpec{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "public"}}}
+		}, []string{"*.route.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy := testPolicy("x.com", "gateway.com", "route.com")
+			tc.change(&policy.Spec)
+			c := newCluster(t, interceptor.Funcs{}, policy, routes("www.x.com", "www.sub.x.com"),
+				&gatewayv1.Gateway{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "web"},
+					Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Hostname: &hostname}}},
+				},
+				&gatewayv1.HTTPRoute{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"},
+					Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"www.route.com"}},
+				},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "apps"}},
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop", Labels: map[string]string{"tier": "public"}}})
+			c.policies.HTTPRoutesAvailable, c.policies.GatewaysAvailable = true, true
+
+			got, result, err := c.pass(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, cert := range got.Status.RequiredCertificates {
+				names = append(names, strings.Join(cert.DNSNames, " "))
+			}
+			slices.Sort(names)
+			if !slices.Equal(names, tc.want) {
+				t.Errorf("certificates for %q, want %q", names, tc.want)
+			}
+			if result.RequeueAfter <= 0 {
+				t.Error("no later pass, so names would never leave and orphans would never be pruned")
+			}
+		})
+	}
+}
+
+// Somebody who edits a label at the wrong moment must not cost the pass its result.
+func TestALostStatusIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	kind := schema.GroupResource{Resource: "wildcardcertificatepolicies"}
+	conflict := apierrors.NewConflict(kind, policyName, errors.New("changed meanwhile"))
+	for _, tc := range []struct{ answer, want error }{{apierrors.NewNotFound(kind, policyName), nil}, {conflict, conflict}} {
+		c := newCluster(t, interceptor.Funcs{
+			SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return tc.answer
+			},
+		}, testPolicy("x.com"), routes("www.x.com"))
+		if _, _, err := c.pass(t); !errors.Is(err, tc.want) {
+			t.Errorf("%v: Reconcile() = %v, want %v", tc.answer, err, tc.want)
+		}
+	}
+}
+
+// Issuing costs rate limit, so a policy that cannot work issues nothing.
+func TestAnInvalidPolicyIssuesNothing(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(*v1alpha1.WildcardCertificatePolicySpec){
+		"a vault that is not on the list":             func(s *v1alpha1.WildcardCertificatePolicySpec) { s.KeyVault.Name = "another-vault" },
+		"a vault with the same name in another cloud": func(s *v1alpha1.WildcardCertificatePolicySpec) { s.KeyVault.Cloud = string(azure.CloudChina) },
+		"a selector without values": func(s *v1alpha1.WildcardCertificatePolicySpec) {
+			s.Discovery = &v1alpha1.DiscoverySpec{NamespaceSelector: &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "tier", Operator: metav1.LabelSelectorOpIn}},
+			}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			policy := testPolicy("x.com")
+			spoil(&policy.Spec)
+			c := newCluster(t, interceptor.Funcs{}, policy, routes("www.x.com"))
+			c.policies.AllowedVaults = domain.VaultAllowlist{"https://my-vault.vault.azure.net"}
+
+			got, result, err := c.pass(t)
+			if err != nil || result.RequeueAfter <= 0 || ready(got).Reason != ReasonConfigInvalid {
+				t.Errorf("Ready = %+v, %+v, %v; want %s and a later pass", ready(got), result, err, ReasonConfigInvalid)
+			}
+			if certificate, sync := c.exists(t, "wildcard-x-com"); certificate || sync {
+				t.Errorf("Certificate %v, sync %v; want none", certificate, sync)
+			}
+		})
+	}
+}
+
+// Key Vault gets what is in the Secret that a sync names, so another one's spec stays.
+func TestASyncThatSomebodyElseMadeIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	foreign := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: "wildcard-x-com"}}
+	foreign.Spec.Source.SecretRef.Name = "by-hand"
+	c := newCluster(t, interceptor.Funcs{}, foreign, testPolicy("x.com"), routes("www.x.com"))
+
+	policy, _, err := c.pass(t)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	fails = true
-	after, _, err := c.pass(t)
-	if !errors.Is(err, down) {
-		t.Errorf("Reconcile() = %v, want a retry with backoff", err)
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(foreign), foreign); err != nil {
+		t.Fatal(err)
 	}
-	if condition := ready(after); condition.Status != metav1.ConditionFalse || condition.Reason != ReasonDiscoveryFailed ||
-		!strings.Contains(condition.Message, down.Error()) {
-		t.Errorf("Ready = %+v, want False because of %s", condition, ReasonDiscoveryFailed)
+	if foreign.Spec.Source.SecretRef.Name != "by-hand" || len(foreign.OwnerReferences) != 0 {
+		t.Errorf("somebody else's sync was changed: %+v", foreign)
 	}
-	if !slices.EqualFunc(after.Status.RequiredCertificates, before.Status.RequiredCertificates, samePlanned) {
-		t.Errorf("requiredCertificates = %+v, want them as they were", after.Status.RequiredCertificates)
+	if condition := ready(policy); condition.Reason != ReasonIssuanceFailed ||
+		!strings.Contains(condition.Message, "kubectl label keyvaultcertificatesync.certsync.vileend.io/wildcard-x-com ") {
+		t.Errorf("Ready = %+v, want %s and what to do", condition, ReasonIssuanceFailed)
 	}
 }
 
@@ -479,6 +630,10 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 			policy.Spec.Discovery = &v1alpha1.DiscoverySpec{Gateways: new(true)}
 			ingress.Spec.Rules = routes("www.x.com").Spec.Rules
 		}, "discovery.gateways is enabled"},
+		{"another source is missing", func(policy *v1alpha1.WildcardCertificatePolicy, ingress *networkingv1.Ingress) {
+			policy.Spec.Discovery = &v1alpha1.DiscoverySpec{HTTPRoutes: new(true)}
+			ingress.Spec.Rules = routes("www.x.com").Spec.Rules
+		}, "discovery.httpRoutes is enabled"},
 		{"nothing is routed", func(_ *v1alpha1.WildcardCertificatePolicy, ingress *networkingv1.Ingress) {
 			ingress.Spec.Rules = nil
 		}, "planned no certificates at all"},
@@ -952,18 +1107,68 @@ func (v *emptyVault) Import(_ context.Context, ref app.VaultRef, _ app.ImportReq
 	return app.ImportResult{}, nil
 }
 
-// Without a certificateName the name comes from the hostnames. The listener does
-// not follow, so a new hostname must not change it.
-func TestASyncKeepsTheNameItHas(t *testing.T) {
-	t.Parallel()
+func bundleFor(t *testing.T, dnsNames ...string) *domain.Bundle {
+	t.Helper()
 	leaf := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{
-		DNSNames: []string{"a.x.com", "shop.x.com"}, NotBefore: fixedClock{}.Now().Add(-time.Hour), NotAfter: fixedClock{}.Now().Add(time.Hour),
+		DNSNames: dnsNames, NotBefore: fixedClock{}.Now().Add(-time.Hour), NotAfter: fixedClock{}.Now().Add(time.Hour),
 	})
 	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return bundle
+}
 
+// Somebody may change the certificate in Key Vault, and nothing tells the operator.
+func TestASyncThatWorkedLooksAgain(t *testing.T) {
+	t.Parallel()
+	sync := testSync("again")
+	sync.Spec.KeyVault.Cloud = string(azure.CloudChina)
+	c := newCluster(t, interceptor.Funcs{}, sync)
+	r := &KeyVaultCertificateSyncReconciler{
+		Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: oneBundle{bundleFor(t, "a.x.com")}, Vault: &emptyVault{},
+	}
+	result, err := r.Reconcile(t.Context(), requestFor(sync))
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Errorf("Reconcile() = %+v, %v; want another look later", result, err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(sync), sync); err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://my-vault.vault.azure.cn/secrets/again"; sync.Status.SecretIdentifier != want {
+		t.Errorf("secretIdentifier = %q, want %q", sync.Status.SecretIdentifier, want)
+	}
+}
+
+// takenVault has a certificate under every name, and nothing says where it is from.
+type takenVault struct{ emptyVault }
+
+func (*takenVault) Snapshot(context.Context, app.VaultRef) (domain.VaultSnapshot, error) {
+	return domain.VaultSnapshot{Exists: true, Enabled: true}, nil
+}
+
+func TestStrictOwnershipReachesTheSync(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[domain.OwnershipMode]int{domain.OwnershipAdoptUntagged: 1, domain.OwnershipStrict: 0} {
+		sync := testSync("ownership")
+		c, vault := newCluster(t, interceptor.Funcs{}, sync), &takenVault{}
+		r := &KeyVaultCertificateSyncReconciler{
+			Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: oneBundle{bundleFor(t, "a.x.com")}, Vault: vault, Ownership: mode,
+		}
+		if _, err := r.Reconcile(t.Context(), requestFor(sync)); err != nil {
+			t.Fatal(err)
+		}
+		if len(vault.imported) != want {
+			t.Errorf("%s: %d imports, want %d", mode, len(vault.imported), want)
+		}
+	}
+}
+
+// Without a certificateName the name comes from the hostnames. The listener does
+// not follow, so a new hostname must not change it.
+func TestASyncKeepsTheNameItHas(t *testing.T) {
+	t.Parallel()
+	bundle := bundleFor(t, "a.x.com", "shop.x.com")
 	for current, want := range map[string]string{"": "a-x-com", "shop-x-com": "shop-x-com"} {
 		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "by-hand", Name: "keeps-" + want}}
 		sync.Spec.KeyVault.Name, sync.Spec.Source.SecretRef.Name = "my-vault", "any"

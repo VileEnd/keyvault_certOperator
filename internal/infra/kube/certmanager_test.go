@@ -522,6 +522,18 @@ func TestClaim(t *testing.T) {
 			},
 			refused: []string{"another controller owns it, see its metadata.ownerReferences"}, hidden: "kubectl",
 		},
+		{
+			name: "somebody's with a link for a name", meta: metav1.ObjectMeta{
+				ResourceVersion: "1", OwnerReferences: ownedBy("see", "https://example.org/how-to-fix-it", "x"),
+			},
+			refused: []string{"another controller owns it, see its metadata.ownerReferences"}, hidden: "https",
+		},
+		{
+			name: "somebody's with a name that does not fit into a status", meta: metav1.ObjectMeta{
+				ResourceVersion: "1", OwnerReferences: ownedBy("Team", strings.Repeat("a", 40000), "x"),
+			},
+			refused: []string{"another controller owns it, see its metadata.ownerReferences"}, hidden: "aaaa",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

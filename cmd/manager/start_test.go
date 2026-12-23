@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
@@ -132,7 +134,8 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
 			credentialMode: string(azure.CredentialWorkloadIdentity),
 			vaultOwnership: string(domain.OwnershipAdoptUntagged),
-			azureCloud:     string(azure.CloudPublic), watchNamespaces: strings.Join(watch, ","),
+			azureCloud:     string(azure.CloudChina),
+			allowedVaults:  "my-vault", watchNamespaces: strings.Join(watch, ","),
 		}
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
@@ -204,6 +207,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("did not take over after the old pod had left")
 	}
+	doesItsWork(t, admin, create)
 	complete.stop()
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
@@ -218,16 +222,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		},
 	}
 	create(policy)
-	eventually(t, func() error {
-		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
-			return err
-		}
-		ready := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionReady)
-		if ready == nil || !strings.Contains(ready.Message, domain.ErrNamespaceNotWatched.Error()) {
-			return fmt.Errorf("Ready = %+v, want it to say that nobody watches kube-system", ready)
-		}
-		return nil
-	})
+	says(t, admin, policy, &policy.Status.Conditions, domain.ErrNamespaceNotWatched.Error())
 	// The alert CertSyncOperatorDown looks for this metric with this name.
 	eventually(t, func() error {
 		families, err := metrics.Registry.Gather()
@@ -243,6 +238,95 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 			}
 		}
 		return errors.New("the sync controller does not run under this name")
+	})
+}
+
+// doesItsWork checks what an operator can do with the roles and the flags it has, and
+// that includes deleting what it has made.
+func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) {
+	t.Helper()
+	const namespace = "default"
+	hostname := gatewayv1.Hostname("www.gateway.com")
+	create(&gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web"},
+		Spec: gatewayv1.GatewaySpec{GatewayClassName: "any", Listeners: []gatewayv1.Listener{
+			{Name: "http", Port: 80, Protocol: gatewayv1.HTTPProtocolType, Hostname: &hostname},
+		}},
+	})
+	create(&gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "web"},
+		Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"www.route.com"}},
+	})
+	policyFor := func(vault string) *v1alpha1.WildcardCertificatePolicy {
+		return &v1alpha1.WildcardCertificatePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "for-" + vault},
+			Spec: v1alpha1.WildcardCertificatePolicySpec{
+				Zones: []string{"gateway.com", "route.com"}, MaxCertificates: 5, OrphanPolicy: v1alpha1.OrphanPrune,
+				IssuerRef: v1alpha1.IssuerReference{Name: "any"}, CertificateNamespace: namespace, KeyVault: v1alpha1.KeyVaultSpec{Name: vault},
+			},
+		}
+	}
+	generated := func(want ...string) {
+		t.Helper()
+		eventually(t, func() error {
+			var certificates cmapi.CertificateList
+			var syncs v1alpha1.KeyVaultCertificateSyncList
+			if err := errors.Join(admin.List(t.Context(), &certificates), admin.List(t.Context(), &syncs)); err != nil {
+				return err
+			}
+			var got []string
+			for _, certificate := range certificates.Items {
+				got = append(got, "Certificate "+certificate.Name)
+			}
+			for _, sync := range syncs.Items {
+				got = append(got, "sync "+sync.Name)
+			}
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("there are %q, want %q", got, want)
+			}
+			return nil
+		})
+	}
+	policy := policyFor("my-vault")
+	create(policy)
+	generated("Certificate wildcard-gateway-com", "Certificate wildcard-route-com", "sync wildcard-gateway-com", "sync wildcard-route-com")
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+			return err
+		}
+		policy.Spec.Zones = []string{"gateway.com"}
+		return admin.Update(t.Context(), policy)
+	})
+	generated("Certificate wildcard-gateway-com", "sync wildcard-gateway-com")
+
+	// Both controllers know the vaults and the cloud from the flags. In another cloud,
+	// my-vault would have an address that is not on the list.
+	syncTo := func(name, vault string) *v1alpha1.KeyVaultCertificateSync {
+		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		sync.Spec.Source.SecretRef.Name, sync.Spec.KeyVault.Name = "none", vault
+		return sync
+	}
+	allowed := syncTo("wildcard-gateway-com", "my-vault")
+	says(t, admin, allowed, &allowed.Status.Conditions, "SourceNotFound: ")
+	elsewhere, forbidden := policyFor("another-vault"), syncTo("elsewhere", "another-vault")
+	create(elsewhere)
+	create(forbidden)
+	says(t, admin, elsewhere, &elsewhere.Status.Conditions, "https://another-vault.vault.azure.cn")
+	says(t, admin, forbidden, &forbidden.Status.Conditions, "https://another-vault.vault.azure.cn")
+}
+
+// says waits until the Ready condition of a resource has this in its reason or message.
+func says(t *testing.T, admin client.Client, obj client.Object, conditions *[]metav1.Condition, want string) {
+	t.Helper()
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		ready := meta.FindStatusCondition(*conditions, v1alpha1.ConditionReady)
+		if ready == nil || !strings.Contains(ready.Reason+": "+ready.Message, want) {
+			return fmt.Errorf("%T %s: Ready = %+v, want %q", obj, obj.GetName(), ready, want)
+		}
+		return nil
 	})
 }
 
