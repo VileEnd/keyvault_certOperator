@@ -6,6 +6,49 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.4.0
+
+A certificate keeps its name in Key Vault.
+
+**Fixed**
+
+- **New hostnames no longer rename a certificate.** If nothing needs `*.x.com` itself,
+  the certificate of the zone is named after its first name in the alphabet. When a
+  hostname appeared that sorts before it, the operator made a second certificate under
+  another name. The listener stayed on the first one, which got no new hostnames, and
+  with `orphanPolicy: Prune` it was not even renewed any more. Now the name stays.
+- **A name never goes to another certificate.** `foo.example.com` and `foo-example.com`
+  both lead to `wildcard-foo-example-com`. When the second one appeared, or the first
+  one was gone for a moment, they could swap, and a listener got a certificate for
+  other hostnames.
+- **Both also hold with `orphanPolicy: Prune`.** A pruned certificate gets its name back
+  when one of its hostnames is back. Until then no other certificate of this policy gets
+  it. This works as long as its Secret is there.
+- **A certificate that somebody deletes comes back with all of its names.** The new one
+  lacked those that no route needs there any more, but that a listener may still use. The
+  same happened when only the sync resource was deleted.
+- **Another `grouping` or a wider zone continues the certificates you have**, as far as
+  they still cover something that is needed.
+- When there are more certificates than `maxCertificates` allows, those that are in use
+  come before old ones that are needed again. The same goes for the names in a zone that
+  has more than 100 of them.
+
+**Changed**
+
+- **`certificateNamespace` can no longer be edited.** The old certificates stayed behind
+  and went on feeding Key Vault, while the policy said Ready.
+  [How to move them](docs/install.md#move-the-certificates-to-another-namespace).
+- The first pass adds the annotation `certsync.vileend.io/covers` to every Certificate
+  and sync resource that a policy still needs. Nothing else changes, and nothing is
+  issued or imported again.
+
+**Before you go back to 0.3.0 or older**, set `orphanPolicy: Retain` in every policy that
+has `Prune`. Older versions name the certificates after their hostnames again. If
+hostnames have changed in the meantime, such a version makes a second certificate, and
+with `Prune` it deletes the one that your listener uses. Before you set `Prune` again, in
+any version, point your listeners at the certificates that `status.applicationGateway`
+names.
+
 ## 0.3.0
 
 It tells you when something is wrong, and where to look.

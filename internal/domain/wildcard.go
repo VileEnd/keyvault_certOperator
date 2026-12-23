@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +44,10 @@ const MaxListenerHostnames = 5
 type CertificateRequest struct {
 	// Name is the Key Vault certificate name and the cert-manager Certificate name.
 	Name string
+	// Covers says what the certificate is for: "zone:x.com" or "name:x.com", depending
+	// on the grouping. It stays as it is when the DNS names change, so it finds the
+	// certificate again.
+	Covers string
 	// Zone is the allowlisted zone this certificate was planned under.
 	Zone string
 	// DNSNames are the SANs, sorted, e.g. ["*.x.com", "x.com"].
@@ -122,13 +128,14 @@ type PlanInput struct {
 	MaxCertificates int
 	// Existing are the certificates this policy generated earlier.
 	//
+	// A planned certificate continues one of them wherever it can, see
+	// nameCertificates, and keeps names that a listener may use, see keptNames.
+	// The rest are orphans.
+	//
 	// At a limit they come first: MaxCertificates turns away a new certificate
 	// rather than one that exists, and MaxDNSNamesPerCertificate a new name
 	// rather than one the certificate already carries. Otherwise a zone or a
 	// hostname that merely sorts early would push out one that is being served.
-	//
-	// They also decide which names a certificate keeps, see keptNames, and which
-	// certificates are orphans.
 	Existing []ExistingCertificate
 	// Now is the time the renewal of an existing certificate is compared with.
 	Now time.Time
@@ -191,13 +198,15 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	routed := map[string]struct{}{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
-	requested, issued := map[string]struct{}{}, map[string]struct{}{}
+	requested, issued := map[string]int{}, map[string]struct{}{}
 	for _, cert := range in.Existing {
 		existing[cert.Name] = cert
-		for _, name := range normalized(cert.DNSNames) {
-			requested[name] = struct{}{}
+		for _, name := range cert.names() {
+			if best, ok := requested[name]; !ok || standing(cert) < best {
+				requested[name] = standing(cert)
+			}
 		}
-		for _, name := range normalized(cert.Issued) {
+		for _, name := range cert.inUse() {
 			issued[name] = struct{}{}
 		}
 	}
@@ -266,6 +275,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	nameCertificates(certs, in.Existing, zones, grouping)
 
 	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
 	for _, cert := range overflow {
@@ -289,10 +299,10 @@ func BuildPlan(in PlanInput) (Plan, error) {
 // capDNSNames bounds one zone's names to MaxDNSNamesPerCertificate.
 //
 // The zone's own wildcard and apex come first, then names an existing
-// certificate already carries, then the rest in sort order. The cap applies to
-// the zone as a whole under either grouping: it is what bounds how much
-// issuance one zone can be made to ask for.
-func capDNSNames(zone string, names, existing map[string]struct{}) (kept map[string]struct{}, dropped []string) {
+// certificate already carries, the one most likely in use before the others, then
+// the rest in sort order. The cap applies to the zone as a whole under either
+// grouping: it is what bounds how much issuance one zone can be made to ask for.
+func capDNSNames(zone string, names map[string]struct{}, existing map[string]int) (kept map[string]struct{}, dropped []string) {
 	if len(names) <= MaxDNSNamesPerCertificate {
 		return names, nil
 	}
@@ -300,12 +310,12 @@ func capDNSNames(zone string, names, existing map[string]struct{}) (kept map[str
 	sorted := sortedKeys(names)
 	rank := func(name string) int {
 		if name == "*."+zone || name == zone {
-			return 0
+			return -1
 		}
-		if _, ok := existing[name]; ok {
-			return 1
+		if best, ok := existing[name]; ok {
+			return best
 		}
-		return 2
+		return standing(ExistingCertificate{})
 	}
 	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
 
@@ -380,7 +390,8 @@ func whyNotIssuable(name string) string {
 	return ""
 }
 
-// group packs required SANs into certificates.
+// group packs required SANs into certificates. Each has the name that it would get
+// as a new one, and they are sorted by that.
 func group(required map[string]map[string]struct{}, grouping Grouping) ([]CertificateRequest, error) {
 	var certs []CertificateRequest
 
@@ -394,7 +405,7 @@ func group(required map[string]map[string]struct{}, grouping Grouping) ([]Certif
 		names := sortedKeys(required[zone])
 		switch grouping {
 		case GroupingPerZone:
-			cert, err := newRequest(zone, perZoneNameSeed(zone, names), names)
+			cert, err := newRequest(zone, grouping, perZoneNameSeed(zone, names), names)
 			if err != nil {
 				return nil, err
 			}
@@ -411,14 +422,14 @@ func group(required map[string]map[string]struct{}, grouping Grouping) ([]Certif
 						apexes = remove(apexes, apex)
 					}
 				}
-				cert, err := newRequest(zone, wildcard, members)
+				cert, err := newRequest(zone, grouping, wildcard, members)
 				if err != nil {
 					return nil, err
 				}
 				certs = append(certs, cert)
 			}
 			for _, apex := range apexes {
-				cert, err := newRequest(zone, apex, []string{apex})
+				cert, err := newRequest(zone, grouping, apex, []string{apex})
 				if err != nil {
 					return nil, err
 				}
@@ -430,22 +441,15 @@ func group(required map[string]map[string]struct{}, grouping Grouping) ([]Certif
 	}
 
 	sort.SliceStable(certs, func(i, j int) bool { return certs[i].Name < certs[j].Name })
-	return resolveNameCollisions(certs), nil
+	return certs, nil
 }
 
-// perZoneNameSeed picks the SAN a zone certificate should be named after.
+// perZoneNameSeed picks the SAN a new zone certificate is named after.
 //
-// The zone's own wildcard wins when it is covered, which is the ordinary case
-// and keeps the name an Application Gateway listener is already configured
-// with. Naming after the zone unconditionally would be a lie whenever
-// "*.<zone>" is not actually a SAN: a certificate holding only "*.b.x.com"
-// would still be called "wildcard-x-com", and wiring that onto an "*.x.com"
-// listener fails every request the listener accepts.
-//
-// The consequence to know about is that discovering "*.<zone>" later renames
-// the certificate, leaving the old one as an orphan. Setting
-// issueZoneWildcards pins the name, because the zone wildcard is then always
-// covered.
+// The zone's own wildcard wins when it is covered, which is the ordinary case.
+// Naming after the zone unconditionally would be a lie whenever "*.<zone>" is not
+// actually a SAN: somebody would set up a listener for "*.x.com" with a
+// "wildcard-x-com" that holds only "*.b.x.com", and every request to it would fail.
 func perZoneNameSeed(zone string, names []string) string {
 	if wildcard := "*." + zone; contains(names, wildcard) {
 		return wildcard
@@ -455,74 +459,32 @@ func perZoneNameSeed(zone string, names []string) string {
 	return PrimaryDNSName(names)
 }
 
-func newRequest(zone, nameSeed string, dnsNames []string) (CertificateRequest, error) {
+func newRequest(zone string, grouping Grouping, nameSeed string, dnsNames []string) (CertificateRequest, error) {
 	name, err := DeriveVaultCertificateName(nameSeed)
 	if err != nil {
 		return CertificateRequest{}, err
 	}
 	sorted := append([]string(nil), dnsNames...)
 	sort.Strings(sorted)
-	return CertificateRequest{Name: name, Zone: zone, DNSNames: sorted}, nil
+	return CertificateRequest{
+		Name: name, Zone: zone, Covers: purpose(nameSeed, []string{zone}, grouping), DNSNames: sorted,
+	}, nil
 }
 
-// resolveNameCollisions makes derived names unique. The "." to "-" mapping is
-// not injective, so "foo.example.com" and "foo-example.com" would otherwise
-// share a Key Vault object.
-func resolveNameCollisions(certs []CertificateRequest) []CertificateRequest {
-	seen := map[string]struct{}{}
-	for i, cert := range certs {
-		name := cert.Name
-		if _, taken := seen[name]; taken {
-			name = DisambiguateVaultName(name, strings.Join(cert.DNSNames, ","))
-		}
-		// Registered under the name actually used, not the one it collided
-		// with, so a disambiguated name cannot silently collide in its turn.
-		seen[name] = struct{}{}
-		certs[i].Name = name
-	}
-	return certs
-}
-
-// applyLimit enforces MaxCertificates, preferring certificates that already
-// exist over ones that would be new.
-//
-// Truncating the sorted plan instead is what the cap used to do, and it evicts
-// whichever name happens to sort last. The evicted certificate then gets no new
-// names although it is being served, and all that because of an unrelated zone.
-// Overflowing the *new* certificate says the same thing ("you are at the cap")
-// without that.
+// applyLimit enforces MaxCertificates. Certificates that a listener may use come
+// first, those of the last pass before the others that exist. Going by sort order
+// alone would let an unrelated zone push one of them out, and it would get no new
+// names from then on.
 func applyLimit(certs []CertificateRequest, max int, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
 	if max <= 0 || len(certs) <= max {
 		return certs, nil
 	}
-
-	// Two passes over the already-sorted plan: existing certificates claim
-	// their slots first, then whatever room is left goes to new ones. Both walk
-	// the plan in order, so lowering MaxCertificates drops deterministically
-	// rather than arbitrarily.
-	keep := make(map[string]struct{}, max)
-	for _, cert := range certs {
-		if len(keep) == max {
-			break
-		}
-		if _, ok := existing[cert.Name]; ok {
-			keep[cert.Name] = struct{}{}
-		}
-	}
-	for _, cert := range certs {
-		if len(keep) == max {
-			break
-		}
-		keep[cert.Name] = struct{}{}
-	}
-
-	for _, cert := range certs {
-		if _, ok := keep[cert.Name]; ok {
-			kept = append(kept, cert)
-		} else {
-			overflow = append(overflow, cert)
-		}
-	}
+	ranked := slices.Clone(certs)
+	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int {
+		return cmp.Compare(standing(existing[a.Name]), standing(existing[b.Name]))
+	})
+	kept, overflow = ranked[:max], ranked[max:]
+	slices.SortFunc(kept, byName)
 	return kept, overflow
 }
 

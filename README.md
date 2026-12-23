@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.3.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.4.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -181,7 +181,7 @@ for a commented example.
 | `discovery.namespaceSelector` | all | Narrow discovery by namespace labels. |
 | `grouping` | `PerZone` | One SAN certificate per zone, or `PerWildcard`. |
 | `issuerRef` | — | Referenced, never created. Must use a DNS-01 solver. |
-| `certificateNamespace` | — | Where Certificates, Secrets and syncs are created. |
+| `certificateNamespace` | — | Where Certificates, Secrets and syncs are created. Cannot be changed; [this is how to move them](docs/install.md#move-the-certificates-to-another-namespace). |
 | `orphanPolicy` | `Retain` | `Prune` also deletes no-longer-required resources. |
 
 #### Gateway API (Envoy Gateway, Istio)
@@ -228,15 +228,18 @@ Operational notes:
   unavailable at startup. Each case reports `Ready=False` with reason
   `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
   renewed or synced: a listener that still uses it would one day serve an expired
-  one. `issueZoneWildcards: true` plans the wildcard of every zone without
-  discovery, but all other names still depend on it. Even in a good pass, a
-  certificate goes only once Key Vault holds the ones that are now planned for its
-  hostnames.
+  one. When its hostnames are back, it continues under the same name, as long as its
+  Secret is there and no other policy has taken the name in the meantime. cert-manager
+  leaves the Secret, unless it runs with `--enable-certificate-owner-ref`.
+  `issueZoneWildcards: true` plans the wildcard of every zone without discovery, but
+  all other names still depend on it. Even in a good pass, a certificate goes only
+  once Key Vault holds the ones that are now planned for its hostnames.
 - As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
   lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
   it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
-  policy; those that no `Certificate` names any more are leftovers:
+  policy; those that no `Certificate` names any more are leftovers. Each still
+  reserves its name, so delete one only if no listener uses that name:
 
   ```bash
   kubectl get secret -n <certificateNamespace> -l certsync.vileend.io/policy=<policy>
@@ -344,7 +347,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
@@ -392,6 +395,26 @@ optional: a required zone allowlist, a Public Suffix List check that makes
 CA refuses, for example one with more than ten labels, is skipped as well, because
 it would block all other names on the same certificate. Anything skipped is
 reported in `status.skippedHosts` with a reason — never dropped silently.
+
+**A certificate keeps its name in Key Vault.** A listener refers to it by name, so
+the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
+if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
+certificate is for is written on its `Certificate` and its sync resource, in the
+annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
+you want that, delete both, and the Secret as well:
+
+```bash
+kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
+```
+
+The next pass has a new certificate issued under a new name. Point the listener at it,
+because nothing renews the old one any more. If the old name comes back, the operator
+was faster than `kubectl`. Then run it again.
+
+If you make a zone narrower, its certificate stays as it was, because a listener may
+still use the names that are no longer in the zone. What is still in it gets a new
+certificate. With `orphanPolicy: Prune`, the old one goes once Key Vault has the new
+one, so set `Retain` until your listeners use that.
 
 **A certificate keeps its names until it renews.** When the last route for a
 hostname disappears, the name stays on the certificate until the next renewal.

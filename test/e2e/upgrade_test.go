@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -16,12 +15,13 @@ import (
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
@@ -29,9 +29,12 @@ import (
 )
 
 var (
-	upgradePolicies = []string{"e2e-upgrade-gateway", "e2e-upgrade-prune"}
-	// Written by hand, and then what each policy generates.
-	upgradeSyncs = []string{"upgrade", "wildcard-upgrade-gateway-example", "wildcard-upgrade-prune-example"}
+	upgradePolicies = []string{"e2e-upgrade-gateway", "e2e-upgrade-prune", "e2e-upgrade-names"}
+	// Written by hand, and then what each policy generates. Nothing needs the wildcard
+	// of the last zone, so that certificate is named after a hostname.
+	upgradeSyncs = []string{
+		"upgrade", "wildcard-upgrade-gateway-example", "wildcard-upgrade-prune-example", "wildcard-b-upgrade-names-example",
+	}
 )
 
 // An upgrade is only a version bump: the new program takes over what the
@@ -40,8 +43,7 @@ var (
 // vault that can never be deleted, and a new name takes the certificate away
 // from the listener that uses it.
 //
-// One thing does change: versions before 0.2.0 set a finalizer, and the new
-// program takes it off.
+// Two things do change, see upgraded.
 //
 // Both programs run with the CRDs and the ClusterRole of this checkout. An
 // upgrade installs those first, and a cluster that pins the old image keeps it
@@ -120,20 +122,24 @@ func testUpgradeFrom(t *testing.T, released string) {
 	zone.Spec.IssueZoneWildcards = true
 	h.mustCreatePolicy(t, zone)
 
-	for _, name := range upgradeSyncs[1:] {
-		h.issue(t, ca, name)
+	// The third one has hostnames that change later.
+	route := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "upgrade-names", Namespace: appNamespace},
+		Spec:       gatewayv1.HTTPRouteSpec{Hostnames: []gatewayv1.Hostname{"app.b.upgrade-names.example"}},
+	}
+	h.mustCreate(t, route)
+	h.mustCreatePolicy(t, h.upgradePolicy("names"))
+
+	for i, dnsName := range []string{"*.upgrade-gateway.example", "*.upgrade-prune.example", "*.b.upgrade-names.example"} {
+		h.issue(t, ca, upgradeSyncs[i+1], dnsName)
 	}
 	eventually(t, 3*time.Minute, func() error { return h.lookedAt(ctx, time.Time{}) })
 	h.settle(t)
 
 	stopReleased()
 	before := h.snapshot(t)
-
-	// Times in status are whole seconds. The new program starts in a later one,
-	// so that its times cannot be mistaken for those of the released program.
-	restart := time.Now().Truncate(time.Second).Add(time.Second)
-	time.Sleep(time.Until(restart))
-	h.startOperator(t, operatorBinary(t), strict)
+	restart := nextSecond()
+	stopNew := h.startOperator(t, operatorBinary(t), strict)
 
 	// Without this, "nothing changed" could also mean that nothing happened yet.
 	// It does not end the test, because the comparison shows the reason.
@@ -142,7 +148,7 @@ func testUpgradeFrom(t *testing.T, released string) {
 	}
 	// One change can cause the next: a new spec, a new certificate, an import.
 	time.Sleep(3 * time.Second)
-	for _, difference := range before.diff(h.snapshot(t)) {
+	for _, difference := range before.upgraded().diff(h.snapshot(t)) {
 		t.Error(difference)
 	}
 	if t.Failed() {
@@ -165,6 +171,60 @@ func testUpgradeFrom(t *testing.T, released string) {
 	if err := h.lookedAt(ctx, restart); err != nil {
 		t.Errorf("after the renewal: %v", err)
 	}
+
+	// A listener refers to its certificate by name. This hostname comes first in the
+	// alphabet, and that was enough for another name before 0.4.0.
+	listener := upgradeSyncs[3]
+	mustRetry(t, func() error {
+		if err := h.client.Get(ctx, client.ObjectKeyFromObject(route), route); err != nil {
+			return err
+		}
+		route.Spec.Hostnames = []gatewayv1.Hostname{"app.a.upgrade-names.example", "app.b.upgrade-names.example"}
+		return h.client.Update(ctx, route)
+	})
+	names := []string{"*.a.upgrade-names.example", "*.b.upgrade-names.example"}
+	h.issue(t, ca, listener, names...)
+	eventually(t, 2*time.Minute, func() error {
+		if served := h.served(listener); !slices.Equal(served, names) {
+			return fmt.Errorf("the listener serves %v, want %v", served, names)
+		}
+		return nil
+	})
+
+	// The way back, with what the changelog says to do before it. The released program
+	// may ask for certificates under names of its own, but this one has to stay and be
+	// renewed as long as a listener may use it.
+	for _, name := range upgradePolicies {
+		mustRetry(t, func() error {
+			var policy v1alpha1.WildcardCertificatePolicy
+			if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &policy); err != nil {
+				return err
+			}
+			policy.Spec.OrphanPolicy = v1alpha1.OrphanRetain
+			return h.client.Update(ctx, &policy)
+		})
+	}
+	stopNew()
+	restart = nextSecond()
+	h.startOperator(t, released, strict)
+	eventually(t, time.Minute, func() error { return h.lookedAt(ctx, restart) })
+	want = h.vault.ImportCount(listener) + 1
+	h.renew(t, ca, listener)
+	eventually(t, 2*time.Minute, func() error {
+		if n := h.vault.ImportCount(listener); n < want {
+			return fmt.Errorf("imports = %d, want %d: %s does not renew the certificate of the listener", n, want, released)
+		}
+		return nil
+	})
+}
+
+// nextSecond waits for a new second and returns it. Times in status are whole
+// seconds, so those of the program that starts next cannot be mistaken for those of
+// the one before.
+func nextSecond() time.Time {
+	next := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(next))
+	return next
 }
 
 func (h *harness) upgradePolicy(name string) *v1alpha1.WildcardCertificatePolicy {
@@ -182,20 +242,61 @@ func (h *harness) upgradePolicy(name string) *v1alpha1.WildcardCertificatePolicy
 	}
 }
 
-// issue waits for a generated Certificate. Where no cert-manager is running, it
-// also writes the Secret that the Certificate asks for.
-func (h *harness) issue(t *testing.T, ca *testutil.Authority, name string) {
+// issue waits until a policy asks for a certificate with these names. Where no
+// cert-manager is running, it also writes the Secret.
+func (h *harness) issue(t *testing.T, ca *testutil.Authority, name string, dnsNames ...string) {
 	t.Helper()
-	var cert cmapi.Certificate
 	eventually(t, 90*time.Second, func() error {
-		return h.client.Get(t.Context(), client.ObjectKey{Namespace: certNamespace, Name: name}, &cert)
+		var cert cmapi.Certificate
+		if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: certNamespace, Name: name}, &cert); err != nil {
+			return err
+		}
+		if !slices.Equal(cert.Spec.DNSNames, dnsNames) {
+			return fmt.Errorf("Certificate %s asks for %v, want %v", name, cert.Spec.DNSNames, dnsNames)
+		}
+		return nil
 	})
-	if certManagerRuns() {
-		return
+	if !certManagerRuns() {
+		h.renew(t, ca, name)
 	}
-	secret := tlsSecret(t, cert.Spec.SecretName, ca.Issue(t, testutil.LeafOptions{DNSNames: cert.Spec.DNSNames}))
-	secret.Labels = cert.Spec.SecretTemplate.Labels
-	h.mustCreate(t, secret)
+}
+
+// renew has a certificate issued again before its time, as "cmctl renew" does.
+// Where no cert-manager is running, it writes the Secret instead.
+func (h *harness) renew(t *testing.T, ca *testutil.Authority, name string) {
+	t.Helper()
+	mustRetry(t, func() error {
+		var cert cmapi.Certificate
+		if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: certNamespace, Name: name}, &cert); err != nil {
+			return err
+		}
+		if certManagerRuns() {
+			cert.Status.Conditions = append(slices.DeleteFunc(cert.Status.Conditions, func(c cmapi.CertificateCondition) bool {
+				return c.Type == cmapi.CertificateConditionIssuing
+			}), cmapi.CertificateCondition{
+				Type: cmapi.CertificateConditionIssuing, Status: cmmeta.ConditionTrue, ObservedGeneration: cert.Generation,
+				Reason: "ManuallyTriggered", Message: "renewed by the end-to-end suite", LastTransitionTime: new(metav1.Now()),
+			})
+			return h.client.Status().Update(t.Context(), &cert)
+		}
+		secret := tlsSecret(t, cert.Spec.SecretName, ca.Issue(t, testutil.LeafOptions{DNSNames: cert.Spec.DNSNames}))
+		secret.Labels = cert.Spec.SecretTemplate.Labels
+		err := h.client.Create(t.Context(), secret)
+		if apierrors.IsAlreadyExists(err) {
+			err = h.client.Update(t.Context(), secret)
+		}
+		return err
+	})
+}
+
+// served returns the names on the newest version of a certificate in Key Vault.
+func (h *harness) served(name string) []string {
+	for _, imported := range slices.Backward(h.vault.Imports()) {
+		if imported.Name == name {
+			return slices.Sorted(slices.Values(imported.Leaf.DNSNames))
+		}
+	}
+	return nil
 }
 
 func certManagerRuns() bool { return os.Getenv("E2E_CERT_MANAGER") == "1" }
@@ -208,7 +309,7 @@ func (h *harness) lookedAt(ctx context.Context, since time.Time) error {
 		if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &policy); err != nil {
 			return err
 		}
-		if err := readySince(since, &policy, policy.Status.LastDiscoveryTime, policy.Status.Conditions); err != nil {
+		if err := readySince(since, policy.Status.LastDiscoveryTime, policy.Status.Conditions); err != nil {
 			return fmt.Errorf("policy %s: %w", name, err)
 		}
 	}
@@ -217,22 +318,19 @@ func (h *harness) lookedAt(ctx context.Context, since time.Time) error {
 		if err := h.client.Get(ctx, client.ObjectKey{Namespace: certNamespace, Name: name}, &sync); err != nil {
 			return err
 		}
-		if err := readySince(since, &sync, sync.Status.LastSyncTime, sync.Status.Conditions); err != nil {
+		if err := readySince(since, sync.Status.LastSyncTime, sync.Status.Conditions); err != nil {
 			return fmt.Errorf("sync %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func readySince(since time.Time, object client.Object, last *metav1.Time, conditions []metav1.Condition) error {
+func readySince(since time.Time, last *metav1.Time, conditions []metav1.Condition) error {
 	if !meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady) {
 		return fmt.Errorf("Ready = %+v", meta.FindStatusCondition(conditions, v1alpha1.ConditionReady))
 	}
 	if last == nil || last.Time.Before(since) {
 		return fmt.Errorf("last looked at %s, want %s or later", last, since)
-	}
-	if !since.IsZero() && controllerutil.ContainsFinalizer(object, v1alpha1.FinalizerName) {
-		return errors.New("the finalizer of the released program is still there")
 	}
 	return nil
 }
@@ -324,8 +422,6 @@ func (h *harness) snapshot(t *testing.T) snapshot {
 		// Every write changes these two, also one that only updates status.
 		unstructured.RemoveNestedField(content, "metadata", "resourceVersion")
 		unstructured.RemoveNestedField(content, "metadata", "managedFields")
-		// See TestUpgradeChangesNothing. lookedAt checks that it goes.
-		controllerutil.RemoveFinalizer(&object, v1alpha1.FinalizerName)
 
 		fields := map[string]string{}
 		flatten(fields, "metadata", content["metadata"])
@@ -368,6 +464,28 @@ func (h *harness) settle(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// upgraded returns what a snapshot has to be after an upgrade. It is the list of all
+// that an upgrade changes.
+func (s snapshot) upgraded() snapshot {
+	after := snapshot{}
+	for object, fields := range s {
+		fields = maps.Clone(fields)
+		after[object] = fields
+		// Versions before 0.2.0 set a finalizer, and the new program takes it off.
+		if fields["metadata.finalizers[0]"] == v1alpha1.FinalizerName {
+			delete(fields, "metadata.finalizers[0]")
+		}
+		// Since 0.4.0 it writes down what it made a resource for.
+		kind, _, _ := strings.Cut(object, " ")
+		if kind == "Certificate" || kind == "KeyVaultCertificateSync" {
+			if policy, ok := fields["metadata.labels."+v1alpha1.LabelPolicy]; ok {
+				fields["metadata.annotations."+v1alpha1.AnnotationCovers] = "zone:" + strings.TrimPrefix(policy, "e2e-") + ".example"
+			}
+		}
+	}
+	return after
 }
 
 // flatten gives every single value a path, so that a difference names the field

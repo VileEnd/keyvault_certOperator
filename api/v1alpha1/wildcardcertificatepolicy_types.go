@@ -14,13 +14,12 @@ const (
 	// and keeps the Application Gateway listener, site and certificate counts as
 	// low as possible -- all three share a hard, non-adjustable ceiling of 100.
 	//
-	// The certificate is named after a SAN it actually carries, which is
-	// "wildcard-<zone>" whenever the zone's own wildcard is covered. Where it
-	// is not -- a cluster routing only "a.b.x.com" needs "*.b.x.com", not
-	// "*.x.com" -- the name follows the SAN instead, because a listener
-	// configured against "wildcard-x-com" would otherwise be handed a
-	// certificate that matches nothing it serves. Set issueZoneWildcards to
-	// pin the name, since the zone wildcard is then always covered.
+	// A new certificate is named after a SAN it carries: "wildcard-<zone>" if the
+	// zone's own wildcard is covered, and otherwise the first one. A cluster that
+	// routes only "a.b.x.com" needs "*.b.x.com" and gets "wildcard-b-x-com". After
+	// that the name stays, whatever is added or removed, because a listener refers
+	// to it. Set issueZoneWildcards before the first pass to have it named after
+	// the zone in any case.
 	GroupingPerZone CertificateGrouping = "PerZone"
 	// GroupingPerWildcard issues one certificate per distinct wildcard.
 	GroupingPerWildcard CertificateGrouping = "PerWildcard"
@@ -38,7 +37,8 @@ const (
 	OrphanRetain OrphanPolicy = "Retain"
 	// OrphanPrune deletes the cert-manager Certificate and the sync resource, once
 	// Key Vault holds the certificates that are now planned for its hostnames.
-	// The Key Vault certificate itself is never deleted under either policy.
+	// The Key Vault certificate itself is never deleted under either policy, and as
+	// long as the Secret exists, no other certificate of this policy gets the name.
 	OrphanPrune OrphanPolicy = "Prune"
 )
 
@@ -176,8 +176,13 @@ type WildcardCertificatePolicySpec struct {
 
 	// CertificateNamespace is where the cert-manager Certificate resources, the
 	// resulting Secrets and the generated sync resources are created.
+	//
+	// It cannot be changed, because everything in the old namespace would stay
+	// behind and go on feeding Key Vault. A second policy can take over instead, see
+	// docs/install.md.
 	// +required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="certificateNamespace cannot be changed. To move the certificates, create a second policy: https://github.com/VileEnd/keyvault_certOperator/blob/main/docs/install.md#move-the-certificates-to-another-namespace"
 	CertificateNamespace string `json:"certificateNamespace"`
 
 	// KeyVault identifies the destination vault.
@@ -192,7 +197,8 @@ type WildcardCertificatePolicySpec struct {
 	// unavailable at startup. Each case is reported as PruneWithheld rather than
 	// acted on, because a pruned certificate is no longer renewed or synced.
 	// cert-manager keeps the issued Secret, unless it runs with
-	// --enable-certificate-owner-ref. IssueZoneWildcards plans the wildcard of
+	// --enable-certificate-owner-ref, and with it the certificate gets its name
+	// back when its hostnames are back. IssueZoneWildcards plans the wildcard of
 	// every zone without discovery, but all other names still depend on it.
 	//
 	// Each certificate is judged on its own as well: it stays while a hostname on

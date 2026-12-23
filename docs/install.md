@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.3.0
+    tag: 0.4.0
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.3.0/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.4.0/install.yaml
 patches:
 - patch: |
     apiVersion: v1
@@ -180,7 +180,8 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-From 0.2.0 back to 0.1.x there is, and from 0.3.0 for some addresses of a vault.
+So far there is for every step from 0.4.0 down to 0.1.x, so go back one version at a
+time.
 
 ## Check afterwards
 
@@ -208,6 +209,63 @@ From 0.2.0 back to 0.1.x there is, and from 0.3.0 for some addresses of a vault.
    $ az keyvault certificate show --vault-name my-vault -n wildcard-x-com \
        --query attributes.created -o tsv
    ```
+
+## Move the certificates to another namespace
+
+The `certificateNamespace` of a policy cannot be changed. Everything in the old
+namespace would stay behind, and the certificates in Key Vault would go on belonging
+to it. A second policy can take over instead, and your listeners have a certificate
+at every step:
+
+1. Look at the list of the old policy. Every listener has to use the certificate that
+   is named there for its hostname. If one uses another, change it now, because only
+   these certificates move:
+
+   ```console
+   $ kubectl get wcp <old policy> -o jsonpath='{.status.applicationGateway.listeners}' | jq
+   ```
+
+2. Create a policy with another name and the new `certificateNamespace`. The rest
+   stays the same. Wait until its certificates are issued:
+
+   ```console
+   $ kubectl get certificate -n <new namespace>
+   ```
+
+3. Look at the same list of the new policy. If it names another certificate for a
+   hostname, point the listener at that one as soon as the sync resource with its name
+   is `READY`:
+
+   ```console
+   $ kubectl get kvcs -n <new namespace>
+   ```
+
+   **If the hostname of a listener is missing in the new list, stop here.** The new
+   policy has no certificate for it, because nothing routes it at the moment or because
+   `maxCertificates` is reached.
+
+4. Those that are not `READY` have a name that is still in use, and Key Vault still
+   gets the old certificates. Hand these names over. If a listener from step 3 is waiting
+   for one of them, begin with that one, and point the listener at it before you hand over
+   the name that it uses now. Each of the sync resources says how, under `Message`, and
+   `Reason` is `VaultCertificateNotOwned`:
+
+   ```console
+   $ kubectl describe kvcs -n <new namespace>
+   ```
+
+   Within about an hour the new certificate is in Key Vault under the old name, and the
+   listener follows by itself. The old policy then says that its certificates are not
+   ready, because they no longer reach Key Vault.
+
+5. When the new policy says `True` under `CERTS READY`, delete the old one. Its
+   Certificates and sync resources go with it. Its Secrets and everything in Key Vault
+   stay.
+
+**With `force: true` in your Flux Kustomization, do not even try to edit the field.**
+Flux answers a refused change by deleting the policy and creating it again. The old
+Certificates and sync resources go with it, and the listeners keep a certificate that
+nothing renews until you have handed over every one of them as in step 4.
 
 ## Switch between the chart and kustomize
 

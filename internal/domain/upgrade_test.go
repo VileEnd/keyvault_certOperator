@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +23,13 @@ func TestBuildPlanAsksForWhatV013AskedFor(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(5000) {
 		cluster := newRandomCluster(seed)
+		prunes := cluster.IntN(2) == 0
 		for pass := range 4 {
 			cluster.change()
 			before := cluster.runV013(t)
+			if prunes {
+				cluster.prune(func(string) bool { return true })
+			}
 
 			after, err := domain.BuildPlan(cluster.input())
 			if err != nil {
@@ -45,7 +50,11 @@ type randomCluster struct {
 	max             int
 	grouping        domain.Grouping
 	zoneWildcards   bool
-	certificates    map[string][]string
+	certificates    map[string][]string  // by name, the DNS names on it
+	covers          map[string]string    // by name, unless v0.1.3 made it
+	required        map[string]bool      // by name, what the last pass planned
+	gone            map[string]bool      // by name, if only the Secret is left
+	expires         map[string]time.Time // by name, later than before if it was planned
 	possibleHosts   []string
 	possibleZones   []string
 	certificateTime time.Time
@@ -55,6 +64,9 @@ func newRandomCluster(seed uint64) *randomCluster {
 	c := &randomCluster{
 		Rand:         rand.New(rand.NewPCG(seed, 0)),
 		certificates: map[string][]string{},
+		covers:       map[string]string{},
+		gone:         map[string]bool{},
+		expires:      map[string]time.Time{},
 		// Names that are close to each other on purpose: "foo-x.com" and
 		// "foo.x.com" lead to the same Key Vault name.
 		possibleZones:   []string{"x.com", "b.x.com", "foo.x.com", "foo-x.com", "y.com", "a.y.com", "1z.com"},
@@ -99,6 +111,9 @@ func (c *randomCluster) runV013(t *testing.T) v013.Plan {
 			Grouping: v013.Grouping(c.grouping), IssueZoneWildcards: c.zoneWildcards,
 		}
 		for name, dnsNames := range c.certificates {
+			if c.gone[name] {
+				continue
+			}
 			in.Existing = append(in.Existing, name)
 			in.ExistingDNSNames = append(in.ExistingDNSNames, dnsNames...)
 		}
@@ -106,11 +121,34 @@ func (c *randomCluster) runV013(t *testing.T) v013.Plan {
 		if plan, err = v013.BuildPlan(in); err != nil {
 			t.Fatalf("v0.1.3: %v", err)
 		}
+		c.required = map[string]bool{}
 		for _, cert := range plan.Certificates {
-			c.certificates[cert.Name] = cert.DNSNames
+			c.issue(cert.Name, "", cert.DNSNames)
 		}
 	}
 	return plan
+}
+
+// issue does what a pass has done for a certificate that it planned.
+func (c *randomCluster) issue(name, covers string, dnsNames []string) {
+	c.certificates[name], c.covers[name], c.required[name], c.gone[name] = dnsNames, covers, true, false
+	if c.expires[name].IsZero() {
+		c.expires[name] = c.certificateTime
+	}
+	for _, other := range c.expires {
+		if !other.Before(c.expires[name]) {
+			c.expires[name] = other.Add(time.Hour)
+		}
+	}
+}
+
+// prune leaves only the Secret of certificates that the last pass did not plan.
+func (c *randomCluster) prune(removable func(name string) bool) {
+	for name := range c.certificates {
+		if !c.required[name] && removable(name) {
+			c.gone[name] = true
+		}
+	}
 }
 
 func (c *randomCluster) input() domain.PlanInput {
@@ -120,11 +158,31 @@ func (c *randomCluster) input() domain.PlanInput {
 		Now: c.certificateTime, DiscoveryComplete: len(c.hosts) > 0,
 	}
 	for name, dnsNames := range c.certificates {
-		in.Existing = append(in.Existing, domain.ExistingCertificate{
-			Name: name, DNSNames: dnsNames, Issued: dnsNames, RenewalTime: c.certificateTime.AddDate(0, 0, 60),
-		})
+		have := domain.ExistingCertificate{
+			Name: name, Covers: c.covers[name], Required: c.required[name],
+			DNSNames: dnsNames, Issued: dnsNames, InSecret: dnsNames, RenewalTime: c.certificateTime.AddDate(0, 0, 60),
+		}
+		if c.gone[name] {
+			have = domain.ExistingCertificate{Name: name, InSecret: dnsNames, Gone: true, NotAfter: c.expires[name]}
+		}
+		in.Existing = append(in.Existing, have)
 	}
 	return in
+}
+
+// apply does what a pass does with its plan under orphanPolicy Retain.
+func (c *randomCluster) apply(plan domain.Plan) {
+	c.required = map[string]bool{}
+	for _, cert := range plan.Certificates {
+		c.issue(cert.Name, cert.Covers, cert.AllNames())
+	}
+}
+
+// allows reports whether the policy may have a certificate with this name.
+func (c *randomCluster) allows(dnsName string) bool {
+	return slices.ContainsFunc(c.zones, func(zone string) bool {
+		return strings.HasSuffix("."+strings.TrimPrefix(dnsName, "*."), "."+zone)
+	})
 }
 
 func planDiff(before v013.Plan, after domain.Plan) string {

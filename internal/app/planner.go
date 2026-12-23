@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
@@ -17,6 +18,8 @@ type PolicySpec struct {
 	Zones []string
 	// MaxCertificates caps the plan; zero means unlimited.
 	MaxCertificates int
+	// Required are the names of the certificates that the last pass planned.
+	Required []string
 	// SourceMissing means that the policy requires a source of hostnames which
 	// the operator cannot read, so the discovered set is incomplete.
 	SourceMissing bool
@@ -27,6 +30,9 @@ type PolicySpec struct {
 	// VaultURL is the Key Vault the resulting certificates are synced to.
 	VaultURL string
 }
+
+// SecretSuffix follows the name of a certificate in the name of its Secret.
+const SecretSuffix = "-tls"
 
 // DesiredCertificate is one certificate the cluster should have, together with
 // everything the controller needs to create it and everything an operator needs
@@ -75,11 +81,15 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		return DesiredState{}, fmt.Errorf("discovering hostnames: %w", err)
 	}
 
-	// What exists already decides which certificates and names come first at a
-	// limit, and which names a certificate keeps although nothing routes them.
+	// What exists already decides how certificates are called, which of them and of
+	// their names come first at a limit, and which names stay although nothing
+	// routes them.
 	existing, err := p.Inventory.Existing(ctx, spec.CertificateNamespace, spec.Name)
 	if err != nil {
 		return DesiredState{}, err
+	}
+	for i := range existing {
+		existing[i].Required = slices.Contains(spec.Required, existing[i].Name)
 	}
 
 	plan, err := domain.BuildPlan(domain.PlanInput{
@@ -106,7 +116,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		ref := VaultRef{VaultURL: spec.VaultURL, CertificateName: cert.Name}
 		state.Certificates = append(state.Certificates, DesiredCertificate{
 			CertificateRequest: cert,
-			SecretName:         cert.Name + "-tls",
+			SecretName:         cert.Name + SecretSuffix,
 			SecretIdentifier:   ref.SecretIdentifier(),
 		})
 	}

@@ -704,6 +704,59 @@ func policyPasses(t *testing.T) float64 {
 	return passes
 }
 
+// With another namespace the policy would start over there, and leave behind the
+// certificates that Key Vault is fed from. Everything else can be edited, and Flux
+// can apply the same manifest as often as it likes.
+func TestPolicyStaysInItsNamespace(t *testing.T) {
+	requireEnvtest(t)
+	ctx := t.Context()
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "stays-put"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones:                []string{"stays-put.com"},
+			IssuerRef:            v1alpha1.IssuerReference{Name: "letsencrypt-dns"},
+			CertificateNamespace: "default",
+			KeyVault:             v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	apply := func(namespace string, zones ...string) error {
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy); err != nil {
+				return err
+			}
+			policy.Spec.CertificateNamespace, policy.Spec.Zones = namespace, zones
+			return k8sClient.Update(ctx, policy)
+		})
+	}
+	if err := k8sClient.Create(ctx, policy); err != nil {
+		t.Fatalf("creating policy: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
+	eventually(t, 10*time.Second, func() error { // The client reads from a cache.
+		return k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)
+	})
+
+	if err := apply("default", "stays-put.com"); err != nil {
+		t.Errorf("the same again: %v", err)
+	}
+	if err := apply("default", "stays-put.com", "more.com"); err != nil {
+		t.Errorf("another zone: %v", err)
+	}
+	if err := apply("elsewhere", "stays-put.com"); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "create a second policy") {
+		t.Errorf("another namespace: %v, want it refused with a way to do it", err)
+	}
+	// The status is written with the spec next to it, so the rule must let it through.
+	eventually(t, 10*time.Second, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy); err != nil {
+			return err
+		}
+		if policy.Status.ObservedGeneration != policy.Generation {
+			return fmt.Errorf("observedGeneration = %d, want %d", policy.Status.ObservedGeneration, policy.Generation)
+		}
+		return nil
+	})
+}
+
 // The policy has done its part as soon as it has asked for a certificate, and says
 // Ready. CertificatesReady is about what it got, and has to follow that on its own:
 // the next regular pass is a minute away at best.

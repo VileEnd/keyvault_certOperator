@@ -27,7 +27,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -35,7 +35,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com", "x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com", "x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com", "x.com"}},
 			},
 		},
 		{
@@ -43,7 +43,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"api.x.com", "a.sub.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.sub.x.com", "*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.sub.x.com", "*.x.com"}},
 			},
 		},
 		{
@@ -51,8 +51,8 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"a.sub.x.com", "b.x.com"},
 			zones: []string{"x.com", "sub.x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-sub-x-com", Zone: "sub.x.com", DNSNames: []string{"*.sub.x.com"}},
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-sub-x-com", Zone: "sub.x.com", Covers: "zone:sub.x.com", DNSNames: []string{"*.sub.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -60,7 +60,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"a.x.com", "b.x.com", "c.x.com", "d.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -68,7 +68,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"*.x.com"},
 			zones: []string{"x.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 		{
@@ -76,7 +76,7 @@ func TestBuildPlanDerivesCoveringWildcards(t *testing.T) {
 			hosts: []string{"API.X.COM.", "api.x.com"},
 			zones: []string{"X.com"},
 			want: []domain.CertificateRequest{
-				{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com"}},
+				{Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.x.com"}},
 			},
 		},
 	}
@@ -182,8 +182,8 @@ func TestBuildPlanPerWildcardGrouping(t *testing.T) {
 	}
 
 	want := []domain.CertificateRequest{
-		{Name: "wildcard-sub-x-com", Zone: "x.com", DNSNames: []string{"*.sub.x.com"}},
-		{Name: "wildcard-x-com", Zone: "x.com", DNSNames: []string{"*.x.com", "x.com"}},
+		{Name: "wildcard-sub-x-com", Zone: "x.com", Covers: "name:sub.x.com", DNSNames: []string{"*.sub.x.com"}},
+		{Name: "wildcard-x-com", Zone: "x.com", Covers: "name:x.com", DNSNames: []string{"*.x.com", "x.com"}},
 	}
 	if !reflect.DeepEqual(plan.Certificates, want) {
 		t.Errorf("certificates =\n  %+v\nwant\n  %+v", plan.Certificates, want)
@@ -333,21 +333,21 @@ func TestBuildPlanNamesAZoneCertificateAfterWhatItCovers(t *testing.T) {
 			name:  "no zone wildcard is covered",
 			hosts: []string{"a.b.x.com"},
 			want: domain.CertificateRequest{
-				Name: "wildcard-b-x-com", Zone: "x.com", DNSNames: []string{"*.b.x.com"},
+				Name: "wildcard-b-x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"*.b.x.com"},
 			},
 		},
 		{
 			name:  "only the apex is covered",
 			hosts: []string{"x.com"},
 			want: domain.CertificateRequest{
-				Name: "x-com", Zone: "x.com", DNSNames: []string{"x.com"},
+				Name: "x-com", Zone: "x.com", Covers: "zone:x.com", DNSNames: []string{"x.com"},
 			},
 		},
 		{
 			name:  "the zone wildcard wins when it is covered",
 			hosts: []string{"a.x.com", "a.b.x.com", "x.com"},
 			want: domain.CertificateRequest{
-				Name: "wildcard-x-com", Zone: "x.com",
+				Name: "wildcard-x-com", Zone: "x.com", Covers: "zone:x.com",
 				DNSNames: []string{"*.b.x.com", "*.x.com", "x.com"},
 			},
 		},
@@ -382,24 +382,27 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	}
 
 	// "b.com" sorts before both, so truncating the sorted plan would drop
-	// "wildcard-z-com" -- the certificate the cluster is already serving.
-	plan, err := domain.BuildPlan(domain.PlanInput{
-		Zones:              []string{"m.com", "z.com", "b.com"},
-		MaxCertificates:    cap,
-		IssueZoneWildcards: true,
-		Existing:           []domain.ExistingCertificate{{Name: issued[0]}, {Name: issued[1]}},
-	})
-	if err != nil {
-		t.Fatalf("BuildPlan: %v", err)
-	}
+	// "wildcard-z-com" -- the certificate the cluster is already serving. It may be
+	// serving one that was pruned as well.
+	for _, last := range []domain.ExistingCertificate{{Name: issued[1]}, left(issued[1], "*.z.com")} {
+		plan, err := domain.BuildPlan(domain.PlanInput{
+			Zones:              []string{"m.com", "z.com", "b.com"},
+			MaxCertificates:    cap,
+			IssueZoneWildcards: true,
+			Existing:           []domain.ExistingCertificate{{Name: issued[0]}, last},
+		})
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
+		}
 
-	got := requestNames(plan.Certificates)
-	if !reflect.DeepEqual(got, issued) {
-		t.Errorf("certificates = %v, want the already-issued %v", got, issued)
-	}
-	want := []domain.SkippedHost{{Host: "*.b.com", Reason: domain.ReasonMaxCertificates}}
-	if !reflect.DeepEqual(plan.Skipped, want) {
-		t.Errorf("skipped = %+v, want %+v", plan.Skipped, want)
+		got := requestNames(plan.Certificates)
+		if !reflect.DeepEqual(got, issued) {
+			t.Errorf("certificates = %v, want the already-issued %v", got, issued)
+		}
+		want := []domain.SkippedHost{{Host: "*.b.com", Reason: domain.ReasonMaxCertificates}}
+		if !reflect.DeepEqual(plan.Skipped, want) {
+			t.Errorf("skipped = %+v, want %+v", plan.Skipped, want)
+		}
 	}
 }
 
@@ -438,44 +441,53 @@ func requestNames(certs []domain.CertificateRequest) []string {
 // names the request is refused and the whole zone stops renewing.
 func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 	t.Parallel()
-	served := []string{"*.shop.x.com", "*.zz-last.x.com"}
+	inUse := []string{"*.shop.x.com", "*.zz-last.x.com"}
 	hosts := []string{"a.shop.x.com", "a.zz-last.x.com", "x.com", "a.x.com"}
+	var flood []string
 	for i := range 150 {
+		flood = append(flood, fmt.Sprintf("*.flood-%03d.x.com", i))
 		hosts = append(hosts, fmt.Sprintf("a.flood-%03d.x.com", i))
 	}
 
-	plan, err := domain.BuildPlan(domain.PlanInput{
-		Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10,
-		Existing: []domain.ExistingCertificate{{Name: "wildcard-x-com", DNSNames: served}},
-	})
-	if err != nil {
-		t.Fatalf("BuildPlan: %v", err)
-	}
-	if len(plan.Certificates) != 1 {
-		t.Fatalf("certificates = %d, want 1", len(plan.Certificates))
-	}
-	names := plan.Certificates[0].DNSNames
-	if len(names) != domain.MaxDNSNamesPerCertificate {
-		t.Fatalf("names = %d, want %d", len(names), domain.MaxDNSNamesPerCertificate)
-	}
-
-	// What is already served keeps its place. "*.zz-last.x.com" sorts after
-	// every flood name, so a cap that simply truncated would have dropped it.
-	for _, want := range append([]string{"*.x.com", "x.com"}, served...) {
-		if !slices.Contains(names, want) {
-			t.Errorf("%q was dropped from the certificate", want)
+	for _, existing := range [][]domain.ExistingCertificate{
+		{{Name: "wildcard-x-com", DNSNames: inUse}},
+		{left("wildcard-x-com", inUse...)},
+		// The others have had certificates as well, but nobody has needed those lately.
+		{required(served("wildcard-x-com", inUse...)), served("wildcard-flood-x-com", flood...)},
+		{left("wildcard-flood-x-com", append(flood, inUse...)...), served("wildcard-x-com", inUse...)},
+	} {
+		plan, err := domain.BuildPlan(domain.PlanInput{
+			Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, Existing: existing,
+		})
+		if err != nil {
+			t.Fatalf("BuildPlan: %v", err)
 		}
-	}
-
-	// And the overflow is reported, not silently lost.
-	dropped := 0
-	for _, skipped := range plan.Skipped {
-		if skipped.Reason == domain.ReasonMaxDNSNames {
-			dropped++
+		if len(plan.Certificates) != 1 {
+			t.Fatalf("certificates = %d, want 1", len(plan.Certificates))
 		}
-	}
-	if want := 154 - domain.MaxDNSNamesPerCertificate; dropped != want {
-		t.Errorf("reported %d names over the cap, want %d", dropped, want)
+		names := plan.Certificates[0].DNSNames
+		if len(names) != domain.MaxDNSNamesPerCertificate {
+			t.Fatalf("names = %d, want %d", len(names), domain.MaxDNSNamesPerCertificate)
+		}
+
+		// What is already served keeps its place. "*.zz-last.x.com" sorts after
+		// every flood name, so a cap that simply truncated would have dropped it.
+		for _, want := range append([]string{"*.x.com", "x.com"}, inUse...) {
+			if !slices.Contains(names, want) {
+				t.Errorf("%q was dropped from the certificate", want)
+			}
+		}
+
+		// And the overflow is reported, not silently lost.
+		dropped := 0
+		for _, skipped := range plan.Skipped {
+			if skipped.Reason == domain.ReasonMaxDNSNames {
+				dropped++
+			}
+		}
+		if want := 154 - domain.MaxDNSNamesPerCertificate; dropped != want {
+			t.Errorf("reported %d names over the cap, want %d", dropped, want)
+		}
 	}
 }
 

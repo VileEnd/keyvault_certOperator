@@ -3,6 +3,7 @@ package kube_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +28,7 @@ import (
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 var certificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
@@ -95,6 +98,7 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	returned, err := writer.Ensure(t.Context(), policy, kube.CertificateRequest{
 		Name:       "wildcard-x-com",
 		Namespace:  "cert-system",
+		Covers:     "zone:x.com",
 		SecretName: "wildcard-x-com-tls",
 		DNSNames:   []string{"*.x.com", "x.com"},
 		IssuerRef:  cmmeta.IssuerReference{Name: "letsencrypt-dns", Kind: "ClusterIssuer", Group: "cert-manager.io"},
@@ -135,6 +139,13 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	}
 	if got.Spec.SecretTemplate == nil || !maps.Equal(got.Spec.SecretTemplate.Labels, labels) {
 		t.Errorf("secretTemplate = %+v, want the labels %v", got.Spec.SecretTemplate, labels)
+	}
+	if got.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" {
+		t.Errorf("annotations = %v, want what it covers, so that a later pass finds it again", got.Annotations)
+	}
+	// A change of the template has cert-manager write the Secret again.
+	if len(got.Spec.SecretTemplate.Annotations) != 0 {
+		t.Errorf("annotations of the Secret = %v, want none", got.Spec.SecretTemplate.Annotations)
 	}
 	if got.Spec.RevisionHistoryLimit == nil || *got.Spec.RevisionHistoryLimit != 1 {
 		t.Errorf("revisionHistoryLimit = %v, want 1 so renewals do not accumulate", got.Spec.RevisionHistoryLimit)
@@ -231,8 +242,19 @@ func TestCertificateWriterExisting(t *testing.T) {
 	elsewhere := sync("elsewhere", "public")
 	elsewhere.Namespace = "other"
 
+	created := metav1.NewTime(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC))
+	covering := func(obj client.Object, covers string, age time.Duration) client.Object {
+		obj.SetAnnotations(map[string]string{v1alpha1.AnnotationCovers: covers})
+		obj.SetCreationTimestamp(metav1.NewTime(created.Add(age)))
+		return obj
+	}
+
 	objects := []client.Object{
 		elsewhere, sync("another-policy", "private"), sync("only-a-sync", "public"),
+		covering(sync("annotated", "public"), "name:x.com", time.Minute),
+		covering(certificate("annotated", cmapi.CertificateStatus{}), "zone:x.com", 0),
+		covering(sync("annotated-sync", "public"), "name:x.com", time.Minute), certificate("annotated-sync", cmapi.CertificateStatus{}),
+		covering(sync("annotated-sync-only", "public"), "name:x.com", time.Minute),
 		sync("healthy", "public"),
 		certificate("healthy", cmapi.CertificateStatus{
 			RenewalTime: &renewal, NotAfter: &expiry,
@@ -272,6 +294,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 		t.Fatalf("Existing: %v", err)
 	}
 	want := []domain.ExistingCertificate{
+		{Name: "annotated", Covers: "zone:x.com", Created: created.Time, DNSNames: names, Issued: []string{"*.x.com"}},
+		{Name: "annotated-sync", Covers: "name:x.com", DNSNames: names, Issued: []string{"*.x.com"}},
+		{Name: "annotated-sync-only", Covers: "name:x.com", Created: created.Add(time.Minute), Issued: []string{"*.x.com"}},
 		{Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time},
 		{Name: "issuing", DNSNames: names, IssuingSince: since.Time},
 		{Name: "new-names-refused", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, Failed: true, RenewalFailed: true},
@@ -287,7 +312,7 @@ func TestCertificateWriterExisting(t *testing.T) {
 	}
 	for i := range got {
 		// The fake client hands times back in the local zone.
-		for _, at := range []*time.Time{&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince} {
+		for _, at := range []*time.Time{&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince, &got[i].Created} {
 			*at = at.UTC()
 		}
 	}
@@ -303,10 +328,80 @@ func TestCertificateWriterExisting(t *testing.T) {
 	t.Run("without cert-manager", func(t *testing.T) {
 		t.Parallel()
 		got, err := kube.NewCertificateWriter(c, mapperWithCertificate(false)).Existing(t.Context(), "certs", "public")
-		if err != nil || len(got) != 3 {
-			t.Errorf("existing = %+v, error = %v, want the three sync resources", got, err)
+		if err != nil || len(got) != 6 {
+			t.Errorf("existing = %+v, error = %v, want the six sync resources", got, err)
 		}
 	})
+}
+
+// cert-manager leaves the Secret when a Certificate is deleted. It is all there is to
+// say which name a listener may still use, and for what.
+func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
+	t.Parallel()
+	ca := testutil.NewRootCA(t, "ca")
+	created := metav1.NewTime(time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC))
+	expiry := time.Date(2027, 2, 19, 8, 0, 0, 0, time.UTC)
+	issuedFor := func(names ...string) []byte {
+		return ca.Intermediate(t, "intermediate").Issue(t, testutil.LeafOptions{
+			DNSNames: names, NotAfter: expiry, KeyType: testutil.ECDSAP256,
+		}).CertPEM(t)
+	}
+	issued := issuedFor("*.x.com", "x.com")
+	secret := func(name, policy string, tlsCrt []byte) *corev1.Secret {
+		meta := generatedMeta(name, policy)
+		meta.Labels[v1alpha1.LabelCertificate] = strings.TrimSuffix(name, "-tls")
+		meta.CreationTimestamp = created
+		return &corev1.Secret{ObjectMeta: meta, Type: corev1.SecretTypeTLS, Data: map[string][]byte{corev1.TLSCertKey: tlsCrt}}
+	}
+	// Until the real certificate is there, cert-manager can put one of its own into the Secret.
+	temporary := secret("temporary-tls", "public", testutil.EncodeCertPEM(t, testutil.NewRootCA(t, "cert-manager.local").Issue(t, testutil.LeafOptions{
+		DNSNames: []string{"*.x.com"}, KeyType: testutil.ECDSAP256,
+	}).Cert))
+	temporary.Annotations = map[string]string{cmapi.CertificateNameKey: "temporary"}
+	elsewhere := secret("elsewhere-tls", "public", issued)
+	elsewhere.Namespace = "other"
+	backup := secret("backup-tls", "public", issued)
+	backup.Labels[v1alpha1.LabelCertificate] = "pruned"
+	tooMany := make([]string, domain.MaxDNSNamesPerCertificate+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("*.%d.x.com", i)
+	}
+
+	c := fake.NewClientBuilder().WithScheme(certManagerScheme(t)).WithObjects(
+		secret("pruned-tls", "public", issued), secret("empty-tls", "public", nil), secret("broken-tls", "public", []byte("x")), temporary,
+		secret("another-policy-tls", "private", issued), elsewhere,
+		// The policy makes none like these, and their names are of no use in Key Vault.
+		secret("not-ours", "public", issued), secret("with.dots-tls", "public", issued), secret("-tls", "public", issued),
+		// Somebody has copied one, with its labels.
+		backup,
+		// No such certificate can be one of ours, and it would not fit into the status.
+		secret("crowded-tls", "public", issuedFor(tooMany...)), secret("endless-tls", "public", issuedFor(strings.Repeat("a", 250)+".x.com")),
+		// The sync resource was deleted, so nothing says what is in Key Vault.
+		secret("no-sync-tls", "public", issued), &cmapi.Certificate{ObjectMeta: generatedMeta("no-sync", "public")},
+		secret("no-certificate-tls", "public", issued), &v1alpha1.KeyVaultCertificateSync{ObjectMeta: generatedMeta("no-certificate", "public")},
+	).Build()
+
+	got, err := kube.NewCertificateWriter(c, mapperWithCertificate(true)).Existing(t.Context(), "certs", "public")
+	if err != nil {
+		t.Fatalf("Existing: %v", err)
+	}
+	for i := range got {
+		got[i].Created = got[i].Created.UTC() // The fake client hands it back in the local zone.
+	}
+	names := []string{"*.x.com", "x.com"}
+	want := []domain.ExistingCertificate{
+		{Name: "broken", Gone: true, Created: created.Time},
+		{Name: "crowded", Gone: true, Created: created.Time},
+		{Name: "empty", Gone: true, Created: created.Time},
+		{Name: "endless", Gone: true, Created: created.Time},
+		{Name: "no-certificate", InSecret: names},
+		{Name: "no-sync", InSecret: names},
+		{Name: "pruned", Gone: true, InSecret: names, Created: created.Time, NotAfter: expiry},
+		{Name: "temporary", Gone: true, Created: created.Time},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("existing =\n%+v\nwant\n%+v", got, want)
+	}
 }
 
 // An error must not look like an empty list: the plan would then take away names and
@@ -314,7 +409,7 @@ func TestCertificateWriterExisting(t *testing.T) {
 func TestCertificateWriterReportsWhatItCannotList(t *testing.T) {
 	t.Parallel()
 	forbidden := errors.New("forbidden")
-	for _, refused := range []client.ObjectList{&v1alpha1.KeyVaultCertificateSyncList{}, &cmapi.CertificateList{}} {
+	for _, refused := range []client.ObjectList{&v1alpha1.KeyVaultCertificateSyncList{}, &cmapi.CertificateList{}, &corev1.SecretList{}} {
 		c := fake.NewClientBuilder().WithScheme(certManagerScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if reflect.TypeOf(list) == reflect.TypeOf(refused) {
@@ -327,6 +422,9 @@ func TestCertificateWriterReportsWhatItCannotList(t *testing.T) {
 
 		if got, err := writer.Existing(t.Context(), "certs", "public"); !errors.Is(err, forbidden) {
 			t.Errorf("%T: Existing() = %v, %v; want the error", refused, got, err)
+		}
+		if _, ok := refused.(*corev1.SecretList); ok {
+			continue // It removes none.
 		}
 		if errs := writer.Remove(t.Context(), "certs", "public", []string{"orphan"}); !errors.Is(errors.Join(errs...), forbidden) {
 			t.Errorf("%T: Remove() = %v, want the error", refused, errs)
@@ -403,6 +501,7 @@ func TestClaim(t *testing.T) {
 		{name: "new", meta: metav1.ObjectMeta{}},
 		{name: "ours", meta: metav1.ObjectMeta{
 			ResourceVersion: "1", Labels: labelled, OwnerReferences: ownedBy("WildcardCertificatePolicy", "public", "new"),
+			Annotations: map[string]string{"team": "web", v1alpha1.AnnotationCovers: "zone:old.com"},
 		}},
 		{name: "ours, from before the policy was restored", meta: metav1.ObjectMeta{
 			ResourceVersion: "1", Labels: labelled, OwnerReferences: ownedBy("WildcardCertificatePolicy", "public", "old"),
@@ -459,7 +558,7 @@ func TestClaim(t *testing.T) {
 			cert := &cmapi.Certificate{ObjectMeta: *tc.meta.DeepCopy()}
 			cert.Name, cert.Namespace = "wildcard-x-com", "certs"
 
-			err := kube.Claim(policy, cert, "wildcard-x-com", scheme)
+			err := kube.Claim(policy, cert, "wildcard-x-com", "zone:x.com", scheme)
 			if tc.refused != nil {
 				if !errors.Is(err, domain.ErrForeignObject) {
 					t.Fatalf("Claim() = %v, want ErrForeignObject", err)
@@ -484,6 +583,9 @@ func TestClaim(t *testing.T) {
 			if cert.Labels[v1alpha1.LabelPolicy] != "public" || cert.Labels[v1alpha1.LabelCertificate] != "wildcard-x-com" {
 				t.Errorf("labels = %v", cert.Labels)
 			}
+			if cert.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" || tc.meta.Annotations["team"] != cert.Annotations["team"] {
+				t.Errorf("annotations = %v, want ours added to %v", cert.Annotations, tc.meta.Annotations)
+			}
 			if tc.meta.Labels["team"] != cert.Labels["team"] {
 				t.Errorf("labels = %v: one that is not ours changed", cert.Labels)
 			}
@@ -500,7 +602,7 @@ func TestLongNamesAreFoundAgain(t *testing.T) {
 	scheme := certManagerScheme(t)
 	policy := &v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("p", 253), UID: "u"}}
 	cert := &cmapi.Certificate{ObjectMeta: metav1.ObjectMeta{Namespace: "certs", Name: strings.Repeat("c", 127)}}
-	if err := kube.Claim(policy, cert, cert.Name, scheme); err != nil {
+	if err := kube.Claim(policy, cert, cert.Name, "zone:x.com", scheme); err != nil {
 		t.Fatal(err)
 	}
 	for key, value := range cert.Labels {
@@ -509,10 +611,13 @@ func TestLongNamesAreFoundAgain(t *testing.T) {
 		}
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cert).Build()
-	got, err := kube.NewCertificateWriter(c, mapperWithCertificate(true)).Existing(t.Context(), "certs", policy.Name)
-	if err != nil || len(got) != 1 || got[0].Name != cert.Name {
-		t.Errorf("Existing() = %+v, %v; want the certificate", got, err)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "certs", Name: cert.Name + "-tls", Labels: cert.Labels}}
+	for _, left := range []client.Object{cert, secret} {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(left).Build()
+		got, err := kube.NewCertificateWriter(c, mapperWithCertificate(true)).Existing(t.Context(), "certs", policy.Name)
+		if err != nil || len(got) != 1 || got[0].Name != cert.Name {
+			t.Errorf("%T: Existing() = %+v, %v; want the certificate", left, got, err)
+		}
 	}
 }
 

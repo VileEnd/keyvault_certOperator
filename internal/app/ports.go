@@ -153,7 +153,8 @@ type HostSource interface {
 
 // CertificateInventory knows the certificates that exist already.
 type CertificateInventory interface {
-	// Existing returns the certificates this policy has generated.
+	// Existing returns the certificates this policy has generated, also those of which
+	// only the Secret is left.
 	Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error)
 }
 

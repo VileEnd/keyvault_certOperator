@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -66,14 +67,15 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 	const zone = "fullstack.example"
 	const certName = "wildcard-fullstack-example"
 
-	h.mustCreate(t, &networkingv1.Ingress{
+	ingress := &networkingv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "fullstack", Namespace: appNamespace},
 		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{
 			{Host: "api." + zone},
 			{Host: "web." + zone},
 			{Host: zone},
 		}},
-	})
+	}
+	h.mustCreate(t, ingress)
 
 	policy := &v1alpha1.WildcardCertificatePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-fullstack"},
@@ -94,7 +96,7 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 	certKey := client.ObjectKey{Namespace: certNamespace, Name: certName}
 
 	// 1. The operator asks for the certificate.
-	eventually(t, 90*time.Second, func() error {
+	requested := func() error {
 		var cert cmapi.Certificate
 		if err := h.client.Get(ctx, certKey, &cert); err != nil {
 			return err
@@ -107,10 +109,11 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 			return fmt.Errorf("dnsNames = %v, want %v", got, want)
 		}
 		return nil
-	})
+	}
+	eventually(t, 90*time.Second, requested)
 
 	// 2. cert-manager genuinely issues it.
-	eventually(t, 180*time.Second, func() error {
+	ready := func() error {
 		var cert cmapi.Certificate
 		if err := h.client.Get(ctx, certKey, &cert); err != nil {
 			return err
@@ -124,15 +127,16 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 			}
 		}
 		return fmt.Errorf("certificate has no Ready condition yet")
-	})
+	}
+	eventually(t, 180*time.Second, ready)
 
 	// 3. The issued Secret carries the managed label. Without it the Secret would
 	//    fall outside the operator's label-scoped cache and never be seen -- the
 	//    single most easily-broken link in this chain.
 	var issued corev1.Secret
+	secretKey := client.ObjectKey{Namespace: certNamespace, Name: certName + "-tls"}
 	eventually(t, 60*time.Second, func() error {
-		key := client.ObjectKey{Namespace: certNamespace, Name: certName + "-tls"}
-		if err := h.client.Get(ctx, key, &issued); err != nil {
+		if err := h.client.Get(ctx, secretKey, &issued); err != nil {
 			return err
 		}
 		if issued.Type != corev1.SecretTypeTLS {
@@ -148,10 +152,9 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 	})
 
 	// 4. The operator syncs it into Key Vault.
-	syncKey := client.ObjectKey{Namespace: certNamespace, Name: certName}
-	eventually(t, 120*time.Second, func() error {
+	synced := func() error {
 		var sync v1alpha1.KeyVaultCertificateSync
-		if err := h.client.Get(ctx, syncKey, &sync); err != nil {
+		if err := h.client.Get(ctx, certKey, &sync); err != nil {
 			return err
 		}
 		condition := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady)
@@ -159,7 +162,8 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 			return fmt.Errorf("sync not ready: %+v", condition)
 		}
 		return nil
-	})
+	}
+	eventually(t, 120*time.Second, synced)
 
 	// 5. What actually arrived at Key Vault is the certificate cert-manager
 	//    issued, complete and in the right format.
@@ -202,7 +206,7 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 
 	// 6. Steady state: no certificate is imported twice. Counting the imports does not
 	//    do, because cert-manager sometimes issues a new certificate twice, see settle.
-	consistently(t, 8*time.Second, func() error {
+	importedOnce := func() error {
 		seen := map[string]bool{}
 		for _, imported := range h.vault.Imports() {
 			id := imported.Name + " " + imported.Leaf.SerialNumber.String()
@@ -212,6 +216,39 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 			seen[id] = true
 		}
 		return nil
+	}
+	consistently(t, 8*time.Second, importedOnce)
+
+	// 7. Nothing routes the bare domain any more, and somebody deletes both resources. A
+	//    listener may still use that name, and only the Secret says so: cert-manager
+	//    leaves it there, with the labels. So the operator asks for the same names again,
+	//    and cert-manager takes the certificate that is there.
+	if err := h.client.Get(ctx, secretKey, &issued); err != nil {
+		t.Fatal(err)
+	}
+	ingress.Spec.Rules = ingress.Spec.Rules[:2]
+	if err := h.client.Update(ctx, ingress); err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []client.Object{&cmapi.Certificate{}, &v1alpha1.KeyVaultCertificateSync{}} {
+		obj.SetNamespace(certNamespace)
+		obj.SetName(certName)
+		if err := h.client.Delete(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, check := range []func() error{requested, ready, synced} {
+		eventually(t, 90*time.Second, check)
+	}
+	consistently(t, 8*time.Second, func() error {
+		var now corev1.Secret
+		if err := h.client.Get(ctx, secretKey, &now); err != nil {
+			return err
+		}
+		if !bytes.Equal(now.Data[corev1.TLSCertKey], issued.Data[corev1.TLSCertKey]) {
+			return errors.New("cert-manager issued another certificate")
+		}
+		return errors.Join(requested(), importedOnce())
 	})
 }
 
