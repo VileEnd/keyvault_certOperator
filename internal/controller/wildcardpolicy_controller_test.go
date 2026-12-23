@@ -9,6 +9,7 @@ import (
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,8 +85,8 @@ func TestPolicyDiscoversHostsAndIssuesOneWildcardPerZone(t *testing.T) {
 		if !slices.Equal(got, want) {
 			return fmt.Errorf("dnsNames = %v, want %v", got, want)
 		}
-		if cert.Spec.IssuerRef.Name != "letsencrypt-dns" {
-			return fmt.Errorf("issuerRef = %+v", cert.Spec.IssuerRef)
+		if want := (cmmeta.IssuerReference{Name: "letsencrypt-dns", Kind: "ClusterIssuer", Group: "cert-manager.io"}); cert.Spec.IssuerRef != want {
+			return fmt.Errorf("issuerRef = %+v, want %+v", cert.Spec.IssuerRef, want)
 		}
 		// Key Vault accepts only PKCS#8 private keys.
 		if cert.Spec.PrivateKey == nil || cert.Spec.PrivateKey.Encoding != cmapi.PKCS8 {

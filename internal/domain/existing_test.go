@@ -197,6 +197,9 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 	t.Parallel()
 	notIssued := served("wildcard-x-com", "*.x.com", "x.com")
 	notIssued.Issued = nil
+	asksForMore, hasMore := served("wildcard-a-x-com", "*.a.x.com"), served("wildcard-a-x-com", "*.a.x.com")
+	asksForMore.DNSNames = []string{"*.a.x.com", "*.b.x.com"}
+	hasMore.Issued = []string{"*.a.x.com", "*.b.x.com"}
 
 	tests := []struct {
 		name string
@@ -219,6 +222,14 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
 		}, []domain.Orphan{{Name: "x-com"}}},
+		{"nothing replaces a name that it asks for", domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{asksForMore, served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-a-x-com"}}},
+		{"nothing replaces a name that it still has", domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{hasMore, served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-a-x-com"}}},
 		{"its replacement is in Key Vault", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), served("wildcard-x-com", "*.x.com", "x.com")},

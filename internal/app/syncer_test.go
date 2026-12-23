@@ -337,14 +337,11 @@ func TestSyncPropagatesVaultErrors(t *testing.T) {
 	bundle := newBundle(t, "*.x.com")
 	sentinel := errors.New("key vault unavailable")
 
-	_, err := newSyncer(
-		&fakeSource{bundle: bundle},
-		&fakeVault{snapshotErr: sentinel},
-		&fakeEncoder{},
-	).Sync(t.Context(), request())
-
-	if !errors.Is(err, sentinel) {
-		t.Errorf("Sync() = %v, want it to wrap %v", err, sentinel)
+	for _, vault := range []*fakeVault{{snapshotErr: sentinel}, {importErr: sentinel}} {
+		_, err := newSyncer(&fakeSource{bundle: bundle}, vault, &fakeEncoder{}).Sync(t.Context(), request())
+		if !errors.Is(err, sentinel) {
+			t.Errorf("Sync() = %v, want it to wrap %v", err, sentinel)
+		}
 	}
 }
 
