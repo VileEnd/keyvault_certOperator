@@ -3,9 +3,11 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,4 +207,66 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// With this annotation, cert-manager fills the Secret with a certificate that it signed
+// itself until the real one is issued. Imported, it would replace the one that a
+// listener serves, and no client trusts it.
+func TestATemporaryCertificateIsNotImported(t *testing.T) {
+	h := setup(t)
+	requireCertManager(t, h.client)
+	ctx := t.Context()
+
+	const name = "temporary"
+	h.mustCreate(t, &cmapi.Certificate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: certNamespace,
+			Annotations: map[string]string{cmapi.IssueTemporaryCertificateAnnotation: "true"},
+		},
+		Spec: cmapi.CertificateSpec{
+			SecretName: name + "-tls",
+			DNSNames:   []string{"*.temporary.example"},
+			// It does not exist yet, so the real certificate has to wait.
+			IssuerRef:      cmmeta.IssuerReference{Name: name, Kind: "Issuer", Group: "cert-manager.io"},
+			SecretTemplate: &cmapi.CertificateSecretTemplate{Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedValue}},
+		},
+	})
+	h.mustCreate(t, &v1alpha1.KeyVaultCertificateSync{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: certNamespace},
+		Spec: v1alpha1.KeyVaultCertificateSyncSpec{
+			Source:   v1alpha1.CertificateSourceSpec{SecretRef: v1alpha1.LocalSecretReference{Name: name + "-tls"}},
+			KeyVault: v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL(), CertificateName: name},
+		},
+	})
+
+	eventually(t, 60*time.Second, func() error {
+		var sync v1alpha1.KeyVaultCertificateSync
+		if err := h.client.Get(ctx, client.ObjectKey{Namespace: certNamespace, Name: name}, &sync); err != nil {
+			return err
+		}
+		condition := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady)
+		if condition == nil || !strings.Contains(condition.Message, "temporary certificate") {
+			return fmt.Errorf("Ready = %+v, want it to name the temporary certificate", condition)
+		}
+		return nil
+	})
+	if n := h.vault.ImportCount(name); n != 0 {
+		t.Fatalf("the temporary certificate was imported %d time(s)", n)
+	}
+
+	h.mustCreate(t, &cmapi.Issuer{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: certNamespace},
+		Spec:       cmapi.IssuerSpec{IssuerConfig: cmapi.IssuerConfig{SelfSigned: &cmapi.SelfSignedIssuer{}}},
+	})
+	eventually(t, 120*time.Second, func() error {
+		if n := h.vault.ImportCount(name); n == 0 {
+			return errors.New("the real certificate is not imported yet")
+		}
+		return nil
+	})
+	for _, imported := range h.vault.Imports() {
+		if imported.Name == name && imported.Leaf.Issuer.CommonName == "cert-manager.local" {
+			t.Error("the temporary certificate was imported")
+		}
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
-	"github.com/cert-manager/cert-manager/pkg/util/pki"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,14 +171,6 @@ func TestSecretSourceTreatsATemporaryCertificateAsNotIssued(t *testing.T) {
 	fromPrivateCA := privateCA.Issue(t, testutil.LeafOptions{DNSNames: names})
 	olderTemporary := privateCA.Issue(t, testutil.LeafOptions{DNSNames: names, SubjectSerial: serial})
 
-	// The real thing, so that a cert-manager which marks it differently fails here.
-	temporary, err := pki.GenerateLocallySignedTemporaryCertificate(
-		&cmapi.Certificate{Spec: cmapi.CertificateSpec{CommonName: names[0], DNSNames: names}},
-		normal.KeyPEM(t, testutil.PKCS8))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// What cert-manager writes about where a certificate came from.
 	issued := map[string]string{cmapi.CertificateNameKey: "wildcard", cmapi.IssuerNameAnnotationKey: "letsencrypt"}
 	noIssuer := map[string]string{cmapi.CertificateNameKey: "wildcard"}
@@ -191,7 +182,8 @@ func TestSecretSourceTreatsATemporaryCertificateAsNotIssued(t *testing.T) {
 		annotations map[string]string
 		temporary   bool
 	}{
-		{"temporary", temporary, normal, noIssuer, true},
+		// The end-to-end suite has cert-manager make a real one.
+		{"temporary", fromPrivateCA.LeafOnlyPEM(t), fromPrivateCA, noIssuer, true},
 		{"temporary, from before cert-manager 1.13", olderTemporary.LeafOnlyPEM(t), olderTemporary, issued, true},
 		{"issued by a private CA of that name", fromPrivateCA.CertPEM(t), fromPrivateCA, issued, false},
 		{"put there by hand, from a private CA of that name", fromPrivateCA.CertPEM(t), fromPrivateCA, nil, false},
