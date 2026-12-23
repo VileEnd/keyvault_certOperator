@@ -1,6 +1,8 @@
 package pkcs12_test
 
 import (
+	"bytes"
+	"encoding/asn1"
 	"errors"
 	"testing"
 
@@ -190,7 +192,7 @@ func TestLegacyProfileIsTheDefault(t *testing.T) {
 		t.Fatalf("NewEncoder: %v", err)
 	}
 
-	_, defaultedPassword, err := defaulted.Encode(bundle)
+	blob, defaultedPassword, err := defaulted.Encode(bundle)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -200,5 +202,15 @@ func TestLegacyProfileIsTheDefault(t *testing.T) {
 	}
 	if defaultedPassword != explicitPassword {
 		t.Errorf("the empty profile did not default to legacy: %q vs %q", defaultedPassword, explicitPassword)
+	}
+	// The archive names its algorithms in the clear: once for the certificates and
+	// once for the key. RC2 has the same password, and would encrypt only the key
+	// with 3DES.
+	tripleDES, err := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Count(blob, tripleDES); got != 2 {
+		t.Errorf("the archive names 3DES %d times, want 2", got)
 	}
 }
