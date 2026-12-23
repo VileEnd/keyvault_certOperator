@@ -77,9 +77,8 @@ func (a address) String() string {
 //
 // Accepting a bare name keeps the common case terse while an explicit URL still
 // covers sovereign clouds. The result has no path and no trailing slash, so
-// callers can append paths without producing a double slash -- which matters
-// because the versionless secret identifier is compared as a string by
-// Application Gateway.
+// callers can append paths without producing a double slash. That matters because
+// Application Gateway compares the versionless secret identifier as a string.
 //
 // It accepts addresses that no vault can have. --allowed-vaults is read with it,
 // and an entry that matches nothing must neither stop the operator nor disappear,

@@ -116,8 +116,8 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 	}
 
 	// The name is chosen by whoever wrote the resource, so this is what stops one
-	// sync replacing a certificate another one -- or an Application Gateway
-	// listener -- relies on.
+	// sync replacing a certificate that another one, or an Application Gateway
+	// listener, relies on.
 	refusal := s.checkOwnership(snapshot, req)
 	if decision.Action == domain.ActionNone {
 		if refusal != nil {

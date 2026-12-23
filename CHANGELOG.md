@@ -24,9 +24,10 @@ It tells you when something is wrong.
 - **cert-manager's temporary certificate is not imported.** With the annotation
   `cert-manager.io/issue-temporary-certificate`, the Secret first holds a certificate
   that no client trusts. The operator now waits for the real one.
-- **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong type,
-  or with a missing or broken `tls.crt` or `tls.key`, was `VaultError` and tried again
-  and again. Ed25519 keys belong to this group too, because Key Vault does not take them.
+- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+  type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
+  the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
+  does not take.
 - **Without a client ID the operator does not start.** With an empty one, or with the
   zeros that `install.yaml` comes with, it said that it is ready and failed at every
   sync. The message names what to check.
