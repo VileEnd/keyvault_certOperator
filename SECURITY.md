@@ -29,9 +29,9 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 
 **In Azure**
 
-- It reads and imports certificates in the vault that its role is assigned to. The
-  default role, Key Vault Certificates Officer, also allows deleting and purging
-  them. The operator never does either.
+- It reads and imports certificates in the vault that its role is assigned to, and
+  never does more. The import-only role allows just that. The other one you can give
+  it, Key Vault Certificates Officer, also allows deleting and purging them.
 - It cannot read secret values or private keys back out of the vault. It has no
   rights on DNS, on the Application Gateway or on any other Azure resource.
 
@@ -41,4 +41,4 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 |---|---|
 | `azure.allowedVaults: ["my-vault"]` | A sync resource that sends a certificate, with its private key, to [somebody else's vault](docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to). |
 | `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
-| The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. Use `USE_CUSTOM_ROLE=1` with the setup script, or `use_import_only_role = true` in Terraform. |
+| The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. The setup script assigns this role from 0.2.0 on. In Terraform, set `use_import_only_role = true`. |

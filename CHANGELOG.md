@@ -6,6 +6,34 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.2.0
+
+**Azure setup**
+
+- **`setup.sh` gives the operator less.** Its role can only read and import
+  certificates. Before, it could also delete and purge them. If you run the script
+  again, an identity that has the broad role keeps it, and the script prints the
+  command that removes it.
+- **`setup.sh` changes nothing that exists.** Run for a second cluster in the same
+  resource group, it took the operator's Azure access away in the first one. And it
+  updated the cluster every time, also if both features were on already.
+- **Terraform:** the new output `helm_values_yaml` goes straight into `helm_release`.
+  The `set` blocks that `helm_values` feeds are gone since version 3.0 of the Helm
+  provider. Two new settings, `grant_application_gateway_access` and
+  `import_only_role_name`, are for configurations that also create the gateway's
+  identity, and for using the module more than once.
+- **The Terraform module needs `azurerm` 4.65.0 or newer.** It changes nothing that
+  it already created.
+
+**New**
+
+- The image is signed. This proves that our workflow built it, and from which commit:
+
+  ```bash
+  gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:v0.2.0 \
+    --repo VileEnd/keyvault_certOperator
+  ```
+
 ## 0.1.4
 
 The same operator as 0.1.3 with current libraries. Nothing is issued or imported
