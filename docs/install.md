@@ -240,9 +240,15 @@ at every step:
    $ kubectl get kvcs -n <new namespace>
    ```
 
+   **If the hostname of a listener is missing in the new list, stop here.** The new
+   policy has no certificate for it, because nothing routes it at the moment or because
+   `maxCertificates` is reached.
+
 4. Those that are not `READY` have a name that is still in use, and Key Vault still
-   gets the old certificates. Hand these names over. Each of the sync resources says how,
-   under `Message`, and `Reason` is `VaultCertificateNotOwned`:
+   gets the old certificates. Hand these names over. If a listener from step 3 is waiting
+   for one of them, begin with that one, and point the listener at it before you hand over
+   the name that it uses now. Each of the sync resources says how, under `Message`, and
+   `Reason` is `VaultCertificateNotOwned`:
 
    ```console
    $ kubectl describe kvcs -n <new namespace>
