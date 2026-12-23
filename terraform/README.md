@@ -10,8 +10,11 @@ module "certoperator_identity" {
 
   resource_group_name = azurerm_resource_group.this.name
   location            = azurerm_resource_group.this.location
-  key_vault_id        = azurerm_key_vault.this.id
-  oidc_issuer_url     = azurerm_kubernetes_cluster.this.oidc_issuer_url
+  key_vault_id        = data.azurerm_key_vault.this.id
+  oidc_issuer_url     = data.azurerm_kubernetes_cluster.this.oidc_issuer_url
+
+  # Only read and import. Without this the operator may also delete and purge.
+  use_import_only_role = true
 }
 ```
 
@@ -27,19 +30,17 @@ resource "helm_release" "certoperator" {
   chart      = "keyvault-certoperator"
   version    = "0.1.4"
 
-  dynamic "set" {
-    for_each = module.certoperator_identity.helm_values
-    content {
-      name  = set.key
-      value = set.value
-    }
-  }
+  values = [module.certoperator_identity.helm_values_yaml]
 }
 ```
 
-Wiring `helm_values` through rather than setting `azure.clientId` by hand is the
+Wiring the values through rather than setting `azure.clientId` by hand is the
 point: it keeps the ServiceAccount name the chart creates identical to the one
 the federated credential expects. See **The failure everyone hits** below.
+
+`helm_values_yaml`, `grant_application_gateway_access` and `import_only_role_name`
+came with v0.2.0. Before that there was only `helm_values`, which feeds `set`
+blocks. It still works, but the Helm provider has no such blocks since 3.0.
 
 A complete example against an existing cluster and vault is in
 [`examples/aks`](examples/aks).
@@ -49,8 +50,9 @@ A complete example against an existing cluster and vault is in
 The `?ref=v0.1.4` above is load-bearing. Without it the source tracks `main`, so
 a `terraform apply` months from now can pick up whatever merged in between.
 
-What the tag promises is a reproducible artifact, not a stable interface. The
-API is `v1alpha1`, so variable names may still move. Pin it, and read the release notes before moving.
+To upgrade, change only the version. That changes nothing that the module has
+already created. Read the release notes all the same, and look at the plan before
+you apply it.
 
 ## What it deliberately does not do
 
@@ -69,7 +71,10 @@ API is `v1alpha1`, so variable names may still move. Pin it, and read the releas
 
 ## Prerequisites
 
-The cluster must have both enabled — neither is on by default:
+Terraform 1.5 and the `azurerm` provider 4.65.0, or newer.
+
+The cluster must have both enabled. Set them explicitly, because the default
+depends on the cluster's version and mode:
 
 ```hcl
 resource "azurerm_kubernetes_cluster" "this" {
@@ -82,12 +87,17 @@ The vault must use RBAC, not the legacy access-policy model:
 
 ```hcl
 resource "azurerm_key_vault" "this" {
-  enable_rbac_authorization = true
+  rbac_authorization_enabled = true
 }
 ```
 
 With access policies these role assignments have no effect at all, and every
-import fails with a 403 that does not explain why.
+import fails with a 403 that does not explain why. The plan warns about it.
+
+The vault also has to be in the subscription of the `azurerm` provider that the
+module gets. If that is not the cluster's subscription, pass the module the other
+provider, for example `providers = { azurerm = azurerm.vault }`, and for
+`resource_group_name` a group in the vault's subscription.
 
 ## Inputs
 
@@ -100,8 +110,10 @@ import fails with a 403 that does not explain why.
 | `identity_name` | string | `keyvault-certoperator` | Managed identity name. |
 | `namespace` | string | `keyvault-certoperator-system` | Namespace the operator runs in. |
 | `service_account_name` | string | `keyvault-certoperator` | Must match the SA that actually exists. |
-| `use_import_only_role` | bool | `false` | Custom import-only role instead of Certificates Officer. |
+| `use_import_only_role` | bool | `false` | Custom import-only role instead of Certificates Officer. Recommended. |
+| `import_only_role_name` | string | `null` | Name of that role, unique in the tenant. Null: `Key Vault Certificate Importer (<identity_name>)`. |
 | `application_gateway_principal_id` | string | `null` | Granted Key Vault Secrets User when set. |
+| `grant_application_gateway_access` | bool | `null` | Set it to `true` if the same configuration creates the gateway's identity. Null: granted if the ID above is set. |
 | `tags` | map(string) | `{}` | Tags for created resources. |
 
 ## Outputs
@@ -116,36 +128,47 @@ import fails with a 403 that does not explain why.
 | `federated_subject` | The literal subject string, for debugging. |
 | `key_vault_uri` | Base URI of the granted vault; also the operator's allowlist entry. |
 | `key_vault_secret_uri_prefix` | Prefix for versionless listener URIs. |
-| `helm_values` | Map to feed straight into `helm_release`. |
+| `helm_values_yaml` | The chart's values, for `values` of the `helm_release`. |
+| `helm_values` | The same as a map, for `set` blocks. |
 | `role_assigned` | Which role was granted on the vault. |
 
 ## Which role
 
+`use_import_only_role = true` creates a custom role with exactly two data
+actions: `certificates/import/action` and `certificates/read`. **Use it in every
+new configuration.** That read is not decoration — the operator checks the stored
+certificate before importing, because `ImportCertificate` is not idempotent: every
+call mints a permanent version, versions can never be deleted, and past 500
+versions that certificate can no longer be backed up.
+
+To create the role, Terraform needs `Microsoft.Authorization/roleDefinitions/write`
+on the vault. Owner and User Access Administrator have it. A role's name must be
+unique in the whole tenant, and the default one contains `identity_name`. So set
+`import_only_role_name` if you use the module several times with the same
+`identity_name`, for example once per environment.
+
 `use_import_only_role = false` (default) grants **Key Vault Certificates
-Officer**. It is the only built-in role carrying `certificates/import`, but it
+Officer**. It is the narrowest built-in role carrying `certificates/import`, but it
 also grants delete and purge — which this operator never uses, and which are
 irreversible on a vault with purge protection off.
 
-`use_import_only_role = true` creates a custom role with exactly two data
-actions: `certificates/import/action` and `certificates/read`. That read is not
-decoration — the operator checks the stored certificate before importing,
-because `ImportCertificate` is not idempotent: every call mints a permanent
-version, versions can never be deleted, and past 500 the vault can no longer be
-backed up.
-
-The custom role needs permission to create role definitions, which not every
-pipeline identity has. That is the only reason it is not the default.
+It is still the default because of the installations that have it. Switching one of
+them over replaces the role assignment. Key Vault then refuses the operator until
+the new role works, which can take ten minutes; the operator tries again until
+then, and nothing that is in the vault changes.
 
 ## Both sides of the scoping
 
 The role assignment bounds what the identity *can* write to. It does not bound
 what a cluster user may *ask* for -- `spec.keyVault` is chosen per-resource.
 
-`helm_values` therefore also carries `azure.allowedVaults[0]`, set to the same
-vault the role assignment was scoped to. The Azure grant and the operator's own
-bound come from one source and cannot drift apart, and a resource naming any
+The values for the chart therefore also carry `azure.allowedVaults`, set to the
+same vault the role assignment was scoped to. The Azure grant and the operator's
+own bound come from one source and cannot drift apart, and a resource naming any
 other vault fails immediately as a configuration error instead of as a 403 the
-operator would keep retrying.
+operator would keep retrying. Without that list, somebody who may create vaults in
+your tenant [can have your certificates sent to their
+own](../docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to).
 
 ## The failure everyone hits
 

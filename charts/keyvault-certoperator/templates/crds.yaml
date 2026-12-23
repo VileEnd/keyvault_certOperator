@@ -16,7 +16,7 @@ metadata:
     {{- if .Values.crds.keep }}
     "helm.sh/resource-policy": keep
     {{- end }}
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: keyvaultcertificatesyncs.certsync.vileend.io
 spec:
   group: certsync.vileend.io
@@ -295,7 +295,7 @@ metadata:
     {{- if .Values.crds.keep }}
     "helm.sh/resource-policy": keep
     {{- end }}
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.23.0
   name: wildcardcertificatepolicies.certsync.vileend.io
 spec:
   group: certsync.vileend.io

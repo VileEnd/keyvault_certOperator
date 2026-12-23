@@ -1,0 +1,39 @@
+name: Scan the newest release
+
+# CI checks what is on main, but people run the last release. A vulnerability that
+# becomes known afterwards stays in there, however current main is. This looks at
+# the release once a week.
+#
+# It changes nothing. A failed run is the whole message: GitHub mails it to the
+# person who last changed the schedule. What helps is a new release.
+#
+# GitHub switches schedules off if nothing happens in the repository for 60 days.
+# Somebody then has to enable them again, in the Actions tab.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 6 * * 4"
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerabilities:
+    name: Known vulnerabilities in the newest release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: newest
+        run: |
+          tag="$(hack/version.sh newest)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Looking at $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+      # From here on, everything is the release's own: the code, and in the next step
+      # the Go version that its program was built with. The standard library is part
+      # of the program, so another Go would give another answer.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.newest.outputs.tag }}
+      - uses: ./.github/actions/go-tools
+      - run: make vulncheck

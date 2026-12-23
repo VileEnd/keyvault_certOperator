@@ -52,6 +52,11 @@ exists() {
   esac
 }
 
+# Prints the digest of an image that exists() has found: the checksum of its manifest.
+digest() {
+  echo "sha256:$(sha256sum < "$WORKDIR/$IMAGE_REPOSITORY/$1" | cut -d ' ' -f 1)"
+}
+
 # Reads CHANGELOG.md and prints the section of this version.
 changes() {
   awk -v heading="## $VERSION" '/^## / { found = ($0 == heading); next } found'
@@ -117,10 +122,12 @@ publish() {
   add_name "$TAG" "$VERSION"
   add_name "$VERSION" "$TAG"
 
-  # The charts of these releases ask for a name that nobody ever published.
-  add_name v0.1.1 0.1.1
-  add_name v0.1.2 0.1.2
-  add_name v0.1.3 0.1.3
+  # The next job signs it.
+  exists "$IMAGE_REPOSITORY" "$TAG" || stop "$IMAGE:$TAG is missing, although it was just pushed."
+  {
+    echo "image=$IMAGE"
+    echo "digest=$(digest "$TAG")"
+  } >> "$GITHUB_OUTPUT"
 
   exists "$CHART_REPOSITORY" "$VERSION" ||
     bin/helm push "dist/keyvault-certoperator-$VERSION.tgz" "$CHARTS"
@@ -167,7 +174,7 @@ the automatic tests talk to a stand-in for Key Vault and not to Azure.
 EOF
 }
 
-# Runs without a login, like most users.
+# Runs without a login, like most users. Only gh needs a token to read signatures.
 verify() {
   local flags
   [[ "$(tag_commit)" == "$COMMIT" ]] || stop "$TAG does not point to $COMMIT."
@@ -175,6 +182,9 @@ verify() {
   exists "$IMAGE_REPOSITORY" "$TAG" || stop "$IMAGE:$TAG is missing."
   exists "$IMAGE_REPOSITORY" "$VERSION" || stop "$IMAGE:$VERSION is missing."
   cmp "$WORKDIR/$IMAGE_REPOSITORY/$TAG" "$WORKDIR/$IMAGE_REPOSITORY/$VERSION"
+  gh attestation verify "oci://$IMAGE@$(digest "$TAG")" --repo "$GITHUB_REPOSITORY" \
+    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" --source-digest "$COMMIT" ||
+    stop "$IMAGE:$TAG is not signed for $COMMIT. Start this workflow again, and choose the tag instead of a branch."
   docker run --rm "$IMAGE:$VERSION" --help
 
   # dist/ holds the files that were checked before anything was published.
@@ -184,8 +194,7 @@ verify() {
   curl -sSfL "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.yaml" |
     diff dist/install.yaml -
 
-  echo "$TAG is published: \`$IMAGE@sha256:$(sha256sum < "$WORKDIR/$IMAGE_REPOSITORY/$TAG" | cut -d ' ' -f 1)\`" |
-    tee -a "$GITHUB_STEP_SUMMARY"
+  echo "$TAG is published: \`$IMAGE@$(digest "$TAG")\`" | tee -a "$GITHUB_STEP_SUMMARY"
 }
 
 case "${1:-}" in

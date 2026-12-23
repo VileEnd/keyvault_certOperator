@@ -1,6 +1,8 @@
 package hack_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,8 +11,8 @@ import (
 )
 
 // releaseStub stands in for every command that release.sh reaches the world with.
-// It is linked as curl, docker, gh, git, helm and make, answers from files in the
-// current directory, and writes down everything that would publish something.
+// It plays curl, docker, gh, git, helm and make, answers from files in the current
+// directory, and writes down everything that would publish something.
 const releaseStub = `#!/bin/sh
 name="${0##*/}"
 case "$name $*" in
@@ -38,42 +40,40 @@ case "$name $*" in
     echo "$name $*" >> calls
     printf '{"annotations":{"org.opencontainers.image.revision":"new"}}' |
       tee registry/o_operator:v1.2.3 > registry/o_operator:1.2.3 ;;
+  "docker buildx imagetools create "*)
+    echo "$name $*" >> calls
+    cp "registry/o_operator:${6##*:}" "registry/o_operator:${5##*:}" ;;
   "docker run "*) echo "$name $*" >> calls ;;
   "helm template "*) cat published/chart.yaml ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
+  "gh attestation verify "*) echo "$*" | cmp - signature ;;
   *) echo "$name $*" >> calls ;;
 esac
 `
 
 type release struct {
-	t         *testing.T
-	dir, path string
+	t             *testing.T
+	dir, programs string
 }
 
-// newReleases returns a function that prepares a checkout of version 1.2.3, where
-// everything up to 0.1.3 is published.
+// newReleases returns a function that prepares a checkout of version 1.2.3, of
+// which nothing is published yet. Call it before t.Parallel, see stubs.
 func newReleases(t *testing.T) func(*testing.T) release {
 	t.Helper()
 	script, err := os.ReadFile("release.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Written once, before anything runs, see TestConfirmCluster.
-	bin := t.TempDir()
-	stub := filepath.Join(bin, "stub")
-	if err := os.WriteFile(stub, []byte(releaseStub), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	programs := map[string]string{}
 	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make"} {
-		if err := os.Symlink(stub, filepath.Join(bin, name)); err != nil {
-			t.Fatal(err)
-		}
+		programs[name] = releaseStub
 	}
+	dir := stubs(t, programs)
 
 	return func(t *testing.T) release {
 		t.Helper()
-		r := release{t: t, dir: t.TempDir(), path: bin}
+		r := release{t: t, dir: t.TempDir(), programs: dir}
 		for name, content := range map[string]string{
 			"hack/release.sh":                         string(script),
 			"charts/keyvault-certoperator/Chart.yaml": "name: x\nversion: 1.2.3\n",
@@ -85,12 +85,6 @@ func newReleases(t *testing.T) func(*testing.T) release {
 			"dist/chart-rendered.yaml":                "chart\n",
 			"published/install.yaml":                  "installer\n",
 			"published/chart.yaml":                    "chart\n",
-			"registry/o_operator:v0.1.1":              "{}",
-			"registry/o_operator:v0.1.2":              "{}",
-			"registry/o_operator:v0.1.3":              "{}",
-			"registry/o_operator:0.1.1":               "{}",
-			"registry/o_operator:0.1.2":               "{}",
-			"registry/o_operator:0.1.3":               "{}",
 			"registry/o_operator:latest":              "{}",
 		} {
 			r.put(name, content)
@@ -98,7 +92,7 @@ func newReleases(t *testing.T) func(*testing.T) release {
 		if err := os.Mkdir(filepath.Join(r.dir, "bin"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(stub, filepath.Join(r.dir, "bin", "helm")); err != nil {
+		if err := os.Symlink(filepath.Join(dir, "helm"), filepath.Join(r.dir, "bin", "helm")); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -128,8 +122,7 @@ func (r release) read(name string) string {
 func (r release) run(step string, env ...string) (string, error) {
 	cmd := exec.Command("bash", "hack/release.sh", step)
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), "PATH="+r.path+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"TAG=v1.2.3", "COMMIT=new", "GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
+	cmd.Env = append(withStubs(r.programs), "TAG=v1.2.3", "COMMIT=new", "GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
 		"DEFAULT_BRANCH=main", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=new",
 		"GITHUB_OUTPUT="+filepath.Join(r.dir, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(r.dir, "summary"))
 	cmd.Env = append(cmd.Env, env...)
@@ -142,7 +135,12 @@ const (
 	builtFromOld = `{"annotations":{"org.opencontainers.image.revision":"old"}}`
 )
 
+func digestOf(manifest string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(manifest)))
+}
+
 func TestReleasePlan(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	tests := []struct {
@@ -177,7 +175,6 @@ func TestReleasePlan(t *testing.T) {
 			files: map[string]string{"registry/down": ""}, stopped: "ghcr.io answered 503"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,6 +204,7 @@ func TestReleasePlan(t *testing.T) {
 }
 
 func TestReleasePublish(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	const (
@@ -237,7 +235,6 @@ func TestReleasePublish(t *testing.T) {
 	tests := []struct {
 		name    string
 		files   map[string]string
-		missing string // removed from the registry
 		calls   []string
 		stopped string
 	}{
@@ -258,8 +255,6 @@ func TestReleasePublish(t *testing.T) {
 			return files
 		}(), calls: []string{
 			"gh release upload v1.2.3 dist/install.yaml --clobber", "gh release edit v1.2.3 --draft=false"}},
-		{name: "an old image without its second name", files: complete, missing: "registry/o_operator:0.1.3",
-			calls: []string{addName + "0.1.3 ghcr.io/o/operator:v0.1.3"}},
 
 		{name: "the tag points elsewhere", files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			stopped: "points to old"},
@@ -271,18 +266,12 @@ func TestReleasePublish(t *testing.T) {
 		}(), stopped: "more than one GitHub release"},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := prepare(t)
 			for name, content := range tc.files {
 				r.put(name, content)
-			}
-			if tc.missing != "" {
-				if err := os.Remove(filepath.Join(r.dir, tc.missing)); err != nil {
-					t.Fatal(err)
-				}
 			}
 
 			out, err := r.run("publish")
@@ -298,6 +287,10 @@ func TestReleasePublish(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("publish: %v\n%s", err, out)
+			}
+			// Without the right digest, the next job would sign something else.
+			if got, want := r.read("output"), "image=ghcr.io/o/operator\ndigest="+digestOf(builtFromNew)+"\n"; got != want {
+				t.Errorf("output = %q, want %q", got, want)
 			}
 			if len(tc.calls) == 0 {
 				tc.calls = []string{""}
@@ -318,11 +311,15 @@ func TestReleasePublish(t *testing.T) {
 }
 
 func TestReleaseVerify(t *testing.T) {
+	prepare := newReleases(t)
 	t.Parallel()
 
 	good := map[string]string{
 		"registry/o_operator:v1.2.3": builtFromNew, "registry/o_operator:1.2.3": builtFromNew,
 		"tag": "0bject\trefs/tags/v1.2.3\nnew\trefs/tags/v1.2.3^{}\n",
+		// The only question that gets a yes: this image, from our workflow and commit.
+		"signature": "attestation verify oci://ghcr.io/o/operator@" + digestOf(builtFromNew) +
+			" --repo O/Repo --signer-workflow O/Repo/.github/workflows/release.yaml --source-digest new\n",
 	}
 	tests := []struct {
 		name  string
@@ -332,11 +329,11 @@ func TestReleaseVerify(t *testing.T) {
 		{name: "as tested"},
 		{name: "no tag", files: map[string]string{"tag": ""}, fails: true},
 		{name: "two different images", files: map[string]string{"registry/o_operator:1.2.3": builtFromOld}, fails: true},
+		{name: "no signature", files: map[string]string{"signature": ""}, fails: true},
 		{name: "another chart", files: map[string]string{"published/chart.yaml": "other\n"}, fails: true},
 		{name: "another installer", files: map[string]string{"published/install.yaml": "other\n"}, fails: true},
 	}
 
-	prepare := newReleases(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,7 +344,7 @@ func TestReleaseVerify(t *testing.T) {
 				}
 			}
 
-			out, err := r.run("verify", "GH_TOKEN=")
+			out, err := r.run("verify")
 			if tc.fails != (err != nil) {
 				t.Fatalf("verify = %v, want failure %v\n%s", err, tc.fails, out)
 			}

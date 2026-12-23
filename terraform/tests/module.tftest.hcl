@@ -1,0 +1,124 @@
+# What the module asks Azure for. There is no Azure here: the provider is a
+# stand-in that accepts everything. "make tf-validate" runs this.
+
+mock_provider "azurerm" {
+  source = "./tests/azure"
+}
+
+variables {
+  resource_group_name = "my-rg"
+  location            = "westeurope"
+  key_vault_id        = "/subscriptions/aaaaaaaa-0000-0000-0000-000000000000/resourceGroups/my-rg/providers/Microsoft.KeyVault/vaults/my-vault"
+  oidc_issuer_url     = "https://westeurope.oic.prod-aks.azure.com/tenant/cluster/"
+}
+
+run "defaults" {
+  command = plan
+
+  assert {
+    condition     = azurerm_role_assignment.operator.role_definition_name == "Key Vault Certificates Officer"
+    error_message = "Another default role replaces the role assignment of everybody who upgrades. Key Vault refuses the operator until the new one works."
+  }
+  assert {
+    condition     = length(azurerm_role_assignment.application_gateway) == 0
+    error_message = "A role for the gateway, although nobody named the gateway."
+  }
+}
+
+run "gateway_named_by_its_id" {
+  command = plan
+  variables {
+    application_gateway_principal_id = "bbbbbbbb-0000-0000-0000-000000000000"
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.application_gateway) == 1
+    error_message = "The gateway loses its role in an upgrade, and with it its listeners."
+  }
+}
+
+run "gateway_access_turned_off" {
+  command = plan
+  variables {
+    application_gateway_principal_id = "bbbbbbbb-0000-0000-0000-000000000000"
+    grant_application_gateway_access = false
+  }
+
+  assert {
+    condition     = length(azurerm_role_assignment.application_gateway) == 0
+    error_message = "grant_application_gateway_access = false still assigns the role."
+  }
+}
+
+run "import_only_role" {
+  command = plan
+  variables {
+    use_import_only_role = true
+  }
+
+  assert {
+    condition     = azurerm_role_definition.importer[0].name == "Key Vault Certificate Importer (keyvault-certoperator)"
+    error_message = "Another default name renames a role that is in use."
+  }
+}
+
+run "import_only_role_with_its_own_name" {
+  command = plan
+  variables {
+    use_import_only_role  = true
+    import_only_role_name = "Certificate Importer (staging)"
+  }
+
+  assert {
+    condition     = azurerm_role_definition.importer[0].name == "Certificate Importer (staging)"
+    error_message = "import_only_role_name does not name the role."
+  }
+  assert {
+    condition     = output.role_assigned == "Certificate Importer (staging)"
+    error_message = "The role_assigned output does not say which role it is."
+  }
+}
+
+run "vault_in_another_subscription" {
+  command = plan
+  variables {
+    key_vault_id = "/subscriptions/cccccccc-0000-0000-0000-000000000000/resourceGroups/my-rg/providers/Microsoft.KeyVault/vaults/my-vault"
+  }
+  expect_failures = [data.azurerm_key_vault.target]
+}
+
+run "subscription_in_upper_case" {
+  command = plan
+  variables {
+    key_vault_id = "/subscriptions/AAAAAAAA-0000-0000-0000-000000000000/resourceGroups/my-rg/providers/Microsoft.KeyVault/vaults/my-vault"
+  }
+}
+
+run "vault_with_access_policies" {
+  command = plan
+  override_data {
+    target = data.azurerm_key_vault.target
+    values = {
+      rbac_authorization_enabled = false
+    }
+  }
+  expect_failures = [check.vault_uses_rbac]
+}
+
+# Applied, because the client ID is known only then.
+run "chart_values" {
+  assert {
+    condition = yamldecode(output.helm_values_yaml) == {
+      azure = {
+        clientId      = output.client_id
+        tenantId      = output.tenant_id
+        allowedVaults = ["https://my-vault.vault.azure.net/"]
+      }
+      serviceAccount = {
+        create = true
+        name   = "keyvault-certoperator"
+      }
+    }
+    error_message = "The chart gets other values than intended."
+  }
+}

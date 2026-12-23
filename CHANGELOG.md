@@ -46,6 +46,32 @@ One bad entry no longer harms the others.
 - If discovery fails, the reason in the policy's status is `DiscoveryFailed`. It was
   `VaultError`.
 
+**New**
+
+- The image is signed. This proves that our workflow built it, and from which commit:
+
+  ```bash
+  gh attestation verify oci://ghcr.io/vileend/keyvault-certoperator:v0.2.0 \
+    --repo VileEnd/keyvault_certOperator
+  ```
+
+**Azure setup**
+
+- **`setup.sh` gives the operator less.** Its role can only read and import
+  certificates. Before, it could also delete and purge them. If you run the script
+  again, an identity that has the broad role keeps it, and the script prints the
+  command that removes it.
+- **`setup.sh` changes nothing that exists.** Run for a second cluster in the same
+  resource group, it took the operator's Azure access away in the first one. And it
+  updated the cluster every time, also if both features were on already.
+- **Terraform:** the new output `helm_values_yaml` goes straight into `helm_release`.
+  The `set` blocks that `helm_values` feeds are gone since version 3.0 of the Helm
+  provider. Two new settings, `grant_application_gateway_access` and
+  `import_only_role_name`, are for configurations that also create the gateway's
+  identity, and for using the module more than once.
+- **The Terraform module needs `azurerm` 4.65.0 or newer.** It changes nothing that
+  it already created.
+
 **Before you go back to 0.1.x**
 
 Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x

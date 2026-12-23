@@ -8,7 +8,7 @@ on:
   # request, so without a run on main every later one would rebuild the tools.
   push:
     branches: ["main"]
-    paths: ["go.sum", "Makefile", "Dockerfile", ".github/**"]
+    paths: ["go.mod", "go.sum", "tools/go.mod", "Makefile", "Dockerfile", ".github/**"]
   # Deliberately no path filter here. Required status checks gate pull
   # requests, and a PR that produces no check runs at all can never satisfy
   # them -- so a docs-only PR would block permanently.
@@ -24,8 +24,12 @@ on:
   # A vulnerability is disclosed against code that has not changed, so nothing
   # above ever fires for it. Without this the first sign was a Dependabot pull
   # request failing, months after main had last been checked.
+  #
+  # The second one follows Dependabot, which opens its pull requests on Wednesday
+  # mornings. GitHub merges those by itself, and such a merge starts no run on main.
   schedule:
     - cron: "17 5 * * 1"
+    - cron: "41 9 * * 3"
 
 permissions:
   contents: read
@@ -44,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
@@ -59,24 +63,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
-      # make test runs go vet as a prerequisite, which also compiles everything.
+      # Not "make test", which also vets the code. Lint does that.
       - name: Test
-        run: make test
-      # The end-to-end suite is behind a build tag, so vet it explicitly.
-      - run: go vet -tags e2e ./test/...
+        run: make test-race
 
   static:
     name: Generated files, chart and Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Three checks that each take seconds. As separate jobs most of their time
-    # went on checking out and restoring the same caches three times over.
+    # Each of these takes seconds. As separate jobs most of their time went on
+    # checking out and restoring the same caches again and again.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
@@ -86,6 +88,8 @@ jobs:
       - run: make check-helm-manifests
       - run: make check-version
       - run: make helm-lint
+      # Part of the runner image, like git and jq.
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck
       # Terraform is not on the runner image, so it is installed from the
       # version the Makefile pins, checksum-verified, into the cached ./bin.
       - name: Terraform format
@@ -101,7 +105,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
@@ -116,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
@@ -190,7 +194,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/go-tools
