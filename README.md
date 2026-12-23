@@ -471,6 +471,8 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 
 ## Development
 
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rules for a change. These are the commands:
+
 ```bash
 make test          # unit suites + envtest controller suite
 make test-race     # the same tests alone, the way CI runs them
