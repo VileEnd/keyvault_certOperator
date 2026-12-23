@@ -10,7 +10,6 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
-	dto "github.com/prometheus/client_model/go"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -192,18 +191,19 @@ func TestRecordCertificates(t *testing.T) {
 // series returns the values a metric has now, by one of its labels.
 func series(t *testing.T, collector prometheus.Collector, label string) map[string]float64 {
 	t.Helper()
-	metrics := make(chan prometheus.Metric, 1000)
-	collector.Collect(metrics)
-	close(metrics)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collector)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
 	values := map[string]float64{}
-	for metric := range metrics {
-		var out dto.Metric
-		if err := metric.Write(&out); err != nil {
-			t.Fatal(err)
-		}
-		for _, pair := range out.GetLabel() {
-			if pair.GetName() == label {
-				values[pair.GetValue()] = out.GetGauge().GetValue()
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			for _, pair := range metric.GetLabel() {
+				if pair.GetName() == label {
+					values[pair.GetValue()] = metric.GetGauge().GetValue()
+				}
 			}
 		}
 	}

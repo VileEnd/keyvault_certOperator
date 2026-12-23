@@ -223,6 +223,10 @@ func TestOneFailingCertificateDoesNotStopTheOthers(t *testing.T) {
 			if policy.Status.RequiredCertificateCount != 3 {
 				t.Errorf("requiredCertificateCount = %d, want 3", policy.Status.RequiredCertificateCount)
 			}
+			pending := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionCertificatesReady)
+			if pending == nil || !strings.HasPrefix(pending.Message, "3 of 3 certificate(s) not ready, first wildcard-a-com: ") {
+				t.Errorf("CertificatesReady = %+v, want it to count all three", pending)
+			}
 			if tc.retried != (err != nil) || tc.retried == (result.RequeueAfter > 0) {
 				t.Errorf("Reconcile() = %+v, %v; want a retry with backoff: %v", result, err, tc.retried)
 			}

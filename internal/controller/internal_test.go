@@ -468,6 +468,7 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 	vectors := []*prometheus.MetricVec{
 		syncTotal.MetricVec, certificateNotAfter.MetricVec, lastSuccessTimestamp.MetricVec,
 		certificatesRequired.MetricVec, hostsSkipped.MetricVec,
+		notReadySince.MetricVec, certificatePendingSince.MetricVec, hostsUncovered.MetricVec,
 	}
 	reset := func() {
 		for _, vector := range vectors {
@@ -484,6 +485,10 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 		lastSuccessTimestamp.WithLabelValues("apps", name).Set(1)
 		certificatesRequired.WithLabelValues(name).Set(1)
 		hostsSkipped.WithLabelValues(name).Set(1)
+		notReadySince.WithLabelValues(kindSync, "apps", name).Set(1)
+		notReadySince.WithLabelValues(kindPolicy, "", name).Set(1)
+		certificatePendingSince.WithLabelValues(name, "wildcard-x-com").Set(1)
+		hostsUncovered.WithLabelValues(name, "malformed").Set(1)
 	}
 
 	c := newCluster(t, interceptor.Funcs{})
@@ -499,6 +504,7 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 
 	for collector, want := range map[prometheus.Collector]int{
 		syncTotal: 2, certificateNotAfter: 1, lastSuccessTimestamp: 1, certificatesRequired: 1, hostsSkipped: 1,
+		notReadySince: 2, certificatePendingSince: 1, hostsUncovered: 1,
 	} {
 		if got := testutil.CollectAndCount(collector); got != want {
 			t.Errorf("%d series left, want %d: %v", got, want, collector)

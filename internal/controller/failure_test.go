@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
-	"github.com/go-logr/logr/funcr"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
@@ -375,15 +376,15 @@ func TestASyncWaitsQuietly(t *testing.T) {
 	syncs := &KeyVaultCertificateSyncReconciler{
 		Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: kube.NewSecretSource(c.Client),
 	}
-	var lines []string
-	ctx := logf.IntoContext(t.Context(), funcr.New(func(_, line string) { lines = append(lines, line) }, funcr.Options{}))
+	var log bytes.Buffer
+	ctx := logf.IntoContext(t.Context(), zap.New(zap.WriteTo(&log)))
 	for range 3 {
 		if result, err := syncs.Reconcile(ctx, requestFor(sync)); err != nil || result.RequeueAfter == 0 {
 			t.Fatalf("Reconcile() = %+v, %v; want no backoff", result, err)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "waiting for the source certificate") {
-		t.Errorf("the log says %q, want one line", lines)
+	if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "waiting for the source certificate") {
+		t.Errorf("the log says %q, want one line", got)
 	}
 
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(sync), sync); err != nil {
