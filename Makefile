@@ -167,10 +167,10 @@ undeploy: kustomize ## Remove the operator and the CRDs, and with them every res
 # a bump. $(1) name, $(2) package, $(3) version.
 define go-install-tool
 @test -x $(LOCALBIN)/$(1)-$(3) || { \
-	mkdir -p $(LOCALBIN)/.$(1); \
-	GOBIN=$(LOCALBIN)/.$(1) go install $(2)@$(3); \
-	rm -f $(LOCALBIN)/$(1)-*; \
-	mv $(LOCALBIN)/.$(1)/* $(LOCALBIN)/$(1)-$(3); \
+	mkdir -p $(LOCALBIN)/.$(1) && \
+	GOBIN=$(LOCALBIN)/.$(1) go install $(2)@$(3) && \
+	rm -f $(LOCALBIN)/$(1)-* && \
+	mv $(LOCALBIN)/.$(1)/* $(LOCALBIN)/$(1)-$(3) && \
 	rmdir $(LOCALBIN)/.$(1); \
 }
 @ln -sf $(1)-$(3) $(LOCALBIN)/$(1)
@@ -267,8 +267,9 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 helm-lint: helm helm3 ## Lint the chart with and without its options, and compare Helm 4 with Helm 3.
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
-	diff -B <($(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)) \
-		<($(HELM3) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL))
+	# In a pipe, because bash ignores the exit code of a command in <( ).
+	$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL) | \
+		diff -B - <($(HELM3) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL))
 	@if $(HELM) template ci $(CHART) >/dev/null 2>&1; then \
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
@@ -311,7 +312,7 @@ e2e-fullstack: manifests generate ## Run the end-to-end suite with cert-manager 
 .PHONY: test-install
 test-install: package docker-build helm3 ## Install the chart and upgrade released versions, each in a cluster of its own in Docker.
 	releases="$$(hack/version.sh upgrade-from)"; \
-	$(MAKE) --jobs --output-sync=target --no-print-directory test-install/new \
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) --no-print-directory test-install/new \
 		$$(sed -E 's|.*|test-install/chart/& test-install/installer/&|' <<<"$$releases")
 
 test-install/%:

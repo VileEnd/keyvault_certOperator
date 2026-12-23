@@ -73,7 +73,9 @@ func TestUpgradeChangesNothing(t *testing.T) {
 func testUpgradeFrom(t *testing.T, released string) {
 	h := newHarness(t)
 	ctx := t.Context()
-	stopReleased := h.startOperator(t, released)
+	// By default, a program also takes over a certificate whose tags it does not know.
+	const strict = "--vault-ownership=strict"
+	stopReleased := h.startOperator(t, released, strict)
 	// Deferred, because a t.Cleanup from here would run after the new program has
 	// stopped, and only a running operator releases the finalizers.
 	defer h.removeUpgradeObjects(t)
@@ -128,7 +130,7 @@ func testUpgradeFrom(t *testing.T, released string) {
 	// so that its times cannot be mistaken for those of the released program.
 	restart := time.Now().Truncate(time.Second).Add(time.Second)
 	time.Sleep(time.Until(restart))
-	h.startOperator(t, operatorBinary(t))
+	h.startOperator(t, operatorBinary(t), strict)
 
 	// Without this, "nothing changed" could also mean that nothing happened yet.
 	// It does not end the test, because the comparison shows the reason.

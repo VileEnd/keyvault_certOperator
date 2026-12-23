@@ -81,7 +81,7 @@ plan() {
       revision="$(jq -r --arg key "$REVISION" '.annotations[$key] // "an unknown commit"' \
         "$WORKDIR/$IMAGE_REPOSITORY/$name")"
       [[ "$revision" == "$commit" ]] ||
-        stop "$IMAGE:$name was built from $revision, not from $commit. Release the next version instead."
+        stop "$IMAGE:$name was built from $revision, not from $commit. Re-run the failed run that built it, or release the next version."
     fi
   done
 

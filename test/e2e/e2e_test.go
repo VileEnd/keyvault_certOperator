@@ -135,7 +135,7 @@ func operatorBinary(t *testing.T) string {
 // startOperator runs a real manager binary, restricted to the ServiceAccount
 // kubeconfig the harness script produced. It is stopped when the test ends, or
 // earlier by calling stop, which returns once the process is gone.
-func (h *harness) startOperator(t *testing.T, binary string) (stop func()) {
+func (h *harness) startOperator(t *testing.T, binary string, flags ...string) (stop func()) {
 	t.Helper()
 
 	operatorKubeconfig := os.Getenv("E2E_OPERATOR_KUBECONFIG")
@@ -155,11 +155,11 @@ func (h *harness) startOperator(t *testing.T, binary string) (stop func()) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, binary,
+	cmd := exec.CommandContext(ctx, binary, append([]string{
 		"--metrics-bind-address=0",
 		"--health-probe-bind-address=:18081",
 		"--azure-credential=workload-identity",
-	)
+	}, flags...)...)
 	cmd.Env = append(os.Environ(),
 		"KUBECONFIG="+operatorKubeconfig,
 		"SSL_CERT_FILE="+caFile,

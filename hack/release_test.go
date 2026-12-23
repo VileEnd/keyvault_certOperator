@@ -210,7 +210,9 @@ func TestReleasePublish(t *testing.T) {
 	t.Parallel()
 
 	const (
-		build   = "docker buildx build --push "
+		// Without the annotation, plan cannot tell who built a half-finished release.
+		build = "docker buildx build --push --platform linux/amd64,linux/arm64 --provenance=mode=max --sbom=true " +
+			"--annotation index:org.opencontainers.image.revision=new "
 		chart   = "helm push dist/keyvault-certoperator-1.2.3.tgz oci://ghcr.io/o/charts"
 		tag     = "gh api repos/O/Repo/git/tags "
 		ref     = "gh api repos/O/Repo/git/refs -f ref=refs/tags/v1.2.3 -f sha=tagobject"

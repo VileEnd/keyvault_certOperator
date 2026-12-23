@@ -487,8 +487,9 @@ last the tag and the GitHub release. At the end it checks all of it logged out,
 the way a user gets it.
 
 Each step first looks at what exists, and never overwrites anything. If a run
-fails, start it again. If a release is wrong, do not repair it: release the next
-version.
+fails, open it and choose **Re-run failed jobs**. A new run would take the newest
+commit of `main`, which may be another one by then. If a release is wrong, do not
+repair it: release the next version.
 
 The image name `latest` stays on v0.1.3 for good. Old installations use it, and
 moving it would deploy a new version at their next restart.
