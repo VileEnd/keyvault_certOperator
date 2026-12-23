@@ -61,6 +61,9 @@ module "certoperator_identity" {
   # Read and import only. The built-in role that the module uses otherwise can
   # also delete and purge. Creating this one needs the right to create roles on
   # the vault, which Owner and User Access Administrator have.
+  #
+  # Did you apply this example before 0.2.0? Then this replaces a role that is in
+  # use. "Which role" in terraform/README.md says how to do that safely.
   use_import_only_role = true
 
   # The gateway's own identity, granted only Key Vault Secrets User. Leave null

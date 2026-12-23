@@ -34,7 +34,7 @@ case "${0##*/} $*" in
 
   "az aks show "*issuerUrl*) if grep -q true aks; then echo "https://issuer/$name/"; fi ;;
   "az aks show "*"oidcIssuerProfile.enabled && securityProfile.workloadIdentity.enabled"*) cat aks ;;
-  "az aks update "*) echo "$*" >> changes; echo true > aks ;;
+  "az aks update "*" --enable-oidc-issuer --enable-workload-identity "*) echo "$*" >> changes; echo true > aks ;;
 
   "az identity list "*) cat identities ;;
   "az identity show "*clientId*) echo client-of-"$name" ;;
@@ -42,7 +42,7 @@ case "${0##*/} $*" in
   "az identity create "*) echo "$*" >> changes; echo "$name" >> identities ;;
 
   "az identity federated-credential list "*) cat credentials ;;
-  "az identity federated-credential create "*)
+  "az identity federated-credential create "*" --audience api://AzureADTokenExchange "*)
     echo "$*" >> changes
     trust="$(printf '%s\t%s' "$(option --issuer "$@")" "$(option --subject "$@")")"
     # A name that exists is overwritten. The same trust under another name is refused.
@@ -59,7 +59,7 @@ case "${0##*/} $*" in
     sed -n 's/.*"Name": "\(.*\)".*/\1/p' <<< "$definition" >> roles ;;
 
   "az role assignment list "*"principalId=='principal-of-"*) cat assignments ;;
-  "az role assignment create "*)
+  "az role assignment create --assignee-object-id principal-of-"*" --scope /vaults/my-vault "*)
     echo "$*" >> changes
     role="$(option --role "$@")"
     if grep -qxF "$role" assignments; then exit; fi
