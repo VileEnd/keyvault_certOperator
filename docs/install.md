@@ -168,6 +168,9 @@ deploys every new release by itself.
 Set the old version again, in the same place. Do not use `image.tag` for it: that
 runs the old program with the permissions and CRDs of the new chart.
 
+The [changelog](../CHANGELOG.md) says so if there is something to do before that.
+From 0.2.0 back to 0.1.x there is.
+
 ## Check afterwards
 
 1. The right version runs. `IMAGES` ends in it, and all pods are `READY`:

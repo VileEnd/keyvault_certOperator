@@ -6,6 +6,51 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.2.0
+
+One bad entry no longer harms the others.
+
+**Fixed**
+
+- **A hostname that disappears for a moment no longer breaks its listener.** Its name
+  was taken off the certificate at once, so the certificate was issued again, and the
+  listener that served the name got one without it. A name now stays until the next
+  renewal, and longer if something still routes it. The new status field `keptNames`
+  shows such names.
+- **A hostname that the CA refuses no longer blocks its zone.** The zone's
+  certificate could not be renewed any more, and the policy still said Ready. Names
+  that every public CA refuses are now skipped and listed in `status.skippedHosts`.
+- **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
+  single resource stopped the operator for all of them. It now counts as `1h` and
+  causes a Warning event. Anything below one minute counts as one minute.
+- **The listener list in `status` stays while discovery cannot be trusted.** It was
+  overwritten, so a tool that applies it could remove listeners in use. The
+  `Discovered` condition now says what is wrong.
+- **One certificate that fails no longer holds up the others.** That goes for
+  creating them and for pruning.
+- **Pruning waits for the replacement.** With `orphanPolicy: Prune`, a certificate
+  goes only once Key Vault holds the ones that are now planned for its hostnames.
+- **Resources that a policy did not create are left alone.** If one already had the
+  name of a planned certificate, the policy replaced its contents. The policy now
+  says Ready=False and names the command that hands the resource over.
+- **A sync without `certificateName` keeps its name in Key Vault** when hostnames are
+  added or removed. If the name does change, a Warning event says so.
+- **A new pod is ready only when it can read everything it needs.** Before, one
+  without a permission replaced the working pod, and the upgrade looked fine.
+- Policies whose name has more than 63 characters work.
+
+**Changed**
+
+- **No more finalizers.** Policies and syncs can be deleted without a running
+  operator. The new version takes the old finalizers off when it starts.
+- If discovery fails, the reason in the policy's status is `DiscoveryFailed`. It was
+  `VaultError`.
+
+**Before you go back to 0.1.x**
+
+Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
+stops when it reads one.
+
 ## 0.1.4
 
 The same operator as 0.1.3 with current libraries. Nothing is issued or imported

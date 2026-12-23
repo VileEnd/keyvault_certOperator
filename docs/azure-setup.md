@@ -434,10 +434,11 @@ cannot.
 
 ### Uninstalling hangs on delete
 
-Delete the operator's custom resources **while the operator is still running**.
-Only it removes its own finalizer, so a `kubectl delete` after the deployment is
-gone blocks forever. If you are already stuck, release the policies first. Their
-sync resources are then deleted too, and need the second command:
+Versions before 0.2.0 put a finalizer on every policy and every sync, and only a
+running operator removes it. Version 0.2.0 takes it off when it starts, and sets
+none itself. So this happens only if you removed an older version before its
+resources. Release the policies first. Their sync resources are then deleted too,
+and need the second command:
 
 ```console
 $ kubectl patch wildcardcertificatepolicy <name> \

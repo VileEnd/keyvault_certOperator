@@ -25,6 +25,11 @@ kubectl get wildcardcertificatepolicy public-sites \
 For a single sync resource, the same value is at
 `status.secretIdentifier`.
 
+If the operator cannot be sure that it saw every hostname, for example because a
+source you enabled is missing, this list stays as it was, and the policy's
+`Discovered` condition says why. So a tool that applies the list, such as Terraform,
+does not remove a listener by mistake.
+
 ## Prerequisites
 
 | Requirement | Detail |
