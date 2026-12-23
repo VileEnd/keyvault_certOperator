@@ -45,6 +45,7 @@ import (
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
+	"github.com/VileEnd/keyvault_certOperator/internal/controller"
 	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 	"github.com/VileEnd/keyvault_certOperator/test/e2e/fakekeyvault"
 )
@@ -334,6 +335,44 @@ func TestOperatorSyncsACertificateIntoKeyVault(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Told where to look, the operator leaves every other Secret alone. A resource that needs
+// one of those says what is wrong, instead of waiting for a Secret that nobody will see.
+func TestOperatorReadsSecretsOnlyWhereItIsTold(t *testing.T) {
+	h := newHarness(t)
+	h.startOperator(t, operatorBinary(t), "--secret-namespaces="+certNamespace)
+
+	leaf := testutil.NewRootCA(t, "limited root").Issue(t, testutil.LeafOptions{DNSNames: []string{"*.limited.example"}})
+	reasons := map[string]string{certNamespace: controller.ReasonSynced, appNamespace: controller.ReasonConfigInvalid}
+	for namespace := range reasons {
+		secret := tlsSecret(t, "limited-tls", leaf)
+		secret.Namespace = namespace
+		h.mustCreate(t, secret)
+		h.mustCreate(t, &v1alpha1.KeyVaultCertificateSync{
+			ObjectMeta: metav1.ObjectMeta{Name: "limited", Namespace: namespace},
+			Spec: v1alpha1.KeyVaultCertificateSyncSpec{
+				Source:   v1alpha1.CertificateSourceSpec{SecretRef: v1alpha1.LocalSecretReference{Name: secret.Name}},
+				KeyVault: v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL(), CertificateName: "limited-" + namespace},
+			},
+		})
+	}
+	for namespace, reason := range reasons {
+		eventually(t, time.Minute, func() error {
+			var sync v1alpha1.KeyVaultCertificateSync
+			if err := h.client.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: "limited"}, &sync); err != nil {
+				return err
+			}
+			ready := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady)
+			if ready == nil || ready.Reason != reason {
+				return fmt.Errorf("in %s, Ready = %+v, want the reason %s", namespace, ready, reason)
+			}
+			return nil
+		})
+	}
+	if n := h.vault.ImportCount("limited-" + appNamespace); n != 0 {
+		t.Errorf("%d imports from a namespace that is out of reach", n)
+	}
 }
 
 func TestOperatorDiscoversHostsAndRequestsCertificates(t *testing.T) {

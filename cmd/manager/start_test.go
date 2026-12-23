@@ -16,7 +16,10 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,7 +38,8 @@ import (
 // An upgrade as Kubernetes does it: the old pod leads until a new one is ready.
 // A new pod that may not read something it needs must not get that far. One with
 // the roles that ship with the operator does, and takes over once the old one
-// leaves.
+// leaves. So does one that may read Secrets in some namespaces only, if it was told
+// to look nowhere else.
 func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	assets, err := testutil.EnvtestAssets()
 	if err != nil {
@@ -58,6 +62,9 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
 	}
+	// OpenShift turns this on. A certificate then needs the permission to block the
+	// deletion of the policy that owns it.
+	env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatalf("starting envtest: %v", err)
@@ -98,45 +105,72 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	}
 	create(lease)
 
+	secret := func(namespace string, labels map[string]string) *corev1.Secret {
+		name := "without-label"
+		if len(labels) > 0 {
+			name = "with-label"
+		}
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: labels}}
+	}
+	managed := map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedValue}
+	for _, name := range []string{"shop", "blog"} {
+		create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		create(secret(name, managed))
+		create(secret(name, nil))
+	}
+
 	t.Setenv("AZURE_CLIENT_ID", "11111111-1111-1111-1111-111111111111")
 	t.Setenv("AZURE_TENANT_ID", "22222222-2222-2222-2222-222222222222")
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
 
-	// newPod starts an operator that has every permission but the one on without. It
-	// looks into every namespace, or only into those in watch.
-	newPod := func(without string, watch ...string) pod {
-		t.Helper()
-		user := "without-" + without
-		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}}
+	// rules are those of the shipped role for some of its kinds.
+	rules := func(which func(kind string) bool) (rules []rbacv1.PolicyRule) {
 		for _, rule := range work.Rules {
-			rule.Resources = slices.DeleteFunc(slices.Clone(rule.Resources), func(r string) bool { return r == without })
+			rule.Resources = slices.DeleteFunc(slices.Clone(rule.Resources), func(kind string) bool { return !which(kind) })
 			if len(rule.Resources) > 0 {
-				role.Rules = append(role.Rules, rule)
+				rules = append(rules, rule)
 			}
 		}
+		return rules
+	}
+	// newPod starts an operator that has every permission but the one on without. If
+	// opts names namespaces for Secrets, it may read them in the first one.
+	newPod := func(without string, opts options) pod {
+		t.Helper()
+		secretNamespaces := splitNamespaces(opts.secretNamespaces)
+		user := strings.Join(append([]string{"without", without}, secretNamespaces...), "-")
 		subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
-		create(role)
+		create(&rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: rules(func(kind string) bool { return kind != without }),
+		})
 		create(&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: user}, Subjects: subjects,
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
 		})
-		create(&rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: user}, Subjects: subjects,
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: leads.Name},
-		})
+		may := func(namespace, role string) {
+			create(&rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: user}, Subjects: subjects,
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role},
+			})
+		}
+		may(namespace, leads.Name)
+		if len(secretNamespaces) > 0 {
+			create(&rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secretNamespaces[0], Name: user},
+				Rules:      rules(func(kind string) bool { return kind == "secrets" }),
+			})
+			may(secretNamespaces[0], user)
+		}
 		// Every signed-in user is in this group, a ServiceAccount too.
 		identity, err := env.AddUser(envtest.User{Name: user, Groups: []string{"system:authenticated"}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		opts := options{
-			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
-			credentialMode: string(azure.CredentialWorkloadIdentity),
-			vaultOwnership: string(domain.OwnershipAdoptUntagged),
-			azureCloud:     string(azure.CloudChina),
-			allowedVaults:  "my-vault", watchNamespaces: strings.Join(watch, ","),
-		}
+		opts.metricsAddr, opts.probeAddr, opts.leaderElection = "0", freeAddress(t), true
+		opts.credentialMode = string(azure.CredentialWorkloadIdentity)
+		opts.vaultOwnership = string(domain.OwnershipAdoptUntagged)
+		opts.azureCloud, opts.allowedVaults = string(azure.CloudChina), "my-vault"
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
 		managerOpts.Controller.SkipNameValidation = new(true) // several operators in one process
@@ -164,11 +198,13 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	for _, kind := range []string{
 		"secrets", "wildcardcertificatepolicies", "certificates", "namespaces", "ingresses", "gateways", "httproutes",
 	} {
-		incomplete[kind] = newPod(kind)
+		incomplete[kind] = newPod(kind, options{})
 	}
-	complete := newPod("nothing")
-	eventually(t, func() error { return complete.ready() })
-	// The others get more time than that one needed. Each question opens another watch,
+	incomplete["Secrets in every namespace it looks in"] = newPod("secrets", options{secretNamespaces: "shop,blog"})
+	limited := newPod("secrets", options{secretNamespaces: "shop"})
+	complete := newPod("nothing", options{})
+	eventually(t, func() error { return errors.Join(limited.ready(), complete.ready()) })
+	// The others get more time than these needed. Each question opens another watch,
 	// and the answer takes half a second.
 	for range 15 {
 		var asked sync.WaitGroup
@@ -185,6 +221,16 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	for _, p := range incomplete {
 		p.stop()
 	}
+
+	// The label selector still applies when there is a list of namespaces.
+	cached := limited.GetClient()
+	if err := cached.Get(t.Context(), client.ObjectKeyFromObject(secret("shop", managed)), &corev1.Secret{}); err != nil {
+		t.Errorf("a Secret for the operator: %v", err)
+	}
+	if err := cached.Get(t.Context(), client.ObjectKeyFromObject(secret("shop", nil)), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a Secret that is not for the operator: %v, want it not to be received", err)
+	}
+	limited.stop()
 
 	select {
 	case <-complete.Elected():
@@ -213,16 +259,21 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
 	}
 
-	newPod("another-namespace", namespace)
-	policy := &v1alpha1.WildcardCertificatePolicy{
+	// The next one may look into fewer namespaces, and says what is outside of them.
+	newPod("another-namespace", options{watchNamespaces: namespace, secretNamespaces: "shop"})
+	elsewhere := &v1alpha1.WildcardCertificatePolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"},
 		Spec: v1alpha1.WildcardCertificatePolicySpec{
 			Zones: []string{"x.com"}, MaxCertificates: 1, CertificateNamespace: "kube-system",
 			IssuerRef: v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
 		},
 	}
-	create(policy)
-	says(t, admin, policy, &policy.Status.Conditions, domain.ErrNamespaceNotWatched.Error())
+	create(elsewhere)
+	says(t, admin, elsewhere, &elsewhere.Status.Conditions, "--watch-namespaces")
+	policy := &v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: "for-my-vault"}}
+	says(t, admin, policy, &policy.Status.Conditions, "--secret-namespaces")
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "wildcard-gateway-com"}}
+	says(t, admin, sync, &sync.Status.Conditions, "--secret-namespaces")
 	// The alert CertSyncOperatorDown looks for this metric with this name.
 	eventually(t, func() error {
 		families, err := metrics.Registry.Gather()
@@ -242,7 +293,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 }
 
 // doesItsWork checks what an operator can do with the roles and the flags it has, and
-// that includes deleting what it has made.
+// that includes changing and deleting what it has made.
 func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) {
 	t.Helper()
 	const namespace = "default"
@@ -262,7 +313,8 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 			ObjectMeta: metav1.ObjectMeta{Name: "for-" + vault},
 			Spec: v1alpha1.WildcardCertificatePolicySpec{
 				Zones: []string{"gateway.com", "route.com"}, MaxCertificates: 5, OrphanPolicy: v1alpha1.OrphanPrune,
-				IssuerRef: v1alpha1.IssuerReference{Name: "any"}, CertificateNamespace: namespace, KeyVault: v1alpha1.KeyVaultSpec{Name: vault},
+				SyncPolicy: &v1alpha1.SyncPolicySpec{ResyncInterval: "1h"},
+				IssuerRef:  v1alpha1.IssuerReference{Name: "any"}, CertificateNamespace: namespace, KeyVault: v1alpha1.KeyVaultSpec{Name: vault},
 			},
 		}
 	}
@@ -276,10 +328,10 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 			}
 			var got []string
 			for _, certificate := range certificates.Items {
-				got = append(got, "Certificate "+certificate.Name)
+				got = append(got, "Certificate "+certificate.Name+" from "+certificate.Spec.IssuerRef.Name)
 			}
 			for _, sync := range syncs.Items {
-				got = append(got, "sync "+sync.Name)
+				got = append(got, "sync "+sync.Name+" every "+sync.Spec.SyncPolicy.ResyncInterval)
 			}
 			if !slices.Equal(got, want) {
 				return fmt.Errorf("there are %q, want %q", got, want)
@@ -289,15 +341,17 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	}
 	policy := policyFor("my-vault")
 	create(policy)
-	generated("Certificate wildcard-gateway-com", "Certificate wildcard-route-com", "sync wildcard-gateway-com", "sync wildcard-route-com")
+	generated("Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
+		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h")
 	eventually(t, func() error {
 		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
 			return err
 		}
 		policy.Spec.Zones = []string{"gateway.com"}
+		policy.Spec.IssuerRef.Name, policy.Spec.SyncPolicy.ResyncInterval = "another", "2h"
 		return admin.Update(t.Context(), policy)
 	})
-	generated("Certificate wildcard-gateway-com", "sync wildcard-gateway-com")
+	generated("Certificate wildcard-gateway-com from another", "sync wildcard-gateway-com every 2h")
 
 	// Both controllers know the vaults and the cloud from the flags. In another cloud,
 	// my-vault would have an address that is not on the list.
@@ -313,6 +367,16 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	create(forbidden)
 	says(t, admin, elsewhere, &elsewhere.Status.Conditions, "https://another-vault.vault.azure.cn")
 	says(t, admin, forbidden, &forbidden.Status.Conditions, "https://another-vault.vault.azure.cn")
+	eventually(t, func() error {
+		var events eventsv1.EventList
+		if err := admin.List(t.Context(), &events, client.InNamespace(namespace)); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(events.Items, func(event eventsv1.Event) bool { return event.Regarding.Name == forbidden.Name }) {
+			return fmt.Errorf("no event says what is wrong with %s", forbidden.Name)
+		}
+		return nil
+	})
 }
 
 // says waits until the Ready condition of a resource has this in its reason or message.

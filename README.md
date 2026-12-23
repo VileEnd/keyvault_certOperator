@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.4.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -347,7 +347,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
@@ -446,7 +446,8 @@ generated certificates, following cert-manager's explicit guidance that TLS
 clients ignore it whenever SANs are present.
 
 **Least privilege throughout.** Secrets are read-only and cache-restricted by
-label. The Azure identity is scoped to a single vault. The operator needs no
+label, and [`secretNamespaces`](docs/install.md#read-secrets-in-fewer-namespaces)
+limits the permission itself. The Azure identity is scoped to a single vault. The operator needs no
 Azure DNS and no ARM permissions. Neither health probe touches Azure, so a Key
 Vault outage cannot turn into a CrashLoopBackOff that also costs leader election.
 
@@ -458,7 +459,7 @@ Onion layering, dependencies pointing strictly inward:
 cmd/manager/          composition root — the only package that knows everything
 api/v1alpha1/         CRD types
 internal/domain/      pure core: parsing, chain ordering, wildcard planning, the
-                      import decision. Standard library only. No k8s, no Azure.
+                      import decision. No k8s, no Azure.
 internal/app/         use cases + the ports they depend on
 internal/infra/       adapters: Kubernetes, Azure Key Vault, PKCS#12
 internal/controller/  thin Kubernetes adapters over the use cases

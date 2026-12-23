@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -90,16 +91,18 @@ type WildcardCertificatePolicyReconciler struct {
 
 	// WatchNamespaces are the namespaces the operator sees. Empty means all.
 	WatchNamespaces []string
+	// SecretNamespaces are those it may read Secrets in. Empty means all of the above.
+	SecretNamespaces []string
 }
 
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=wildcardcertificatepolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=certsync.vileend.io,resources=wildcardcertificatepolicies,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=certsync.vileend.io,resources=wildcardcertificatepolicies/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=certsync.vileend.io,resources=wildcardcertificatepolicies/finalizers,verbs=update
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
-// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 
 // Reconcile runs one discovery and issuance pass.
 func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -232,10 +235,12 @@ func (r *WildcardCertificatePolicyReconciler) plan(
 			domain.ErrVaultNotAllowed, vaultURL, r.AllowedVaults)
 	}
 
-	if namespace := policy.Spec.CertificateNamespace; len(r.WatchNamespaces) > 0 && !slices.Contains(r.WatchNamespaces, namespace) {
-		return app.DesiredState{}, fmt.Errorf(
-			"%w: certificateNamespace %q is not one of [%s], set with --watch-namespaces (watchNamespaces in the chart)",
-			domain.ErrNamespaceNotWatched, namespace, strings.Join(r.WatchNamespaces, ", "))
+	// The same goes for a namespace the operator may not look at.
+	if err := cmp.Or(
+		requireNamespace(r.WatchNamespaces, policy.Spec.CertificateNamespace, settingWatchNamespaces),
+		requireNamespace(r.SecretNamespaces, policy.Spec.CertificateNamespace, settingSecretNamespaces),
+	); err != nil {
+		return app.DesiredState{}, err
 	}
 
 	discovery := policy.Spec.Discovery

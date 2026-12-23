@@ -20,11 +20,13 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 
 **In the cluster**
 
-- Its role may read every Secret. The operator asks only for those labelled
-  `certsync.vileend.io/managed=true`, so it never receives the others. Somebody who
-  steals its token could read them all.
+- Its role may read every Secret, unless you
+  [name the namespaces](#four-settings-that-narrow-it). The operator asks only for
+  those labelled `certsync.vileend.io/managed=true`, so it never receives the others.
+  Somebody who steals its token could read all that the role allows.
 - It creates, changes and deletes cert-manager `Certificate` resources and its own
-  two kinds, and writes events.
+  sync resources. It changes policies, but cannot create or delete them. And it writes
+  events.
 - It reads namespaces, Ingresses, Gateways and HTTPRoutes.
 
 **In Azure**
@@ -35,11 +37,12 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 - It cannot read secret values or private keys back out of the vault. It has no
   rights on DNS, on the Application Gateway or on any other Azure resource.
 
-## Three settings that narrow it
+## Four settings that narrow it
 
 | Setting | What it stops |
 |---|---|
 | `azure.allowedVaults: ["my-vault"]` | A sync resource that sends a certificate, with its private key, to [somebody else's vault](docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to). |
+| [`secretNamespaces: ["cert-system"]`](docs/install.md#read-secrets-in-fewer-namespaces) | A stolen token that reads Secrets anywhere else in the cluster. |
 | `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
 | The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. The setup script assigns this role from 0.2.0 on. In Terraform, set `use_import_only_role = true`. |
 

@@ -83,6 +83,7 @@ install_crds() {
 
 # Waits until exactly this image runs, without a restart, and has worked on the
 # policy. Without the last part, "nothing changed" could mean that nobody looked.
+# It must have been allowed to do everything that it tried.
 #
 # No Azure can be reached here, and the pod has to become ready all the same. If a
 # probe depended on Key Vault, an Azure outage would restart the operator.
@@ -98,6 +99,13 @@ expect_running() {
     last="$(kubectl get wildcardcertificatepolicy e2e-upgrade -o jsonpath='{.status.lastDiscoveryTime}')"
     if [[ ! "$last" < "$since" ]]; then
       kubectl wait wildcardcertificatepolicy/e2e-upgrade --for=condition=Ready --timeout=30s
+      kubectl logs -n "$NAMESPACE" "$(jq -r '.[0].metadata.name' <<<"$pods")" > "$WORKDIR/log"
+      # No version has been allowed to record which pod leads, and it is not needed.
+      if grep forbidden "$WORKDIR/log" |
+        grep --invert-match --fixed-strings 'cannot create resource \"events\" in API group \"\"'; then
+        echo "The operator needs a permission that it does not have."
+        return 1
+      fi
       return
     fi
     sleep 1
@@ -185,6 +193,17 @@ case "$CASE" in
       and .spec.containers[0].securityContext.readOnlyRootFilesystem == true
       and .spec.containers[0].securityContext.allowPrivilegeEscalation == false
       and .metadata.labels["azure.workload.identity/use"] == "true"'
+
+    step "letting it read Secrets in one namespace only"
+    install_chart bin/helm "$CHART" --set 'secretNamespaces={e2e-certs}'
+    expect_running "$IMAGE:$VERSION"
+    account="system:serviceaccount:$NAMESPACE:$(kubectl get deployment -n "$NAMESPACE" \
+      -o jsonpath='{.items[0].spec.template.spec.serviceAccountName}')"
+    diff -u --label expected --label allowed <(printf '%s\n' "e2e-certs yes" "e2e-apps no" "$NAMESPACE no") \
+      <(for namespace in e2e-certs e2e-apps "$NAMESPACE"; do
+        # The exit code says "no" as well.
+        echo "$namespace $(kubectl auth can-i list secrets --as "$account" -n "$namespace" || true)"
+      done)
     ;;
 
   chart)

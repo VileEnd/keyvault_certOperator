@@ -6,6 +6,30 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.5.0
+
+The operator gets by with fewer permissions.
+
+**New**
+
+- **`secretNamespaces` limits which Secrets the operator may read.** So far its role
+  allows every Secret in the cluster. Name the namespaces that your certificates are in,
+  and it allows no others. Without the setting nothing changes.
+  [How to find the right ones](docs/install.md#read-secrets-in-fewer-namespaces).
+
+**Changed**
+
+- The role no longer allows what the operator never does: create or delete a policy,
+  patch a `Certificate`, or touch any lease but its own.
+- Another `azure.clientId`, `azure.tenantId` or annotation of the ServiceAccount now
+  restarts the operator. Before, it went on with the old identity until something else
+  restarted it.
+
+**Before you go back to 0.4.0 or older** with kustomize, take `--secret-namespaces` out
+again if you have added it, and undo your changes to the roles. The older program does
+not know the flag and does not start. An older chart ignores `secretNamespaces` and
+allows every Secret again.
+
 ## 0.4.0
 
 A certificate keeps its name in Key Vault.

@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.4.0
+    tag: 0.5.0
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.4.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.4.0/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.5.0/install.yaml
 patches:
 - patch: |
     apiVersion: v1
@@ -136,6 +136,35 @@ If Flux applies these files, save `install.yaml` next to them and name the file
 under `resources` instead of its address. Flux would fetch the address again at
 every reconciliation and
 [advises against it](https://fluxcd.io/flux/faq/#should-i-be-using-kustomize-remote-bases).
+
+## Read Secrets in fewer namespaces
+
+The operator only asks for Secrets that are labelled for it, but its role allows it to
+read every Secret in the cluster. Name the namespaces that your certificates are in,
+and the role allows no others:
+
+```yaml
+secretNamespaces: ["cert-system"]
+```
+
+List the `certificateNamespace` of every policy, and the namespace of every
+`KeyVaultCertificateSync` that you wrote yourself. This shows them all:
+
+```bash
+kubectl get wcp -o custom-columns=NAMESPACE:.spec.certificateNamespace
+kubectl get kvcs -A
+```
+
+- **They have to exist** before you install or upgrade the chart. If one does not, Helm
+  names it and changes nothing. To find out, it has to be allowed to read namespaces.
+- **Take a namespace out of the list before you delete it.** Otherwise the operator does
+  not start any more after its next restart, and nothing at all is synced.
+- **What you leave out is not synced any more.** Its status says `ConfigInvalid`, and
+  what is in Key Vault stays as it is.
+- With kustomize, add `--secret-namespaces=cert-system` the way `--allowed-vaults` is
+  added above. Then take `secrets` out of the ClusterRole
+  `keyvault-certoperator-manager-role`, and allow `get`, `list` and `watch` on them
+  with a Role in each of the namespaces.
 
 ## Upgrade
 
@@ -180,8 +209,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-So far there is for every step from 0.4.0 down to 0.1.x, so go back one version at a
-time.
+So far there is for every version, so go back one at a time.
 
 ## Check afterwards
 
@@ -215,7 +243,8 @@ time.
 The `certificateNamespace` of a policy cannot be changed. Everything in the old
 namespace would stay behind, and the certificates in Key Vault would go on belonging
 to it. A second policy can take over instead, and your listeners have a certificate
-at every step:
+at every step. If you have set `watchNamespaces` or `secretNamespaces`, add the new
+namespace there first.
 
 1. Look at the list of the old policy. Every listener has to use the certificate that
    is named there for its hostname. If one uses another, change it now, because only
@@ -260,7 +289,8 @@ at every step:
 
 5. When the new policy says `True` under `CERTS READY`, delete the old one. Its
    Certificates and sync resources go with it. Its Secrets and everything in Key Vault
-   stay.
+   stay. If you delete the old namespace as well, take it out of `secretNamespaces`
+   first.
 
 **With `force: true` in your Flux Kustomization, do not even try to edit the field.**
 Flux answers a refused change by deleting the policy and creating it again. The old

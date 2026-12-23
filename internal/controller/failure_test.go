@@ -27,6 +27,7 @@ import (
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 // failingVault answers every read with the same error, after it called before.
@@ -173,41 +174,76 @@ func TestAConflictIsNoReason(t *testing.T) {
 	}
 }
 
-// The operator sees only some namespaces, and used to try this one forever.
-func TestAPolicyForANamespaceNobodyWatches(t *testing.T) {
+// The operator looks at some namespaces only, and may read Secrets in even fewer. It
+// used to try the others forever.
+func TestAResourceOutsideOurNamespaces(t *testing.T) {
 	t.Parallel()
+	some, others := []string{"apps", certsNS}, []string{"apps", "web"}
+	const byWatch, bySecrets = "--watch-namespaces", "--secret-namespaces"
 	for _, tc := range []struct {
-		watched []string
-		want    metav1.ConditionStatus
+		name             string
+		watched, secrets []string
+		// The setting that leaves the namespace out. A sync outside the watched
+		// namespaces is never seen, so only the other setting can refuse one.
+		policy, sync string
 	}{
-		{nil, metav1.ConditionTrue},
-		{[]string{"apps", certsNS}, metav1.ConditionTrue},
-		{[]string{"apps", "web"}, metav1.ConditionFalse},
+		{name: "no limit"},
+		{name: "inside both", watched: some, secrets: some},
+		{name: "not watched", watched: others, policy: byWatch},
+		{name: "Secrets are out of reach", watched: some, secrets: others, policy: bySecrets, sync: bySecrets},
 	} {
-		c := newCluster(t, interceptor.Funcs{}, testPolicy("x.com"), routes("www.x.com"))
-		c.policies.WatchNamespaces = tc.watched
-		policy, result, err := c.pass(t)
-		if err != nil || result.RequeueAfter == 0 {
-			t.Errorf("%v: Reconcile() = %+v, %v; want no backoff", tc.watched, result, err)
-		}
-		condition := ready(policy)
-		if condition.Status != tc.want {
-			t.Errorf("%v: Ready = %+v, want %s", tc.watched, condition, tc.want)
-		}
-		if tc.want == metav1.ConditionTrue {
-			continue
-		}
-		if condition.Reason != ReasonConfigInvalid || policy.Status.ObservedGeneration != policy.Generation {
-			t.Errorf("Ready = %+v for generation %d, want %s", condition, policy.Status.ObservedGeneration, ReasonConfigInvalid)
-		}
-		for _, part := range []string{`"certs" is not one of [apps, web]`, "--watch-namespaces"} {
-			if !strings.Contains(condition.Message, part) {
-				t.Errorf("message = %q, want it to contain %q", condition.Message, part)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy, sync := testPolicy("x.com"), syncOf("https://my-vault.vault.azure.net")
+			sync.Generation = 1
+			leaf := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{
+				DNSNames: []string{"*.x.com"}, NotAfter: time.Now().Add(90 * 24 * time.Hour),
+			})
+			c := newCluster(t, interceptor.Funcs{}, policy, sync, routes("www.x.com"), tlsSecret(t, leaf))
+			c.policies.WatchNamespaces, c.policies.SecretNamespaces = tc.watched, tc.secrets
+			vault := &oneVault{}
+			syncs := c.syncsTo(vault)
+			syncs.SecretNamespaces = tc.secrets
+
+			check := func(obj client.Object, reconcile func(context.Context, ctrl.Request) (ctrl.Result, error), setting string) {
+				t.Helper()
+				result, err := reconcile(t.Context(), requestFor(obj))
+				if err != nil || result.RequeueAfter == 0 {
+					t.Errorf("%T: Reconcile() = %+v, %v; want no backoff", obj, result, err)
+				}
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+					t.Fatal(err)
+				}
+				conditions, seen := policy.Status.Conditions, policy.Status.ObservedGeneration
+				if obj == client.Object(sync) {
+					conditions, seen = sync.Status.Conditions, sync.Status.ObservedGeneration
+				}
+				condition := meta.FindStatusCondition(conditions, v1alpha1.ConditionReady)
+				warnings := slices.DeleteFunc(c.recorded(), func(event string) bool { return !strings.HasPrefix(event, "Warning ") })
+				if setting == "" {
+					if condition.Status != metav1.ConditionTrue || len(warnings) > 0 {
+						t.Errorf("%T: Ready = %+v with the events %q, want True and no warning", obj, condition, warnings)
+					}
+					return
+				}
+				if condition.Status != metav1.ConditionFalse || condition.Reason != ReasonConfigInvalid || seen != 1 {
+					t.Errorf("%T: Ready = %+v for generation %d, want False because of %s", obj, condition, seen, ReasonConfigInvalid)
+				}
+				for _, part := range []string{`"certs" is not one of [apps, web]`, setting} {
+					if !strings.Contains(condition.Message, part) {
+						t.Errorf("%T: message = %q, want it to contain %q", obj, condition.Message, part)
+					}
+				}
+				if len(warnings) != 1 || !strings.HasPrefix(warnings[0], "Warning ConfigInvalid ") {
+					t.Errorf("%T: events = %q, want one with the reason of the condition", obj, warnings)
+				}
 			}
-		}
-		if got := c.recorded(); len(got) != 1 || !strings.HasPrefix(got[0], "Warning ConfigInvalid ") {
-			t.Errorf("events = %q, want one with the reason of the condition", got)
-		}
+			check(policy, c.policies.Reconcile, tc.policy)
+			check(sync, syncs.Reconcile, tc.sync)
+			if asked := vault.reads > 0; asked != (tc.sync == "") {
+				t.Errorf("Key Vault was asked: %t, want %t", asked, tc.sync == "")
+			}
+		})
 	}
 }
 

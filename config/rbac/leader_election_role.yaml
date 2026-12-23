@@ -4,12 +4,15 @@ metadata:
   name: leader-election-role
   namespace: system
 rules:
+# The operator takes and renews this one lease. "create" cannot be limited to a name,
+# because a new object has none yet when Kubernetes decides.
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["events.k8s.io"]
-  resources: ["events"]
-  verbs: ["create", "patch"]
+  resourceNames: ["keyvault-certoperator.certsync.vileend.io"]
+  verbs: ["get", "update"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
