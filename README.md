@@ -330,6 +330,9 @@ and what to look at first, with the command for it.
 | `CertSyncHostsNotCovered` | A hostname in a zone of a policy has had no certificate for 30 minutes. |
 | `CertSyncOperatorDown` | No running operator has been scraped for 15 minutes. This one is critical. |
 
+`CertSyncOperatorDown` cannot tell operators apart. If the same Prometheus scrapes a
+second one, or another pod that shows the same metric, the alert stays silent.
+
 The limits for the expiry and for `CertSyncStale` are chart values. Keep
 `expiryWarningDays` below a third of the lifetime of your certificates, because
 cert-manager renews when that much is left. For certificates of 45 days, which Let's
@@ -348,7 +351,9 @@ helm template keyvault-certoperator \
 
 Azure Monitor does not read this file, and it ignores a `PrometheusRule`.
 [Microsoft's converter](https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups#convert-prometheus-rules-file-to-a-managed-prometheus-rule-group)
-turns the file into a rule group for it.
+turns the file into a rule group for it. Microsoft does not say which template functions
+work there, and the texts of the alerts use `humanizeDuration` and `reReplaceAll`. So
+look at the text of the first alert that you get.
 
 The endpoint is plain Prometheus exposition format, so an OpenTelemetry
 Collector scrapes it with its `prometheus` receiver; nothing in the operator

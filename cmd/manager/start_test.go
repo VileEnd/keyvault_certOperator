@@ -2,23 +2,28 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
 
+	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
@@ -94,8 +99,9 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	t.Setenv("AZURE_TENANT_ID", "22222222-2222-2222-2222-222222222222")
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
 
-	// newPod starts an operator that has every permission but the one on without.
-	newPod := func(without string) pod {
+	// newPod starts an operator that has every permission but the one on without. It
+	// looks into every namespace, or only into those in watch.
+	newPod := func(without string, watch ...string) pod {
 		t.Helper()
 		user := "without-" + without
 		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}}
@@ -125,7 +131,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
 			credentialMode: string(azure.CredentialWorkloadIdentity),
 			vaultOwnership: string(domain.OwnershipAdoptUntagged),
-			azureCloud:     string(azure.CloudPublic),
+			azureCloud:     string(azure.CloudPublic), watchNamespaces: strings.Join(watch, ","),
 		}
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
@@ -196,6 +202,42 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
 	}
+
+	newPod("another-namespace", namespace)
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones: []string{"x.com"}, MaxCertificates: 1, CertificateNamespace: "kube-system",
+			IssuerRef: v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	create(policy)
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+			return err
+		}
+		ready := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionReady)
+		if ready == nil || !strings.Contains(ready.Message, domain.ErrNamespaceNotWatched.Error()) {
+			return fmt.Errorf("Ready = %+v, want it to say that %v", ready, domain.ErrNamespaceNotWatched)
+		}
+		return nil
+	})
+	// The alert CertSyncOperatorDown looks for this metric with this name.
+	eventually(t, func() error {
+		families, err := metrics.Registry.Gather()
+		if err != nil {
+			return err
+		}
+		for _, family := range families {
+			for _, metric := range family.GetMetric() {
+				if family.GetName() == "controller_runtime_max_concurrent_reconciles" &&
+					metric.GetLabel()[0].GetValue() == "keyvaultcertificatesync" && metric.GetGauge().GetValue() > 0 {
+					return nil
+				}
+			}
+		}
+		return errors.New("the sync controller does not run under this name")
+	})
 }
 
 // pod is an operator that runs inside this test.

@@ -73,6 +73,10 @@ func NewSyncer(source CertificateSource, vault VaultRepository, encoder Encoder)
 // optimisation: see domain.Decide for what importing an unchanged certificate
 // costs.
 func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error) {
+	// The errors below repeat the name, and some of them name a command to run.
+	if !IsPlainWord(req.Source.Name) {
+		return SyncOutcome{}, fmt.Errorf("%w: no Secret can have the name in spec.source.secretRef", domain.ErrInvalidSource)
+	}
 	bundle, err := s.Source.Load(ctx, req.Source)
 	if err != nil {
 		return SyncOutcome{}, fmt.Errorf("loading certificate from %s: %w", req.Source, err)

@@ -62,6 +62,7 @@ func bundleFor(t *testing.T, dnsNames ...string) *domain.Bundle {
 func testSync(name string) *v1alpha1.KeyVaultCertificateSync {
 	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: name, Generation: 1}}
 	sync.Spec.KeyVault = v1alpha1.KeyVaultSpec{Name: "my-vault", CertificateName: name}
+	sync.Spec.Source.SecretRef.Name = name + "-tls"
 	return sync
 }
 
@@ -291,7 +292,7 @@ func TestHostnamesWithoutACertificateAreCounted(t *testing.T) {
 		t.Errorf("message = %q, want it to contain %q", ready(got).Message, want)
 	}
 	want := map[string]float64{"malformed": 0, "not_issuable": 1, "max_certificates": 1, "max_dns_names": 0}
-	if counts := series(t, hostsUncovered, "reason"); !maps.Equal(counts, want) {
+	if counts := series(t, hostsUncovered, "reason", policyName); !maps.Equal(counts, want) {
 		t.Errorf("certsync_hosts_uncovered = %v, want %v", counts, want)
 	}
 }
@@ -300,7 +301,7 @@ func TestHostnamesWithoutACertificateAreCounted(t *testing.T) {
 // only thing that knows when the certificate in Key Vault expires.
 func TestMetricsComeBackAfterARestart(t *testing.T) {
 	// Not parallel: it asserts on package-level metrics.
-	vectors := []interface{ Reset() }{notReadySince, certificateNotAfter, lastSuccessTimestamp}
+	vectors := []interface{ Reset() }{notReadySince, certificateNotAfter, lastSuccessTimestamp, syncTotal}
 	reset := func() {
 		for _, vector := range vectors {
 			vector.Reset()
@@ -324,20 +325,24 @@ func TestMetricsComeBackAfterARestart(t *testing.T) {
 	var during map[string]float64
 	syncs := &KeyVaultCertificateSyncReconciler{
 		Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: oneBundle{bundleFor(t, "www.x.com")},
-		Vault: failingVault{err: errors.New("503"), before: func(context.Context) { during = series(t, certificateNotAfter, "certificate") }},
+		Vault: failingVault{err: errors.New("503"), before: func(context.Context) { during = series(t, certificateNotAfter, "certificate", "by-hand") }},
 	}
 
 	if _, err := syncs.Reconcile(t.Context(), requestFor(sync)); err == nil {
 		t.Fatal("Reconcile() succeeded, want it to fail")
 	}
+	// The alerts select by this name and by the names of the kinds.
+	if got := series(t, syncTotal, "result", "by-hand"); !maps.Equal(got, map[string]float64{"error": 1}) {
+		t.Errorf("syncs = %v, want one error", got)
+	}
 	expiry := map[string]float64{"by-hand": 1_710_000_000}
-	if after := series(t, certificateNotAfter, "certificate"); !maps.Equal(during, expiry) || !maps.Equal(after, expiry) {
+	if after := series(t, certificateNotAfter, "certificate", "by-hand"); !maps.Equal(during, expiry) || !maps.Equal(after, expiry) {
 		t.Errorf("expiry = %v during the pass and %v after it, want %v", during, after, expiry)
 	}
-	if got := series(t, lastSuccessTimestamp, "name"); got["by-hand"] != 1_640_000_000 {
+	if got := series(t, lastSuccessTimestamp, "name", "by-hand"); got["by-hand"] != 1_640_000_000 {
 		t.Errorf("last success = %v, want the one in status", got)
 	}
-	if got := series(t, notReadySince, "kind"); !maps.Equal(got, map[string]float64{kindSync: 1_650_000_000}) {
+	if got := series(t, notReadySince, "kind", "by-hand", policyName); !maps.Equal(got, map[string]float64{"KeyVaultCertificateSync": 1_650_000_000}) {
 		t.Errorf("not ready since %v, want what the sync says", got)
 	}
 
@@ -350,17 +355,17 @@ func TestMetricsComeBackAfterARestart(t *testing.T) {
 	if _, _, err := c.pass(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := series(t, notReadySince, "kind"); !maps.Equal(got, map[string]float64{kindPolicy: 1_650_000_000}) {
+	if got := series(t, notReadySince, "kind", "by-hand", policyName); !maps.Equal(got, map[string]float64{"WildcardCertificatePolicy": 1_650_000_000}) {
 		t.Errorf("not ready since %v, want only what the policy says", got)
 	}
-	if got := series(t, lastSuccessTimestamp, "name"); got["by-hand"] != float64(fixedClock{}.Now().Unix()) {
+	if got := series(t, lastSuccessTimestamp, "name", "by-hand"); got["by-hand"] != float64(fixedClock{}.Now().Unix()) {
 		t.Errorf("last success = %v, want now", got)
 	}
 	c.policies.WatchNamespaces = nil
 	if _, _, err := c.pass(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := series(t, notReadySince, "kind"); len(got) != 0 {
+	if got := series(t, notReadySince, "kind", "by-hand", policyName); len(got) != 0 {
 		t.Errorf("not ready since %v, want nothing", got)
 	}
 }
@@ -371,7 +376,6 @@ func TestASyncWaitsQuietly(t *testing.T) {
 	t.Parallel()
 	sync := testSync("waits")
 	sync.Generation = 7
-	sync.Spec.Source.SecretRef.Name = "waits-tls"
 	c := newCluster(t, interceptor.Funcs{}, sync)
 	syncs := &KeyVaultCertificateSyncReconciler{
 		Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: kube.NewSecretSource(c.Client),
@@ -420,5 +424,20 @@ func TestASyncReportsAtMostTheNamesThatFit(t *testing.T) {
 	}
 	if !slices.Equal(sync.Status.DNSNames, names[:maxReportedDNSNames]) {
 		t.Errorf("status lists %d names, want the first %d", len(sync.Status.DNSNames), maxReportedDNSNames)
+	}
+}
+
+func TestAPolicyReportsAtMostTheRetainedCertificatesThatFit(t *testing.T) {
+	t.Parallel()
+	objects := []client.Object{testPolicy("x.com"), routes("www.x.com")}
+	for i := range maxReportedCertificates + 20 {
+		objects = append(objects, issued(fmt.Sprintf("old-%03d", i), "*.old.com")...)
+	}
+	policy, _, err := newCluster(t, interceptor.Funcs{}, objects...).pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(policy.Status.RetainedCertificates); got != maxReportedCertificates {
+		t.Errorf("status lists %d retained certificates, want %d", got, maxReportedCertificates)
 	}
 }

@@ -545,7 +545,7 @@ func TestReadiness(t *testing.T) {
 		{"first attempt", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("True"), ready("False")}},
 			&metav1.Condition{Status: "False", Message: "there is no Secret"}},
 		{"failed", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("False"), ready("False")}, LastFailureTime: &since},
-			&metav1.Condition{Status: "False", Message: failed + ": the CA says no"}},
+			&metav1.Condition{Status: "False", Message: failed + `: "the CA says no"`}},
 		{"trying again", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{issuing("True"), ready("False")}, LastFailureTime: &since},
 			&metav1.Condition{Status: "False", Message: failed}},
 		{"without a transition time", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{{Type: cmapi.CertificateConditionReady, Status: "True"}}},

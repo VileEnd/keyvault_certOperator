@@ -180,7 +180,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-From 0.2.0 back to 0.1.x there is.
+From 0.2.0 back to 0.1.x there is, and from 0.3.0 for some addresses of a vault.
 
 ## Check afterwards
 

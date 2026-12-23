@@ -108,12 +108,11 @@ func run() error {
 	flag.StringVar(&opts.credentialMode, "azure-credential", string(azure.CredentialWorkloadIdentity),
 		"How to authenticate to Azure: workload-identity (default) or default (local development only).")
 
-	zapOpts := zap.Options{Development: false}
-	zapOpts.BindFlags(flag.CommandLine)
-	flag.Parse()
-	limitLogLevel(flag.CommandLine)
-
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOpts)))
+	logOptions, err := parseFlags(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		return err
+	}
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(logOptions)))
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
 	defer stop()
 
@@ -128,13 +127,21 @@ func run() error {
 	return nil
 }
 
-// limitLogLevel lowers --zap-log-level to 7. From 8 on, the Kubernetes client logs what
-// the API server answers, and for a Secret that is the private key.
-func limitLogLevel(flags *flag.FlagSet) {
+// parseFlags reads the command line and returns the options for the logger.
+//
+// It lowers --zap-log-level to 7. From 8 on, the Kubernetes client logs what the API
+// server answers, and for a Secret that is the private key.
+func parseFlags(flags *flag.FlagSet, args []string) (*zap.Options, error) {
+	var options zap.Options
+	options.BindFlags(flags)
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
 	level := flags.Lookup("zap-log-level").Value
 	if number, err := strconv.Atoi(level.String()); err == nil && number > 7 {
 		_ = level.Set("7")
 	}
+	return &options, nil
 }
 
 // newManager puts the operator together. restart ends the process, which the

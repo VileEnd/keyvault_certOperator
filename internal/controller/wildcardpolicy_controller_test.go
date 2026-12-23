@@ -69,7 +69,7 @@ func TestPolicyDiscoversHostsAndIssuesOneWildcardPerZone(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	certKey := client.ObjectKey{Namespace: certs, Name: "wildcard-discovery-com"}
 
@@ -193,7 +193,7 @@ func TestPolicyRejectsAPublicSuffixZone(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	eventually(t, 30*time.Second, func() error {
 		var got v1alpha1.WildcardCertificatePolicy
@@ -252,7 +252,7 @@ func TestPolicyPrunesOnlyWhenAskedAndNeverTouchesKeyVault(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	betaKey := client.ObjectKey{Namespace: certs, Name: "wildcard-beta-com"}
 	alphaKey := client.ObjectKey{Namespace: certs, Name: "wildcard-alpha-com"}
@@ -350,7 +350,7 @@ func TestPolicyWithholdsPruningWhenDiscoveryFindsNothing(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	key := client.ObjectKey{Namespace: certs, Name: "wildcard-withhold-com"}
 	eventually(t, 30*time.Second, func() error {
@@ -431,7 +431,7 @@ func TestPolicyWithholdsPruningWhenAnExplicitlyRequestedSourceIsUnavailable(t *t
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	otherKey := client.ObjectKey{Namespace: certs, Name: "wildcard-other-com"}
 	eventually(t, 30*time.Second, func() error {
@@ -517,7 +517,7 @@ func TestPolicyPrunesWhenDiscoveryOmitsTheUnavailableSource(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	// Guards against the API server quietly reintroducing the default. Read
 	// through eventually because k8sClient is the manager's cached client, so a
