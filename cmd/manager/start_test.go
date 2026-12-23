@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -260,30 +261,80 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		}
 		return nil
 	})
+
+	// It can do all of its work, and that includes deleting what it has made.
+	policyFor := func(certificateNamespace string, zones ...string) *v1alpha1.WildcardCertificatePolicy {
+		return &v1alpha1.WildcardCertificatePolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "certificates-in-" + certificateNamespace},
+			Spec: v1alpha1.WildcardCertificatePolicySpec{
+				Zones: zones, IssueZoneWildcards: true, MaxCertificates: 5, OrphanPolicy: v1alpha1.OrphanPrune,
+				CertificateNamespace: certificateNamespace,
+				IssuerRef:            v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
+			},
+		}
+	}
+	policy := policyFor(namespace, "x.com", "y.com")
+	create(policy)
+	generated := func(want ...string) func() error {
+		return func() error {
+			var certificates cmapi.CertificateList
+			var syncs v1alpha1.KeyVaultCertificateSyncList
+			if err := errors.Join(admin.List(t.Context(), &certificates), admin.List(t.Context(), &syncs)); err != nil {
+				return err
+			}
+			var got []string
+			for _, certificate := range certificates.Items {
+				got = append(got, "Certificate "+certificate.Name)
+			}
+			for _, sync := range syncs.Items {
+				got = append(got, "sync "+sync.Name)
+			}
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("there are %q, want %q", got, want)
+			}
+			return nil
+		}
+	}
+	eventually(t, generated("Certificate wildcard-x-com", "Certificate wildcard-y-com", "sync wildcard-x-com", "sync wildcard-y-com"))
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+			return err
+		}
+		policy.Spec.Zones = []string{"x.com"}
+		return admin.Update(t.Context(), policy)
+	})
+	eventually(t, generated("Certificate wildcard-x-com", "sync wildcard-x-com"))
+
 	complete.stop()
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
 	}
 
-	newPod("another-namespace", options{watchNamespaces: namespace})
-	policy := &v1alpha1.WildcardCertificatePolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"},
-		Spec: v1alpha1.WildcardCertificatePolicySpec{
-			Zones: []string{"x.com"}, MaxCertificates: 1, CertificateNamespace: "kube-system",
-			IssuerRef: v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
-		},
+	// The next one may look into fewer namespaces, and says what is outside of them.
+	newPod("another-namespace", options{watchNamespaces: namespace, secretNamespaces: "shop"})
+	elsewhere := policyFor("kube-system", "z.com")
+	create(elsewhere)
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "wildcard-x-com"}}
+	for _, refused := range []struct {
+		obj        client.Object
+		conditions *[]metav1.Condition
+		because    string
+	}{
+		{elsewhere, &elsewhere.Status.Conditions, "--watch-namespaces"},
+		{policy, &policy.Status.Conditions, "--secret-namespaces"},
+		{sync, &sync.Status.Conditions, "--secret-namespaces"},
+	} {
+		eventually(t, func() error {
+			if err := admin.Get(t.Context(), client.ObjectKeyFromObject(refused.obj), refused.obj); err != nil {
+				return err
+			}
+			ready := meta.FindStatusCondition(*refused.conditions, v1alpha1.ConditionReady)
+			if ready == nil || !strings.Contains(ready.Message, refused.because) {
+				return fmt.Errorf("%s: Ready = %+v, want it to name %s", refused.obj.GetName(), ready, refused.because)
+			}
+			return nil
+		})
 	}
-	create(policy)
-	eventually(t, func() error {
-		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
-			return err
-		}
-		ready := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionReady)
-		if ready == nil || !strings.Contains(ready.Message, domain.ErrNamespaceNotWatched.Error()) {
-			return fmt.Errorf("Ready = %+v, want it to say that nobody watches kube-system", ready)
-		}
-		return nil
-	})
 	// The alert CertSyncOperatorDown looks for this metric with this name.
 	eventually(t, func() error {
 		families, err := metrics.Registry.Gather()
