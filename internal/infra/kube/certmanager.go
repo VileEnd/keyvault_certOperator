@@ -173,19 +173,14 @@ func (w *CertificateWriter) Remove(ctx context.Context, namespace, policy string
 	return errs
 }
 
-// generatedBy selects what carries the policy's label.
-func generatedBy(namespace, policy string) []client.ListOption {
-	return []client.ListOption{
-		client.InNamespace(namespace), client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
-	}
-}
-
 // generated lists the policy's sync resources and Certificates. Without cert-manager
 // there are no Certificates to list.
 func (w *CertificateWriter) generated(ctx context.Context, namespace, policy string) (
 	[]v1alpha1.KeyVaultCertificateSync, []cmapi.Certificate, error,
 ) {
-	opts := generatedBy(namespace, policy)
+	opts := []client.ListOption{
+		client.InNamespace(namespace), client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
+	}
 	var syncs v1alpha1.KeyVaultCertificateSyncList
 	if err := w.Client.List(ctx, &syncs, opts...); err != nil {
 		return nil, nil, fmt.Errorf("listing generated sync resources: %w", err)
