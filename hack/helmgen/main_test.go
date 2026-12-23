@@ -16,6 +16,20 @@ const (
 	secrets    = "- apiGroups:\n  - \"\"\n  resources:\n  - secrets\n"
 )
 
+// The templates share the rules by resource. One without any, for a URL, would be in none
+// of them, and nothing else would notice that it is missing.
+func TestRulesFromRefusesARuleThatNoTemplateTakes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "role.yaml")
+	role := "kind: ClusterRole\nmetadata:\n  name: any\nrules:\n" + secrets + readOnly + "- nonResourceURLs:\n  - /metrics\n" + readOnly
+	if err := os.WriteFile(path, []byte(role), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := source{file: path, kind: "ClusterRole", name: "any", takes: func(string) bool { return true }}
+	if rules, err := rulesFrom(src); err == nil || !strings.Contains(err.Error(), "/metrics") {
+		t.Errorf("rulesFrom = %v, %v; want an error that names /metrics", rules, err)
+	}
+}
+
 // Each of these reaches a user as an operator that does not start, cannot read
 // what it needs, may do more than it should, or takes every policy with it when it
 // is removed.

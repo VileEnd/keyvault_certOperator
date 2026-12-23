@@ -366,6 +366,10 @@ func rulesFrom(src source) ([]rbacv1.PolicyRule, error) {
 	}
 	if src.takes != nil {
 		for i := range found {
+			if len(found[i].Resources) == 0 {
+				return nil, fmt.Errorf("%s %s in %s has a rule for %q and no resource, so it would be in no template",
+					src.kind, src.name, src.file, found[i].NonResourceURLs)
+			}
 			found[i].Resources = slices.DeleteFunc(found[i].Resources, func(resource string) bool { return !src.takes(resource) })
 		}
 		found = slices.DeleteFunc(found, func(rule rbacv1.PolicyRule) bool { return len(rule.Resources) == 0 })
