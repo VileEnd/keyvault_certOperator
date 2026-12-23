@@ -31,6 +31,9 @@ type PolicySpec struct {
 	VaultURL string
 }
 
+// SecretSuffix follows the name of a certificate in the name of its Secret.
+const SecretSuffix = "-tls"
+
 // DesiredCertificate is one certificate the cluster should have, together with
 // everything the controller needs to create it and everything an operator needs
 // to wire up an Application Gateway listener.
@@ -113,7 +116,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		ref := VaultRef{VaultURL: spec.VaultURL, CertificateName: cert.Name}
 		state.Certificates = append(state.Certificates, DesiredCertificate{
 			CertificateRequest: cert,
-			SecretName:         cert.Name + "-tls",
+			SecretName:         cert.Name + SecretSuffix,
 			SecretIdentifier:   ref.SecretIdentifier(),
 		})
 	}

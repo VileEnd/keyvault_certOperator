@@ -182,8 +182,8 @@ func TestBuildPlanPerWildcardGrouping(t *testing.T) {
 	}
 
 	want := []domain.CertificateRequest{
-		{Name: "wildcard-sub-x-com", Zone: "x.com", Covers: "name:*.sub.x.com", DNSNames: []string{"*.sub.x.com"}},
-		{Name: "wildcard-x-com", Zone: "x.com", Covers: "name:*.x.com", DNSNames: []string{"*.x.com", "x.com"}},
+		{Name: "wildcard-sub-x-com", Zone: "x.com", Covers: "name:sub.x.com", DNSNames: []string{"*.sub.x.com"}},
+		{Name: "wildcard-x-com", Zone: "x.com", Covers: "name:x.com", DNSNames: []string{"*.x.com", "x.com"}},
 	}
 	if !reflect.DeepEqual(plan.Certificates, want) {
 		t.Errorf("certificates =\n  %+v\nwant\n  %+v", plan.Certificates, want)

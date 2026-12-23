@@ -11,6 +11,7 @@ import (
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
@@ -142,6 +144,63 @@ func issued(name string, dnsNames ...string) []client.Object {
 			Status:     v1alpha1.KeyVaultCertificateSyncStatus{DNSNames: dnsNames},
 		},
 	}
+}
+
+// issue does the work of cert-manager and of the sync controller for everything that
+// the policy asks for.
+func (c *cluster) issue(t *testing.T) {
+	t.Helper()
+	ca := testutil.NewRootCA(t, "ca")
+	var certs cmapi.CertificateList
+	if err := c.List(t.Context(), &certs); err != nil {
+		t.Fatal(err)
+	}
+	for _, cert := range certs.Items {
+		leaf := ca.Issue(t, testutil.LeafOptions{DNSNames: cert.Spec.DNSNames, KeyType: testutil.ECDSAP256})
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cert.Namespace, Name: cert.Spec.SecretName}}
+		_, err := controllerutil.CreateOrUpdate(t.Context(), c.Client, secret, func() error {
+			secret.Labels, secret.Data = cert.Spec.SecretTemplate.Labels, map[string][]byte{corev1.TLSCertKey: leaf.CertPEM(t)}
+			return nil
+		})
+		var sync v1alpha1.KeyVaultCertificateSync
+		if err = errors.Join(err, c.Get(t.Context(), client.ObjectKeyFromObject(&cert), &sync)); err != nil {
+			t.Fatal(err)
+		}
+		sync.Status.DNSNames = cert.Spec.DNSNames
+		if err := c.Status().Update(t.Context(), &sync); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// route replaces the hostnames that something in the cluster routes, and runs the
+// policy controller.
+func (c *cluster) route(t *testing.T, hosts ...string) *v1alpha1.WildcardCertificatePolicy {
+	t.Helper()
+	ingress := routes()
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ingress), ingress); err != nil {
+		t.Fatal(err)
+	}
+	ingress.Spec = routes(hosts...).Spec
+	if err := c.Update(t.Context(), ingress); err != nil {
+		t.Fatal(err)
+	}
+	policy, _, err := c.pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return policy
+}
+
+// asksFor returns the names that a Certificate asks for, or nil if there is none.
+func (c *cluster) asksFor(t *testing.T, name string) []string {
+	t.Helper()
+	var cert cmapi.Certificate
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: certsNS, Name: name}, &cert)
+	if client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	return cert.Spec.DNSNames
 }
 
 func ready(policy *v1alpha1.WildcardCertificatePolicy) metav1.Condition {
@@ -566,18 +625,7 @@ func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
 	}
 
 	// From here on the name stays, also when a hostname appears that sorts first.
-	ingress := routes()
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ingress), ingress); err != nil {
-		t.Fatal(err)
-	}
-	ingress.Spec = routes("app.b.x.com", "app.a.x.com", "app.x.com").Spec
-	if err := c.Update(t.Context(), ingress); err != nil {
-		t.Fatal(err)
-	}
-	policy, _, err := c.pass(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	policy := c.route(t, "app.b.x.com", "app.a.x.com", "app.x.com")
 	cert, _ = objects()
 	if want := []string{"*.a.x.com", "*.b.x.com", "*.x.com"}; !slices.Equal(cert.Spec.DNSNames, want) {
 		t.Errorf("dnsNames = %v, want %v", cert.Spec.DNSNames, want)
@@ -585,6 +633,70 @@ func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
 	if listeners := policy.Status.ApplicationGateway.Listeners; len(listeners) != 1 ||
 		!strings.HasSuffix(listeners[0].KeyVaultSecretID, "/secrets/wildcard-b-x-com") {
 		t.Errorf("listeners = %+v, want one with the certificate it already has", listeners)
+	}
+}
+
+// A pruned certificate is still in Key Vault, and a listener may still use it. So
+// nothing else gets its name, and when its hostname is back, it has that name again.
+func TestAPrunedCertificateKeepsItsName(t *testing.T) {
+	t.Parallel()
+	policy := testPolicy("foo.example.com", "foo-example.com", "other.com")
+	policy.Spec.OrphanPolicy = v1alpha1.OrphanPrune
+	c := newCluster(t, interceptor.Funcs{}, policy, routes())
+	const name, bystander = "wildcard-b-foo-example-com", "www.other.com"
+
+	c.route(t, bystander, "app.b.foo.example.com")
+	if got := c.asksFor(t, name); !slices.Equal(got, []string{"*.b.foo.example.com"}) {
+		t.Fatalf("%s asks for %v", name, got)
+	}
+	c.issue(t)
+	c.route(t, bystander)
+	if certificate, sync := c.exists(t, name); certificate || sync {
+		t.Fatalf("Certificate %v, sync %v; want both pruned", certificate, sync)
+	}
+
+	c.route(t, bystander, "app.b.foo-example.com")
+	if got := c.asksFor(t, name); got != nil {
+		t.Errorf("%s went to a certificate for %v", name, got)
+	}
+	// Without the pruned one it would now be named after the first hostname.
+	c.route(t, bystander, "app.b.foo-example.com", "app.a.foo.example.com", "app.b.foo.example.com")
+	if got, want := c.asksFor(t, name), []string{"*.a.foo.example.com", "*.b.foo.example.com"}; !slices.Equal(got, want) {
+		t.Errorf("%s asks for %v, want %v", name, got, want)
+	}
+}
+
+// A listener for *.b.x.com uses the certificate of x.com, because b.x.com was not
+// always a zone of its own. That must not end when somebody deletes a part of it.
+func TestAKeptNameOutlivesWhatSaysThatItIsThere(t *testing.T) {
+	t.Parallel()
+	const name = "wildcard-x-com"
+	meta := metav1.ObjectMeta{Namespace: certsNS, Name: name}
+	for _, deleted := range []client.Object{
+		&cmapi.Certificate{ObjectMeta: meta}, &v1alpha1.KeyVaultCertificateSync{ObjectMeta: meta},
+	} {
+		t.Run(reflect.TypeOf(deleted).Elem().Name(), func(t *testing.T) {
+			t.Parallel()
+			policy, hosts := testPolicy("x.com"), []string{"app.b.x.com", "www.x.com"}
+			c := newCluster(t, interceptor.Funcs{}, policy, routes())
+			c.route(t, hosts...)
+			c.issue(t)
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+				t.Fatal(err)
+			}
+			policy.Spec.Zones = []string{"x.com", "b.x.com"}
+			if err := errors.Join(c.Update(t.Context(), policy), c.Delete(t.Context(), deleted)); err != nil {
+				t.Fatal(err)
+			}
+
+			// The first pass creates it again, and the second one finds it without a status.
+			for range 2 {
+				c.route(t, hosts...)
+				if got, want := c.asksFor(t, name), []string{"*.b.x.com", "*.x.com"}; !slices.Equal(got, want) {
+					t.Errorf("%s asks for %v, want %v", name, got, want)
+				}
+			}
+		})
 	}
 }
 

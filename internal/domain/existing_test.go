@@ -51,7 +51,13 @@ func TestBuildPlanKeepsAServedNameUntilTheRenewal(t *testing.T) {
 		{"when an issuance is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false, false},
 		{"when an issuance failed", func(c *domain.ExistingCertificate) { c.Failed = true }, false, false},
 		{"when the renewal is not known", func(c *domain.ExistingCertificate) { c.RenewalTime = time.Time{} }, false, true},
-		{"when it never got into Key Vault", func(c *domain.ExistingCertificate) { c.Issued = []string{"*.x.com"} }, false, false},
+		{"when it never got into Key Vault", func(c *domain.ExistingCertificate) {
+			c.Issued, c.InSecret = []string{"*.x.com"}, []string{"*.a.x.com", "*.x.com"}
+		}, false, false},
+		// Then nobody can say what is in Key Vault, and the Secret comes closest.
+		{"when the sync resource was deleted", func(c *domain.ExistingCertificate) { c.Issued, c.InSecret = nil, c.Issued }, false, true},
+		{"when the Certificate was deleted", func(c *domain.ExistingCertificate) { c.DNSNames = nil }, false, true},
+		{"when both are gone", func(c *domain.ExistingCertificate) { *c = left(c.Name, c.Issued...) }, false, true},
 		{"at the renewal, when discovery may have missed it", func(c *domain.ExistingCertificate) { c.RenewalTime = now }, true, true},
 		{"after a failure, when discovery may have missed it", func(c *domain.ExistingCertificate) { c.Failed = true }, true, true},
 	}
@@ -197,6 +203,8 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 	t.Parallel()
 	notIssued := served("wildcard-x-com", "*.x.com", "x.com")
 	notIssued.Issued = nil
+	inSecret := notIssued
+	inSecret.InSecret = notIssued.DNSNames
 
 	tests := []struct {
 		name string
@@ -215,6 +223,14 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
 		}, []domain.Orphan{{Name: "x-com"}}},
+		{"its replacement is only in the Secret yet", domain.PlanInput{
+			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), inSecret},
+		}, []domain.Orphan{{Name: "x-com"}}},
+		{"it is gone already", domain.PlanInput{
+			Hosts: []string{"app.x.com"}, Zones: []string{"x.com", "y.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), left("wildcard-y-com", "*.y.com")},
+		}, nil},
 		{"its replacement is in Key Vault", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), served("wildcard-x-com", "*.x.com", "x.com")},

@@ -36,7 +36,7 @@ type Bundle struct {
 //   - Both RSA and ECDSA appear in practice; Certbot has defaulted to ECDSA
 //     P-256 since 2.0.
 func ParseBundle(certPEM, keyPEM []byte) (*Bundle, error) {
-	certs, err := parseCertificates(certPEM)
+	certs, err := ParseCertificates(certPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -57,9 +57,10 @@ func ParseBundle(certPEM, keyPEM []byte) (*Bundle, error) {
 	}, nil
 }
 
-// parseCertificates decodes every CERTIFICATE block in a PEM blob, ignoring any
-// other block types so that a concatenated key+cert file still parses.
-func parseCertificates(certPEM []byte) ([]*x509.Certificate, error) {
+// ParseCertificates decodes every CERTIFICATE block in a PEM blob, ignoring any
+// other block types so that a concatenated key+cert file still parses. It returns at
+// least one, or an error.
+func ParseCertificates(certPEM []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	rest := certPEM
 	for {

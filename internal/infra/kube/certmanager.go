@@ -11,6 +11,7 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
+	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
 
@@ -53,7 +55,8 @@ func (w *CertificateWriter) Available(_ context.Context) (bool, error) {
 
 // Existing describes what the policy has generated in namespace so far. The
 // Certificates say what is asked for and when they renew, and the sync resources
-// say what is in Key Vault.
+// say what is in Key Vault. The Secrets say what was there when a Certificate or its
+// sync resource was deleted, because cert-manager leaves them.
 func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
 	syncs, certs, err := w.generated(ctx, namespace, policy)
 	if err != nil {
@@ -89,6 +92,30 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Failed = have.RenewalFailed && trueCondition(cert, cmapi.CertificateConditionReady) == nil
 		found[cert.Name] = have
 	}
+
+	var secrets corev1.SecretList
+	if err := w.Client.List(ctx, &secrets, generatedBy(namespace, policy)...); err != nil {
+		return nil, fmt.Errorf("listing the Secrets of generated certificates: %w", err)
+	}
+	for i := range secrets.Items {
+		secret := &secrets.Items[i]
+		name, ok := strings.CutSuffix(secret.Name, app.SecretSuffix)
+		if !ok || domain.ValidateVaultCertificateName(name) != nil {
+			continue // Not one of ours.
+		}
+		have, exists := found[name]
+		if !exists {
+			have = domain.ExistingCertificate{Name: name, Gone: true, Created: secret.CreationTimestamp.Time}
+		}
+		// The name stays taken even if nobody can read what is in there.
+		if certs, err := domain.ParseCertificates(secret.Data[corev1.TLSCertKey]); err == nil && !isTemporary(secret, certs[0]) {
+			have.InSecret = certs[0].DNSNames
+			if have.Gone {
+				have.NotAfter = certs[0].NotAfter
+			}
+		}
+		found[name] = have
+	}
 	return slices.SortedFunc(maps.Values(found), func(a, b domain.ExistingCertificate) int {
 		return strings.Compare(a.Name, b.Name)
 	}), nil
@@ -121,15 +148,19 @@ func (w *CertificateWriter) Remove(ctx context.Context, namespace, policy string
 	return errs
 }
 
-// generated lists what carries the policy's label. Without cert-manager there
-// are no Certificates to list.
+// generatedBy selects what carries the policy's label.
+func generatedBy(namespace, policy string) []client.ListOption {
+	return []client.ListOption{
+		client.InNamespace(namespace), client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
+	}
+}
+
+// generated lists the policy's sync resources and Certificates. Without cert-manager
+// there are no Certificates to list.
 func (w *CertificateWriter) generated(ctx context.Context, namespace, policy string) (
 	[]v1alpha1.KeyVaultCertificateSync, []cmapi.Certificate, error,
 ) {
-	opts := []client.ListOption{
-		client.InNamespace(namespace),
-		client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
-	}
+	opts := generatedBy(namespace, policy)
 	var syncs v1alpha1.KeyVaultCertificateSyncList
 	if err := w.Client.List(ctx, &syncs, opts...); err != nil {
 		return nil, nil, fmt.Errorf("listing generated sync resources: %w", err)

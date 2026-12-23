@@ -227,7 +227,9 @@ Operational notes:
   off — or when a source the policy **explicitly** enabled was unavailable at
   startup. Either case reports `Ready=False` with reason `PruneWithheld` and
   deletes nothing, because a pruned certificate is no longer renewed or synced:
-  a listener that still uses it would one day serve an expired one.
+  a listener that still uses it would one day serve an expired one. When its hostnames
+  are back, it continues under the same name, as long as its Secret is there.
+  cert-manager leaves that, unless it runs with `--enable-certificate-owner-ref`.
   `issueZoneWildcards: true` removes the empty-pass case outright by making the
   plan independent of discovery. Even in a good pass, a certificate goes only once
   Key Vault holds the ones that are now planned for its hostnames.
@@ -391,14 +393,16 @@ reported in `status.skippedHosts` with a reason — never dropped silently.
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
 if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
 certificate is for is written on its `Certificate` and its sync resource, in the
-annotation `certsync.vileend.io/covers`. To get another name anyway, delete both:
+annotation `certsync.vileend.io/covers`. To get another name anyway, delete both, and the
+Secret as well:
 
 ```bash
-kubectl delete -n <certificateNamespace> certificate/<name> kvcs/<name>
+kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
 ```
 
 The next pass has a new certificate issued under a new name. Point the listener at it,
-because nothing renews the old one any more.
+because nothing renews the old one any more. If the old name comes back, the operator
+was faster than `kubectl`. Then run it again.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new

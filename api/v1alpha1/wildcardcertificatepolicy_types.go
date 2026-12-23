@@ -37,7 +37,8 @@ const (
 	OrphanRetain OrphanPolicy = "Retain"
 	// OrphanPrune deletes the cert-manager Certificate and the sync resource, once
 	// Key Vault holds the certificates that are now planned for its hostnames.
-	// The Key Vault certificate itself is never deleted under either policy.
+	// The Key Vault certificate itself is never deleted under either policy, and as
+	// long as the Secret exists, no other certificate gets the name.
 	OrphanPrune OrphanPolicy = "Prune"
 )
 
@@ -195,7 +196,8 @@ type WildcardCertificatePolicySpec struct {
 	// source the policy explicitly enabled was unavailable at startup. Either
 	// case is reported as PruneWithheld rather than acted on, because a pruned
 	// certificate is no longer renewed or synced. cert-manager keeps the issued
-	// Secret, unless it runs with --enable-certificate-owner-ref. Setting
+	// Secret, unless it runs with --enable-certificate-owner-ref, and with it the
+	// certificate gets its name back when its hostnames are back. Setting
 	// IssueZoneWildcards removes the empty-pass case by making the plan
 	// independent of discovery.
 	//
