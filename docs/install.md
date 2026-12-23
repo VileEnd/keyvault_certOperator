@@ -155,7 +155,8 @@ kubectl get wcp -o custom-columns=NAMESPACE:.spec.certificateNamespace
 kubectl get kvcs -A
 ```
 
-- **They have to exist** before you install or upgrade the chart.
+- **They have to exist** before you install or upgrade the chart. If one does not, Helm
+  names it and changes nothing.
 - **What you leave out is not synced any more.** Its status says `ConfigInvalid`, and
   what is in Key Vault stays as it is.
 - With kustomize, add `--secret-namespaces=cert-system` the way `--allowed-vaults` is

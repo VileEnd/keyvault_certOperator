@@ -290,7 +290,7 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 # The tests run with -count=1, because Go answers from its cache when only the chart
 # has changed.
 .PHONY: helm-lint
-helm-lint: helm helm3 ## Lint and test the chart with and without its options, with Helm 4 and Helm 3.
+helm-lint: helm helm3 setup-envtest ## Lint and test the chart with and without its options, with Helm 4 and Helm 3.
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
 	# In a pipe, because bash ignores the exit code of a command in <( ).
@@ -300,7 +300,8 @@ helm-lint: helm helm3 ## Lint and test the chart with and without its options, w
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
-	HELM=$(HELM) HELM3=$(HELM3) go test -count=1 -run '^TestChart' ./hack
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		HELM=$(HELM) HELM3=$(HELM3) go test -count=1 -run '^TestChart' ./hack
 
 # "spec" is the last part of a PrometheusRule, and all that Prometheus gets to read.
 .PHONY: check-alerts

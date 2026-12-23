@@ -13,7 +13,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
+
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 const chart = "../charts/keyvault-certoperator"
@@ -319,6 +323,68 @@ func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
 		}
 		if flag := "- --secret-namespaces=certs,web,certs"; !slices.Contains(missing(limited, everywhere), flag) {
 			t.Errorf("the operator does not get %q", flag)
+		}
+	})
+}
+
+// Helm changes the ClusterRole before it finds out that there is no namespace for one of
+// the Roles. The operator that still runs would then see no Secret any more, and would
+// not say so.
+func TestChartChangesNothingWhileASecretNamespaceIsMissing(t *testing.T) {
+	assets, err := testutil.EnvtestAssets()
+	if err != nil {
+		t.Skipf("this needs an API server, run it with: make helm-lint: %v", err)
+	}
+	env := &envtest.Environment{BinaryAssetsDirectory: assets}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("starting envtest: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stopping envtest: %v", err)
+		}
+	})
+	admin, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfig, env.KubeConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	withEachHelm(t, func(t *testing.T, helm string) {
+		// Both versions share the cluster, so each one has its own release and namespace.
+		release := strings.ToLower(filepath.Base(t.Name()))
+		upgrade := func(settings string) (string, error) {
+			out, err := exec.CommandContext(t.Context(), helm, "upgrade", "--install", release, chart,
+				"--kubeconfig", kubeconfig, "--namespace", release, "--create-namespace",
+				"--set", "azure.clientId=any,crds.enabled=false,"+settings).CombinedOutput()
+			return string(out), err
+		}
+		role := func() rbacv1.ClusterRole {
+			t.Helper()
+			var role rbacv1.ClusterRole
+			if err := admin.Get(t.Context(), client.ObjectKey{Name: release + "-keyvault-certoperator"}, &role); err != nil {
+				t.Fatal(err)
+			}
+			return role
+		}
+
+		// The namespace of the release is only created after Helm has read the chart.
+		if out, err := upgrade("secretNamespaces={" + release + "}"); err != nil {
+			t.Fatalf("the first install, with its own namespace: %v\n%s", err, out)
+		}
+		if out, err := upgrade("secretNamespaces=null"); err != nil {
+			t.Fatalf("without a limit: %v\n%s", err, out)
+		}
+		before := role()
+		if out, err := upgrade("secretNamespaces={kube-system,missing}"); err == nil || !strings.Contains(out, `there is no namespace "missing"`) {
+			t.Errorf("with a namespace that is missing: %v, want it to say so\n%s", err, out)
+		}
+		if after := role(); after.ResourceVersion != before.ResourceVersion {
+			t.Errorf("the rules are now\n%v\nand were\n%v", after.Rules, before.Rules)
 		}
 	})
 }
