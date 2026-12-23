@@ -75,8 +75,8 @@ jobs:
     name: Generated files, chart and Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Three checks that each take seconds. As separate jobs most of their time
-    # went on checking out and restoring the same caches three times over.
+    # Each of these takes seconds. As separate jobs most of their time went on
+    # checking out and restoring the same caches again and again.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +88,8 @@ jobs:
       - run: make check-helm-manifests
       - run: make check-version
       - run: make helm-lint
+      # Part of the runner image, like git and jq.
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck
       # Terraform is not on the runner image, so it is installed from the
       # version the Makefile pins, checksum-verified, into the cached ./bin.
       - name: Terraform format

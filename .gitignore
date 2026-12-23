@@ -34,3 +34,7 @@ go.work.sum
 # Build output and locally installed tooling
 bin/
 dist/
+
+# What "make tf-validate" leaves in the module, which has no state of its own
+.terraform/
+.terraform.lock.hcl
