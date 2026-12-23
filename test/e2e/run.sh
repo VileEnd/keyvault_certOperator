@@ -161,8 +161,9 @@ GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-$(make -s print-GATEWAY_API_VERSION)
 # Gateway and HTTPRoute watches are decided once at startup.
 echo "==> Installing Gateway API ${GATEWAY_API_VERSION} (standard channel)"
 # On the server's side, because the largest CRD hardly fits into the annotation
-# that kubectl would write otherwise.
-$KUBECTL apply --server-side -f \
+# that kubectl would write otherwise. By force, because whoever installed it before
+# may have done it the other way.
+$KUBECTL apply --server-side --force-conflicts -f \
   "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml" >/dev/null
 $KUBECTL wait --for=condition=Established --timeout=120s \
   crd/gateways.gateway.networking.k8s.io crd/httproutes.gateway.networking.k8s.io >/dev/null
