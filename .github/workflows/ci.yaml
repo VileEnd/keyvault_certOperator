@@ -70,6 +70,9 @@ jobs:
       # Not "make test", which also vets the code. Lint does that.
       - name: Test
         run: make test-race
+      # Whether a new rule in a CRD breaks the resources that exist shows only there.
+      - name: Test the controllers on the oldest Kubernetes
+        run: make test-oldest
 
   static:
     name: Generated files, chart and Terraform
