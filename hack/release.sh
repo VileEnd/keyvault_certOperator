@@ -29,6 +29,16 @@ stop() {
   exit 1
 }
 
+# Runs a command up to five times. For a moment, ghcr.io can answer "not found" for
+# something that it has just accepted.
+retry() {
+  for _ in 1 2 3 4; do
+    "$@" && return
+    sleep 10
+  done
+  "$@"
+}
+
 # Prints the commit the tag points to, or nothing if there is no such tag.
 tag_commit() {
   git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1
@@ -133,7 +143,7 @@ build() {
 check_names() {
   local name
   for name in "$TAG" "$VERSION"; do
-    exists "$IMAGE_REPOSITORY" "$name" || stop "$IMAGE:$name is missing."
+    retry exists "$IMAGE_REPOSITORY" "$name" || stop "$IMAGE:$name is missing."
     [[ "$(digest "$name")" == "$DIGEST" ]] || stop "$IMAGE:$name is not the image that was signed, $DIGEST."
   done
 }
@@ -151,12 +161,12 @@ publish() {
   # is: moving it would deploy a new version wherever an old installation uses it.
   for name in "$TAG" "$VERSION"; do
     exists "$IMAGE_REPOSITORY" "$name" ||
-      docker buildx imagetools create --tag "$IMAGE:$name" "$IMAGE@$DIGEST"
+      retry docker buildx imagetools create --tag "$IMAGE:$name" "$IMAGE@$DIGEST"
   done
   check_names
 
   exists "$CHART_REPOSITORY" "$VERSION" ||
-    bin/helm push "dist/keyvault-certoperator-$VERSION.tgz" "$CHARTS"
+    retry bin/helm push "dist/keyvault-certoperator-$VERSION.tgz" "$CHARTS"
 
   # Flux can follow tags as well, so the tag waits until all it names exists.
   if [[ -z "$tagged" ]]; then

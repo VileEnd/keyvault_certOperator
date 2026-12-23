@@ -15,6 +15,11 @@ import (
 // directory, and writes down everything that would publish something.
 const releaseStub = `#!/bin/sh
 name="${0##*/}"
+# Every line of "late" is a program that gets a "not found" once, for something that the
+# registry has already accepted.
+late() {
+  [ "$(head -n 1 late)" = "$name" ] && tail -n +2 late > rest && mv rest late
+}
 case "$name $*" in
   "make -s print-IMAGE") echo ghcr.io/o/operator ;;
   "make -s print-CHARTS") echo oci://ghcr.io/o/charts ;;
@@ -30,7 +35,7 @@ case "$name $*" in
     out="$3" url="$(printf '%s\n' "$@" | tail -n 1)"
     file="registry/$(echo "${url#https://ghcr.io/v2/}" | sed 's|/manifests/|:|; s|/|_|g')"
     if [ -e registry/down ]; then printf 503
-    elif [ -e "$file" ]; then cat "$file" > "$out"; printf 200
+    elif [ -e "$file" ] && ! late; then cat "$file" > "$out"; printf 200
     else printf 404; fi ;;
   "curl "*/install.yaml) cat published/install.yaml ;;
 
@@ -45,6 +50,10 @@ case "$name $*" in
     cp built "registry/o_operator:${5##*:}" ;;
   "docker run "*) echo "$name $*" >> calls ;;
   "helm template "*) cat published/chart.yaml ;;
+  "helm push "*)
+    echo "$name $*" >> calls
+    if late; then echo "the chart was not found" >&2; exit 1; fi ;;
+  "sleep "*) ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
   "gh attestation verify "*) echo "$*" | cmp - signature ;;
@@ -70,7 +79,7 @@ func newReleases(t *testing.T) func(*testing.T) release {
 		t.Fatal(err)
 	}
 	programs := map[string]string{}
-	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make"} {
+	for _, name := range []string{"curl", "docker", "gh", "git", "helm", "make", "sleep"} {
 		programs[name] = releaseStub
 	}
 	dir := stubs(t, programs)
@@ -85,6 +94,7 @@ func newReleases(t *testing.T) func(*testing.T) release {
 			"tag":                                     "",
 			"drafts":                                  "",
 			"calls":                                   "",
+			"late":                                    "",
 			"dist/install.yaml":                       "installer\n",
 			"dist/chart-rendered.yaml":                "chart\n",
 			"published/install.yaml":                  "installer\n",
@@ -332,6 +342,13 @@ func TestReleasePublish(t *testing.T) {
 			calls: []string{chart}},
 		{name: "the tag was pushed by hand", files: map[string]string{"tag": tagged},
 			calls: []string{first, second, chart, create}},
+		// It stopped the release of 0.1.4 half-way.
+		{name: "the registry needs a moment for the image", files: map[string]string{"late": "curl\ncurl\n"},
+			calls: []string{first, second, chart, tag, ref, create}},
+		{name: "the registry needs a moment for the chart", files: map[string]string{"late": "helm\nhelm\n"},
+			calls: []string{first, second, chart, chart, chart, tag, ref, create}},
+		{name: "the registry never finds the chart", files: map[string]string{"late": strings.Repeat("helm\n", 9)},
+			calls: []string{first, second, chart, chart, chart, chart, chart}, stopped: "the chart was not found"},
 		{name: "a draft was left behind", files: func() map[string]string {
 			files := without()
 			files["drafts"] = "true\n"
@@ -361,19 +378,10 @@ func TestReleasePublish(t *testing.T) {
 			}
 
 			out, err := r.run("publish")
+			if (err != nil) != (tc.stopped != "") || !strings.Contains(out, tc.stopped) {
+				t.Fatalf("publish = %v, want it stopped with %q\n%s", err, tc.stopped, out)
+			}
 			calls := strings.Split(strings.TrimSpace(r.read("calls")), "\n")
-			if tc.stopped != "" {
-				if err == nil || !strings.Contains(out, tc.stopped) {
-					t.Fatalf("publish = %v, want it stopped with %q\n%s", err, tc.stopped, out)
-				}
-				if len(calls) != 1 || calls[0] != "" {
-					t.Errorf("it published something before it stopped:\n%s", strings.Join(calls, "\n"))
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("publish: %v\n%s", err, out)
-			}
 			if len(tc.calls) == 0 {
 				tc.calls = []string{""}
 			}
