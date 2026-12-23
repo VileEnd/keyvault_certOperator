@@ -439,8 +439,8 @@ soft-deleted.
 
 ### A resource reports VaultConflict
 
-Key Vault refused the import with 409. Its own text at the end of the message says
-which of these it is.
+Key Vault refused the import with 409. Its own text is at the end of the message and
+usually says which of these it is.
 
 **A soft-deleted certificate still holds the name.** Reading it answers "not found",
 writing it is refused. Recover it yourself, with Key Vault Certificates Officer on
@@ -450,10 +450,11 @@ the vault. The operator never does that, and its import-only role does not allow
 $ az keyvault certificate recover --vault-name my-vault -n wildcard-x-com
 ```
 
-At its next resync the operator brings it up to date. If it was disabled, the
-resource then reports [`DisabledInVault`](#synced-is-true-but-ready-is-false-reason-disabledinvault).
-If it belongs to another Secret, the resource reports `VaultCertificateNotOwned`; hand
-it over as described above.
+At its next resync the operator brings it up to date. If it is the right certificate,
+but disabled, the resource reports
+[`DisabledInVault`](#synced-is-true-but-ready-is-false-reason-disabledinvault). If it
+belongs to another Secret, the resource reports `VaultCertificateNotOwned`; hand it over
+as described above.
 
 **A key or a secret already uses the name.** A certificate needs a key and a secret of
 its own name. Give the resource another `certificateName`.
