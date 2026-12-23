@@ -224,7 +224,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		}
 		ready := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionReady)
 		if ready == nil || !strings.Contains(ready.Message, domain.ErrNamespaceNotWatched.Error()) {
-			return fmt.Errorf("Ready = %+v, want it to say that %v", ready, domain.ErrNamespaceNotWatched)
+			return fmt.Errorf("Ready = %+v, want it to say that nobody watches kube-system", ready)
 		}
 		return nil
 	})
