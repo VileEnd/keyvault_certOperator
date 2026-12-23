@@ -7,6 +7,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # controller-runtime decides which Kubernetes minor works: 0.25 does not
+    # compile against k8s.io 0.38. Its own next minor raises k8s.io with it.
+    ignore:
+      - dependency-name: k8s.io/*
+        update-types:
+          - version-update:semver-minor
     groups:
       # The k8s.io and sigs.k8s.io modules move in lockstep and cannot be
       # upgraded independently -- controller-runtime pins its apimachinery.

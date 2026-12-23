@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,9 +168,14 @@ func (h *harness) startOperator(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting the manager: %v", err)
 	}
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		_ = cmd.Wait()
+	}()
 	t.Cleanup(func() {
 		cancel()
-		_ = cmd.Wait()
+		<-exited
 		if t.Failed() {
 			t.Logf("operator logs:\n%s", logs.String())
 		}
@@ -186,12 +192,13 @@ func (h *harness) startOperator(t *testing.T) {
 				return
 			}
 		}
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
-			t.Fatalf("the manager exited during startup:\n%s", logs.String())
+		select {
+		case <-exited:
+			t.Fatalf("the manager exited during startup: %s", cmd.ProcessState)
+		case <-time.After(500 * time.Millisecond):
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatalf("the manager did not become ready:\n%s", logs.String())
+	t.Fatal("the manager did not become ready")
 }
 
 func TestOperatorSyncsACertificateIntoKeyVault(t *testing.T) {
@@ -329,8 +336,7 @@ func TestOperatorDiscoversHostsAndRequestsCertificates(t *testing.T) {
 			KeyVault:             v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL()},
 		},
 	}
-	h.mustCreate(t, policy)
-	t.Cleanup(func() { _ = h.client.Delete(context.Background(), policy) })
+	h.mustCreatePolicy(t, policy)
 
 	// Creating a cert-manager Certificate exercises a cross-API write that the
 	// ServiceAccount must be permitted to make.
@@ -421,8 +427,7 @@ func TestOperatorDiscoversHostsFromGatewayListeners(t *testing.T) {
 			KeyVault:             v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL()},
 		},
 	}
-	h.mustCreate(t, policy)
-	t.Cleanup(func() { _ = h.client.Delete(context.Background(), policy) })
+	h.mustCreatePolicy(t, policy)
 
 	eventually(t, 90*time.Second, func() error {
 		var cert cmapi.Certificate
@@ -484,6 +489,33 @@ func (h *harness) mustCreate(t *testing.T, obj client.Object) {
 	if err := h.client.Create(t.Context(), obj); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("creating %T %s: %v", obj, obj.GetName(), err)
 	}
+}
+
+// mustCreatePolicy creates a policy and removes it when the test ends. A policy
+// has no namespace, so its name is how run.sh knows that it is ours to delete.
+func (h *harness) mustCreatePolicy(t *testing.T, policy *v1alpha1.WildcardCertificatePolicy) {
+	t.Helper()
+	if !strings.HasPrefix(policy.Name, "e2e-") {
+		t.Fatalf("policy %q must be named e2e-*, or run.sh leaves it behind", policy.Name)
+	}
+	h.mustCreate(t, policy)
+	t.Cleanup(func() {
+		// After a failure everything stays as it is, so that it can be looked at.
+		// run.sh removes it before the next run.
+		if t.Failed() {
+			return
+		}
+		// Not t.Context(), which is already cancelled here. The operator is still
+		// running and has to release its finalizer before it is stopped.
+		ctx := context.Background()
+		eventually(t, 30*time.Second, func() error {
+			err := h.client.Delete(ctx, policy)
+			if err == nil {
+				return fmt.Errorf("policy %s still has its finalizer", policy.Name)
+			}
+			return client.IgnoreNotFound(err)
+		})
+	})
 }
 
 func tlsSecret(t *testing.T, name string, leaf *testutil.Leaf) *corev1.Secret {

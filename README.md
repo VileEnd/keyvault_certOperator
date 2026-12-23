@@ -381,8 +381,12 @@ make test          # unit suites + envtest controller suite
 make test-unit     # no cluster, no Azure
 make lint
 make check-manifests   # fail if generated files drift
-make run           # against your current kubecontext, using az-CLI credentials
+make run           # against a local cluster, using az-CLI credentials
 ```
+
+`make run`, `make e2e`, `make undeploy` and `make uninstall` stop unless kubectl
+points at a cluster on this machine, because they can damage a live one. For any
+other cluster, name its context: `make undeploy CLUSTER=my-context`.
 
 Requires Go 1.26 (the toolchain directive fetches it automatically). Everything
 else — controller-gen, setup-envtest, golangci-lint, kustomize — is installed
@@ -409,7 +413,7 @@ so `go test ./...` is still useful on a bare checkout.
 ### End-to-end
 
 ```bash
-make e2e          # against the current kubectl context (k3s, kind, AKS, ...)
+make e2e          # against a cluster on this machine (k3s, kind, ...)
 make e2e-cleanup
 ```
 
@@ -431,7 +435,7 @@ It runs on `e2e-fake.vault.azure.net` mapped to loopback on port 443, because th
 SDK verifies the challenge resource against the vault host and that comparison
 includes any non-default port. Using a real vault hostname exercises that
 verification instead of switching it off. The script adds the `/etc/hosts`
-entries and needs root to bind 443.
+entries, removes them when it ends, and needs root to bind 443.
 
 What this covers that envtest cannot: the generated ClusterRole is sufficient;
 the Azure request is well formed on the wire (TLS, challenge, token, base64, the
