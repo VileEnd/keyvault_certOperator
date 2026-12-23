@@ -175,8 +175,8 @@ for a commented example.
 | `maxCertificates` | `10` | Overflow is reported in status, not issued. |
 | *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`, and names already issued keep their place. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
-| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. |
-| `discovery.gateways` | `true` | Gateway listener hostnames. Same startup constraint. See below. |
+| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
+| `discovery.gateways` | `true` | Gateway listener hostnames. The same goes for them. See below. |
 | `issueZoneWildcards` | `false` | Issue `*.<zone>` for every zone even if nothing routes it yet. |
 | `discovery.namespaceSelector` | all | Narrow discovery by namespace labels. |
 | `grouping` | `PerZone` | One SAN certificate per zone, or `PerWildcard`. |
@@ -222,19 +222,20 @@ Operational notes:
   are active.
 - `orphanPolicy: Prune` is guarded, but know what the guard does. Pruning is
   judged against the current discovery pass, so it is withheld when that pass
-  cannot be trusted: when it planned **no certificates at all** — which is
-  indistinguishable from a selector matching nothing or every source switched
-  off — or when a source the policy **explicitly** enabled was unavailable at
-  startup. Either case reports `Ready=False` with reason `PruneWithheld` and
-  deletes nothing, because a pruned certificate is no longer renewed or synced:
-  a listener that still uses it would one day serve an expired one. When its hostnames
-  are back, it continues under the same name, as long as its Secret is there.
-  cert-manager leaves that, unless it runs with `--enable-certificate-owner-ref`.
-  `issueZoneWildcards: true` removes the empty-pass case outright by making the
-  plan independent of discovery. Even in a good pass, a certificate goes only once
-  Key Vault holds the ones that are now planned for its hostnames.
-- As long as a pass cannot be trusted, the certificates and listeners in `status`
-  stay as they were, and the `Discovered` condition says why.
+  cannot be trusted: when it found **no hostnames** or planned **no certificates
+  at all** — which is indistinguishable from a selector matching nothing or every
+  source switched off — or when a source the policy **explicitly** enabled was
+  unavailable at startup. Each case reports `Ready=False` with reason
+  `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
+  renewed or synced: a listener that still uses it would one day serve an expired
+  one. When its hostnames are back, it continues under the same name, as long as its
+  Secret is there. cert-manager leaves that, unless it runs with
+  `--enable-certificate-owner-ref`. `issueZoneWildcards: true` plans the wildcard of
+  every zone without discovery, but all other names still depend on it. Even in a
+  good pass, a certificate goes only once Key Vault holds the ones that are now
+  planned for its hostnames.
+- As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
+  lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
   it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
   policy; those that no `Certificate` names any more are leftovers:

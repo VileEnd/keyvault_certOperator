@@ -523,7 +523,7 @@ func TestWhatACertificateIsForDecidesItsName(t *testing.T) {
 			cluster.apply(got)
 			if prunes {
 				cluster.prune(func(name string) bool {
-					return slices.Contains(got.Orphans, domain.Orphan{Name: name, Removable: true})
+					return slices.ContainsFunc(got.Orphans, func(o domain.Orphan) bool { return o.Name == name && o.Removable })
 				})
 			}
 		}

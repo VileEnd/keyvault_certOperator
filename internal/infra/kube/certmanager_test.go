@@ -214,9 +214,12 @@ func TestCertificateWriterExisting(t *testing.T) {
 	renewal := metav1.NewTime(time.Date(2027, 1, 20, 8, 0, 0, 0, time.UTC))
 	expiry := metav1.NewTime(time.Date(2027, 2, 19, 8, 0, 0, 0, time.UTC))
 	since := metav1.NewTime(time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC))
+	before, after := metav1.NewTime(since.Add(-time.Hour)), metav1.NewTime(since.Add(time.Hour))
 	condition := func(kind cmapi.CertificateConditionType, status cmmeta.ConditionStatus) cmapi.CertificateCondition {
 		return cmapi.CertificateCondition{Type: kind, Status: status, LastTransitionTime: &since}
 	}
+	ready := []cmapi.CertificateCondition{condition(cmapi.CertificateConditionReady, cmmeta.ConditionTrue)}
+	notReady := []cmapi.CertificateCondition{condition(cmapi.CertificateConditionReady, cmmeta.ConditionFalse)}
 	names := []string{"*.x.com", "x.com"}
 	certificate := func(name string, status cmapi.CertificateStatus) *cmapi.Certificate {
 		return &cmapi.Certificate{
@@ -230,6 +233,10 @@ func TestCertificateWriterExisting(t *testing.T) {
 			ObjectMeta: generatedMeta(name, policy),
 			Status:     v1alpha1.KeyVaultCertificateSyncStatus{DNSNames: []string{"*.x.com"}},
 		}
+	}
+	expires := func(sync *v1alpha1.KeyVaultCertificateSync) *v1alpha1.KeyVaultCertificateSync {
+		sync.Status.NotAfter = &expiry
+		return sync
 	}
 	elsewhere := sync("elsewhere", "public")
 	elsewhere.Namespace = "other"
@@ -259,13 +266,25 @@ func TestCertificateWriterExisting(t *testing.T) {
 			condition(cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue),
 		}}),
 		certificate("new-names-refused", cmapi.CertificateStatus{
-			LastFailureTime: &since,
-			Conditions:      []cmapi.CertificateCondition{condition(cmapi.CertificateConditionReady, cmmeta.ConditionFalse)},
+			RenewalTime: &renewal, NotAfter: &expiry, LastFailureTime: &since, Conditions: notReady,
 		}),
 		certificate("renewal-refused", cmapi.CertificateStatus{
-			LastFailureTime: &since,
-			Conditions:      []cmapi.CertificateCondition{condition(cmapi.CertificateConditionReady, cmmeta.ConditionTrue)},
+			RenewalTime: &before, NotAfter: &expiry, LastFailureTime: &since, Conditions: ready,
 		}),
+		certificate("renewal-refused-until-it-expired", cmapi.CertificateStatus{
+			RenewalTime: &before, NotAfter: &since, LastFailureTime: &before, Conditions: notReady,
+		}),
+		// cert-manager forgets a failure only when it has issued something. If the name that
+		// was refused is gone, that can take months.
+		certificate("refused-long-ago", cmapi.CertificateStatus{
+			RenewalTime: &renewal, NotAfter: &expiry, LastFailureTime: &before, Conditions: ready,
+		}),
+		certificate("refused-long-ago-and-new-names", cmapi.CertificateStatus{
+			RenewalTime: &renewal, NotAfter: &expiry, LastFailureTime: &before, Conditions: notReady,
+		}),
+		// Without the Secret, cert-manager does not know these times any more.
+		expires(sync("secret-gone", "public")),
+		certificate("secret-gone", cmapi.CertificateStatus{LastFailureTime: &after, Conditions: notReady}),
 	}
 	c := fake.NewClientBuilder().WithScheme(certManagerScheme(t)).WithObjects(objects...).Build()
 
@@ -279,9 +298,16 @@ func TestCertificateWriterExisting(t *testing.T) {
 		{Name: "annotated-sync-only", Covers: "name:x.com", Created: created.Add(time.Minute), Issued: []string{"*.x.com"}},
 		{Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time},
 		{Name: "issuing", DNSNames: names, IssuingSince: since.Time},
-		{Name: "new-names-refused", DNSNames: names, Failed: true, RenewalFailed: true},
+		{Name: "new-names-refused", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, Failed: true, RenewalFailed: true},
 		{Name: "only-a-sync", Issued: []string{"*.x.com"}},
-		{Name: "renewal-refused", DNSNames: names, RenewalFailed: true},
+		{Name: "refused-long-ago", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{Name: "refused-long-ago-and-new-names", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{Name: "renewal-refused", DNSNames: names, RenewalTime: before.Time, NotAfter: expiry.Time, RenewalFailed: true},
+		{Name: "renewal-refused-until-it-expired", DNSNames: names, RenewalTime: before.Time, NotAfter: since.Time, Failed: true, RenewalFailed: true},
+		{
+			Name: "secret-gone", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: since.Time, NotAfter: expiry.Time,
+			Failed: true, RenewalFailed: true,
+		},
 	}
 	for i := range got {
 		// The fake client hands times back in the local zone.
@@ -289,15 +315,20 @@ func TestCertificateWriterExisting(t *testing.T) {
 			*at = at.UTC()
 		}
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("existing =\n%+v\nwant\n%+v", got, want)
+	for i := range min(len(got), len(want)) {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("existing =\n%+v\nwant\n%+v", got[i], want[i])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("%d certificates, want %d", len(got), len(want))
 	}
 
 	t.Run("without cert-manager", func(t *testing.T) {
 		t.Parallel()
 		got, err := kube.NewCertificateWriter(c, mapperWithCertificate(false)).Existing(t.Context(), "certs", "public")
-		if err != nil || len(got) != 5 {
-			t.Errorf("existing = %+v, error = %v, want the five sync resources", got, err)
+		if err != nil || len(got) != 6 {
+			t.Errorf("existing = %+v, error = %v, want the six sync resources", got, err)
 		}
 	})
 }

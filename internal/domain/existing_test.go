@@ -215,6 +215,10 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com"}, Zones: []string{"x.com", "y.com"},
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
 		}, []domain.Orphan{{Name: "wildcard-y-com", Removable: true}}},
+		{"its zone is gone", domain.PlanInput{
+			Hosts: []string{"app.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
+		}, []domain.Orphan{{Name: "wildcard-y-com", Removable: true, ZoneGone: true}}},
 		{"its replacement does not exist yet", domain.PlanInput{
 			Hosts: []string{"app.a.x.com"}, Zones: []string{"a.x.com"},
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.a.x.com", "*.x.com")},

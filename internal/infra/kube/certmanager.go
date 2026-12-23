@@ -65,9 +65,10 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 
 	found := map[string]domain.ExistingCertificate{}
 	for i := range syncs {
+		status := &syncs[i].Status
 		found[syncs[i].Name] = domain.ExistingCertificate{
 			Name: syncs[i].Name, Covers: syncs[i].Annotations[v1alpha1.AnnotationCovers],
-			Created: syncs[i].CreationTimestamp.Time, Issued: syncs[i].Status.DNSNames,
+			Created: syncs[i].CreationTimestamp.Time, Issued: status.DNSNames, NotAfter: timeOf(status.NotAfter),
 		}
 	}
 	for i := range certs {
@@ -77,19 +78,24 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Covers = cmp.Or(cert.Annotations[v1alpha1.AnnotationCovers], have.Covers)
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
-		if cert.Status.RenewalTime != nil {
-			have.RenewalTime = cert.Status.RenewalTime.Time
+		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
+
+		// Without the Secret, cert-manager does not know these two times. The certificate
+		// is due then, and the one in Key Vault expires when it always did.
+		notReadySince := since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionFalse)
+		have.RenewalTime = cmp.Or(timeOf(cert.Status.RenewalTime), notReadySince)
+		have.NotAfter = cmp.Or(timeOf(cert.Status.NotAfter), have.NotAfter)
+
+		// cert-manager remembers a failure until it has issued something, which can take
+		// months. One from before there was anything to issue says nothing about now.
+		due := have.RenewalTime
+		if !notReadySince.IsZero() && notReadySince.Before(due) {
+			due = notReadySince
 		}
-		if cert.Status.NotAfter != nil {
-			have.NotAfter = cert.Status.NotAfter.Time
-		}
-		if issuing := trueCondition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.LastTransitionTime != nil {
-			have.IssuingSince = issuing.LastTransitionTime.Time
-		}
+		have.RenewalFailed = cert.Status.LastFailureTime != nil && !cert.Status.LastFailureTime.Time.Before(due)
 		// After a failed renewal the certificate is still Ready, because the one
 		// it has is good. It is not when its names changed.
-		have.RenewalFailed = cert.Status.LastFailureTime != nil
-		have.Failed = have.RenewalFailed && trueCondition(cert, cmapi.CertificateConditionReady) == nil
+		have.Failed = have.RenewalFailed && since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue).IsZero()
 		found[cert.Name] = have
 	}
 
@@ -188,12 +194,21 @@ func condition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cm
 	return nil
 }
 
-// trueCondition returns the condition if it is true, and nil otherwise.
-func trueCondition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cmapi.CertificateCondition {
-	if have := condition(cert, kind); have != nil && have.Status == cmmeta.ConditionTrue {
-		return have
+// since returns when the condition got this status, and the zero time if it has
+// another one.
+func since(cert *cmapi.Certificate, kind cmapi.CertificateConditionType, status cmmeta.ConditionStatus) time.Time {
+	if have := condition(cert, kind); have != nil && have.Status == status {
+		return timeOf(have.LastTransitionTime)
 	}
-	return nil
+	return time.Time{}
+}
+
+// timeOf returns the time, or the zero time if there is none.
+func timeOf(t *metav1.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.Time
 }
 
 // Readiness returns the Certificate's Ready condition in the form that every other

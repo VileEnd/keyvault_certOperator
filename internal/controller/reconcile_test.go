@@ -482,6 +482,10 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 		{"nothing is routed", func(_ *v1alpha1.WildcardCertificatePolicy, ingress *networkingv1.Ingress) {
 			ingress.Spec.Rules = nil
 		}, "planned no certificates at all"},
+		{"nothing is routed, but every zone has its wildcard", func(policy *v1alpha1.WildcardCertificatePolicy, ingress *networkingv1.Ingress) {
+			policy.Spec.IssueZoneWildcards = true
+			ingress.Spec.Rules = nil
+		}, "found no hostnames at all"},
 	}
 	for _, tc := range tests {
 		for _, orphans := range []v1alpha1.OrphanPolicy{v1alpha1.OrphanRetain, v1alpha1.OrphanPrune} {
@@ -525,9 +529,10 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 				if discovered.Status != metav1.ConditionFalse || !strings.Contains(discovered.Message, tc.reason) {
 					t.Errorf("Discovered = %+v, want False because %q", discovered, tc.reason)
 				}
-				// Under Retain nothing would have been deleted anyway.
+				// Under Retain nothing would have been deleted anyway, and neither if both
+				// certificates are still planned.
 				wantReady := metav1.ConditionTrue
-				if orphans == v1alpha1.OrphanPrune {
+				if orphans == v1alpha1.OrphanPrune && !changed.Spec.IssueZoneWildcards {
 					wantReady = metav1.ConditionFalse
 				}
 				if condition := ready(after); condition.Status != wantReady {
@@ -540,6 +545,39 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// issueZoneWildcards plans the wildcard of every zone, whatever is routed. It says
+// nothing about any other name.
+func TestZoneWildcardsDoNotVouchForOtherNames(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, orphan, dnsName string
+		stays                 bool
+	}{
+		{"its route may have been missed", "wildcard-sub-x-com", "*.sub.x.com", true},
+		{"its zone was removed", "wildcard-y-com", "*.y.com", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			policy := testPolicy("x.com")
+			policy.Spec.IssueZoneWildcards, policy.Spec.OrphanPolicy = true, v1alpha1.OrphanPrune
+			c := newCluster(t, interceptor.Funcs{},
+				slices.Concat(issued("wildcard-x-com", "*.x.com"), issued(tc.orphan, tc.dnsName), []client.Object{policy})...)
+
+			got, _, err := c.pass(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if certificate, sync := c.exists(t, tc.orphan); certificate != tc.stays || sync != tc.stays {
+				t.Errorf("Certificate %v, sync %v; want both %v", certificate, sync, tc.stays)
+			}
+			if condition := ready(got); (condition.Status == metav1.ConditionFalse) != tc.stays {
+				t.Errorf("Ready = %+v, want False only while something was kept", condition)
+			}
+		})
 	}
 }
 
