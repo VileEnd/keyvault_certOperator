@@ -296,6 +296,15 @@ helm-lint: helm helm3 ## Lint the chart with and without its options, and compar
 		exit 1; \
 	fi
 
+# "spec" is the last part of a PrometheusRule, and all that Prometheus gets to read.
+.PHONY: check-alerts
+check-alerts: helm promtool ## Check that each alert of the chart fires when it should, and only then.
+	mkdir -p dist
+	$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL) \
+		--show-only templates/prometheusrule.yaml | sed '1,/^spec:$$/d; s/^  //' > dist/alerts.yaml
+	$(PROMTOOL) check rules dist/alerts.yaml
+	$(PROMTOOL) test rules test/alerts/alerts_test.yaml
+
 ##@ Release
 
 .PHONY: set-version

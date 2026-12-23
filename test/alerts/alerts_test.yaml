@@ -1,0 +1,404 @@
+# What the alert rules of the chart have to do. "make check-alerts" renders them with
+# their default values into dist/alerts.yaml and runs this file with promtool.
+#
+# The clock starts at 0. A timestamp of 3600 is one hour after the start, and a
+# negative one lies before it.
+#
+# The operator puts the namespace of a resource into the label "namespace". The
+# ServiceMonitor of the chart has that name for the operator's own namespace, so
+# Prometheus renames the first one to exported_namespace.
+rule_files:
+- ../../dist/alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+# A certificate is checked every hour plus up to 10 %, so its last success can be 66
+# minutes old while everything is fine.
+- name: a healthy operator raises nothing for a day
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x1440
+  - series: certsync_last_success_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: >-
+      0x65 3960x65 7920x65 11880x65 15840x65 19800x65 23760x65 27720x65 31680x65 35640x65 39600x65
+      43560x65 47520x65 51480x65 55440x65 59400x65 63360x65 67320x65 71280x65 75240x65 79200x65 83160x65
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 5184000x1440
+  - series: certsync_sync_total{namespace="operator",exported_namespace="certs",name="wildcard-x-com",result="None",pod="a",instance="a:8443"}
+    values: 1+1x1440
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="malformed",pod="a",instance="a:8443"}
+    values: 0x1440
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_certificates",pod="a",instance="a:8443"}
+    values: 0x1440
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_dns_names",pod="a",instance="a:8443"}
+    values: 0x1440
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="not_issuable",pod="a",instance="a:8443"}
+    values: 0x1440
+  promql_expr_test:
+  - expr: count_over_time(ALERTS{alertstate="firing"}[1d])
+    eval_time: 1d
+
+- name: a failure that is over after one resync raises nothing
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x360
+  # It succeeds at the start, fails after 66 minutes, and succeeds after 132.
+  - series: certsync_last_success_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 0x131 7920x65 11880x65 15840x65
+  - series: certsync_sync_total{namespace="operator",exported_namespace="certs",name="wildcard-x-com",result="error",pod="a",instance="a:8443"}
+    values: _x66 1x294
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",exported_namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: _x66 3960x65 stale
+  # Its first ACME order fails. cert-manager tries again after an hour.
+  - series: certsync_certificate_pending_since_timestamp_seconds{namespace="operator",policy="public",certificate="wildcard-y-com",pod="a",instance="a:8443"}
+    values: 0x74 stale
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",exported_namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-y-com",pod="a",instance="a:8443"}
+    values: 0x74 stale
+  promql_expr_test:
+  - expr: count_over_time(ALERTS{alertstate="firing"}[6h])
+    eval_time: 6h
+
+# A broken certificate, for example, is only looked at again with the next resync.
+# CertSyncFailing cannot see that: it forgets an error before it has lasted long enough.
+- name: an error with every resync raises CertSyncNotReady and nothing else
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x240
+  - series: certsync_sync_total{namespace="operator",exported_namespace="certs",name="wildcard-x-com",result="error",pod="a",instance="a:8443"}
+    values: 1x64 2x64 3x64 4x64
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",exported_namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: -30x240
+  alert_rule_test:
+  - alertname: CertSyncNotReady
+    eval_time: 94m
+  - alertname: CertSyncNotReady
+    eval_time: 95m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        exported_namespace: certs
+        kind: KeyVaultCertificateSync
+        name: wildcard-x-com
+      exp_annotations:
+        summary: certs/wildcard-x-com has not been ready for 1h 35m 30s
+        description: >-
+          Its certificate in Key Vault is missing or not kept up to date. The Ready condition says why:
+          kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
+  promql_expr_test:
+  - expr: count by (alertname) (count_over_time(ALERTS{alertstate="firing"}[4h]))
+    eval_time: 4h
+    exp_samples:
+    - labels: '{alertname="CertSyncNotReady"}'
+      value: 1
+
+- name: a scraper that keeps the label namespace leads to the right namespace as well
+  interval: 1m
+  input_series:
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-x-com",instance="a:8443"}
+    values: -30x120
+  alert_rule_test:
+  - alertname: CertSyncNotReady
+    eval_time: 95m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: certs
+        kind: KeyVaultCertificateSync
+        name: wildcard-x-com
+      exp_annotations:
+        summary: certs/wildcard-x-com has not been ready for 1h 35m 30s
+        description: >-
+          Its certificate in Key Vault is missing or not kept up to date. The Ready condition says why:
+          kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
+
+# The operator waits longer after each error, up to 17 minutes. When the resource is
+# deleted, the alert goes at once and not when its last error is half an hour old.
+- name: errors that keep coming raise CertSyncFailing until the resource is deleted
+  interval: 1m
+  input_series:
+  - series: certsync_sync_total{namespace="operator",exported_namespace="certs",name="wildcard-x-com",result="error",pod="a",instance="a:8443"}
+    values: 1x16 2x16 3x16 4x16 stale
+  alert_rule_test:
+  - alertname: CertSyncFailing
+    eval_time: 46m
+  - alertname: CertSyncFailing
+    eval_time: 47m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        exported_namespace: certs
+        name: wildcard-x-com
+        result: error
+        pod: a
+        instance: a:8443
+      exp_annotations:
+        summary: Syncs of certs/wildcard-x-com keep failing
+        description: >-
+          The sync has been returning errors for at least 30 minutes. The Synced condition says why:
+          kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
+  - alertname: CertSyncFailing
+    eval_time: 68m
+
+- name: a sync that has not succeeded for three hours raises CertSyncStale
+  interval: 1m
+  input_series:
+  - series: certsync_last_success_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 0x200
+  alert_rule_test:
+  - alertname: CertSyncStale
+    eval_time: 195m
+  - alertname: CertSyncStale
+    eval_time: 196m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        exported_namespace: certs
+        name: wildcard-x-com
+      exp_annotations:
+        summary: certs/wildcard-x-com has not synced for 3h 16m 0s
+        description: >-
+          The last successful sync is older than expected. Look at its conditions first, then at the operator's log:
+          kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
+
+- name: a certificate with less than 14 days left raises CertSyncCertificateExpiringSoon
+  interval: 1m
+  input_series:
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 1209600x120
+  alert_rule_test:
+  - alertname: CertSyncCertificateExpiringSoon
+    eval_time: 60m
+  - alertname: CertSyncCertificateExpiringSoon
+    eval_time: 61m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        exported_namespace: certs
+        name: wildcard-x-com
+        certificate: wildcard-x-com
+      exp_annotations:
+        summary: Certificate wildcard-x-com expires in 13d 22h 59m 0s
+        description: >-
+          No renewed certificate from certs/wildcard-x-com has reached Key Vault. See where it is held up:
+          kubectl describe certificate,keyvaultcertificatesync -n certs wildcard-x-com
+  - alertname: CertSyncCertificateExpiryImminent
+    eval_time: 2h
+
+- name: a certificate with less than 3 days left raises CertSyncCertificateExpiryImminent
+  interval: 1m
+  input_series:
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 259200x120
+  alert_rule_test:
+  - alertname: CertSyncCertificateExpiryImminent
+    eval_time: 15m
+  - alertname: CertSyncCertificateExpiryImminent
+    eval_time: 16m
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        namespace: operator
+        exported_namespace: certs
+        name: wildcard-x-com
+        certificate: wildcard-x-com
+      exp_annotations:
+        summary: Certificate wildcard-x-com expires in 2d 23h 44m 0s
+        description: >-
+          Application Gateway will serve an expired certificate for certs/wildcard-x-com unless it is renewed and
+          synced. See where it is held up:
+          kubectl describe certificate,keyvaultcertificatesync -n certs wildcard-x-com
+
+# From 2028-02-16 on, Let's Encrypt issues for 45 days, and cert-manager renews when a
+# third of that is left. This starts one day before the renewal and ends one day after.
+- name: a certificate of 45 days that is renewed 15 days ahead raises nothing
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x2880
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 1382400x1439 3974400x1440
+  promql_expr_test:
+  - expr: count_over_time(ALERTS{alertstate="firing"}[2d])
+    eval_time: 2d
+
+# A policy has no namespace, so the only one here is the operator's.
+- name: a policy that is not ready raises CertSyncPolicyNotReady and nothing else
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x240
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",kind="WildcardCertificatePolicy",name="public",pod="a",instance="a:8443"}
+    values: -30x240
+  alert_rule_test:
+  - alertname: CertSyncPolicyNotReady
+    eval_time: 34m
+  - alertname: CertSyncPolicyNotReady
+    eval_time: 35m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        kind: WildcardCertificatePolicy
+        name: public
+      exp_annotations:
+        summary: Policy public has not been ready for 35m 30s
+        description: >-
+          New hostnames may not get a certificate. The Ready condition says why:
+          kubectl describe wildcardcertificatepolicy public
+  promql_expr_test:
+  - expr: count by (alertname) (count_over_time(ALERTS{alertstate="firing"}[4h]))
+    eval_time: 4h
+    exp_samples:
+    - labels: '{alertname="CertSyncPolicyNotReady"}'
+      value: 1
+
+- name: a certificate that is not issued raises CertSyncPolicyCertificateNotIssued
+  interval: 1m
+  input_series:
+  - series: certsync_certificate_pending_since_timestamp_seconds{namespace="operator",policy="public",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: -30x120
+  alert_rule_test:
+  - alertname: CertSyncPolicyCertificateNotIssued
+    eval_time: 104m
+  - alertname: CertSyncPolicyCertificateNotIssued
+    eval_time: 105m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        policy: public
+        certificate: wildcard-x-com
+      exp_annotations:
+        summary: Certificate wildcard-x-com has been pending for 1h 45m 30s
+        description: >-
+          Policy public needs it, but it is not issued or not in Key Vault. The CertificatesReady condition says why:
+          kubectl describe wildcardcertificatepolicy public
+
+- name: a hostname without a certificate raises CertSyncHostsNotCovered for its reason
+  interval: 1m
+  input_series:
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="malformed",pod="a",instance="a:8443"}
+    values: 0x60
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_certificates",pod="a",instance="a:8443"}
+    values: 2x60
+  alert_rule_test:
+  - alertname: CertSyncHostsNotCovered
+    eval_time: 29m
+  - alertname: CertSyncHostsNotCovered
+    eval_time: 30m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: operator
+        policy: public
+        reason: max_certificates
+      exp_annotations:
+        summary: Policy public leaves 2 hostname(s) without a certificate
+        description: >-
+          The reason is max_certificates. The policy lists them in status.skippedHosts:
+          kubectl describe wildcardcertificatepolicy public
+
+# Everything is wrong from the start. The pod is replaced after three minutes, which is
+# in the middle of every hold. At each time below, an alert whose hold started again
+# would be missing, and one that depends on the pod would be there twice.
+- name: a new pod neither delays an alert nor makes a second one
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="a",instance="a:8443"}
+    values: 1x2 stale
+  - series: controller_runtime_max_concurrent_reconciles{namespace="operator",controller="keyvaultcertificatesync",pod="b",instance="b:8443"}
+    values: _x3 1x60
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: 86400x2 stale
+  - series: certsync_certificate_not_after_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",certificate="wildcard-x-com",pod="b",instance="b:8443"}
+    values: _x3 86400x60
+  - series: certsync_last_success_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: -20000x2 stale
+  - series: certsync_last_success_timestamp_seconds{namespace="operator",exported_namespace="certs",name="wildcard-x-com",pod="b",instance="b:8443"}
+    values: _x3 -20000x60
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",exported_namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-x-com",pod="a",instance="a:8443"}
+    values: -20000x2 stale
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",exported_namespace="certs",kind="KeyVaultCertificateSync",name="wildcard-x-com",pod="b",instance="b:8443"}
+    values: _x3 -20000x60
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",kind="WildcardCertificatePolicy",name="public",pod="a",instance="a:8443"}
+    values: -20000x2 stale
+  - series: certsync_not_ready_since_timestamp_seconds{namespace="operator",kind="WildcardCertificatePolicy",name="public",pod="b",instance="b:8443"}
+    values: _x3 -20000x60
+  - series: certsync_certificate_pending_since_timestamp_seconds{namespace="operator",policy="public",certificate="wildcard-x-com",pod="a",instance="a:8443"}
+    values: -20000x2 stale
+  - series: certsync_certificate_pending_since_timestamp_seconds{namespace="operator",policy="public",certificate="wildcard-x-com",pod="b",instance="b:8443"}
+    values: _x3 -20000x60
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_certificates",pod="a",instance="a:8443"}
+    values: 1x2 stale
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_certificates",pod="b",instance="b:8443"}
+    values: _x3 1x60
+  promql_expr_test:
+  - expr: count by (alertname) (ALERTS{alertstate="firing"})
+    eval_time: 5m
+    exp_samples:
+    - {labels: '{alertname="CertSyncNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyNotReady"}', value: 1}
+  - expr: count by (alertname) (ALERTS{alertstate="firing"})
+    eval_time: 15m
+    exp_samples:
+    - {labels: '{alertname="CertSyncNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncCertificateExpiryImminent"}', value: 1}
+    - {labels: '{alertname="CertSyncStale"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyCertificateNotIssued"}', value: 1}
+  - expr: count by (alertname) (ALERTS{alertstate="firing"})
+    eval_time: 30m
+    exp_samples:
+    - {labels: '{alertname="CertSyncNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncCertificateExpiryImminent"}', value: 1}
+    - {labels: '{alertname="CertSyncStale"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyCertificateNotIssued"}', value: 1}
+    - {labels: '{alertname="CertSyncHostsNotCovered"}', value: 1}
+  - expr: count by (alertname) (ALERTS{alertstate="firing"})
+    eval_time: 60m
+    exp_samples:
+    - {labels: '{alertname="CertSyncNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyNotReady"}', value: 1}
+    - {labels: '{alertname="CertSyncCertificateExpiryImminent"}', value: 1}
+    - {labels: '{alertname="CertSyncStale"}', value: 1}
+    - {labels: '{alertname="CertSyncPolicyCertificateNotIssued"}', value: 1}
+    - {labels: '{alertname="CertSyncHostsNotCovered"}', value: 1}
+    - {labels: '{alertname="CertSyncCertificateExpiringSoon"}', value: 1}
+
+- name: an operator does not count as down because of its job name
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{job="otel-collector",controller="keyvaultcertificatesync",instance="a:8443"}
+    values: 1x60
+  alert_rule_test:
+  - alertname: CertSyncOperatorDown
+    eval_time: 1h
+
+- name: no operator raises CertSyncOperatorDown, even if another program is there
+  interval: 1m
+  input_series:
+  - series: controller_runtime_max_concurrent_reconciles{namespace="other",controller="certificate",pod="c",instance="c:8080"}
+    values: 1x60
+  alert_rule_test:
+  - alertname: CertSyncOperatorDown
+    eval_time: 14m
+  - alertname: CertSyncOperatorDown
+    eval_time: 15m
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: keyvault-certoperator is not being scraped
+        description: >-
+          No running operator has been scraped for 15 minutes, so renewals may not reach Key Vault and the other
+          alerts cannot fire. Look at its pod first:
+          kubectl describe pods -n default -l app.kubernetes.io/instance=ci
