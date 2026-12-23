@@ -10,8 +10,8 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 It tells you when something is wrong, and where to look.
 
-**Do you use the chart's alerts?** If something is broken already, they fire about six
-minutes after the upgrade.
+**Do you use the chart's alerts?** If something is broken already, the first ones fire
+about six minutes after the upgrade, and the last ones after about half an hour.
 
 **New**
 
@@ -44,7 +44,8 @@ minutes after the upgrade.
   metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
   with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
   it changes anything. Delete yours and upgrade again: a binding to it stays, and works
-  with the new one. Flux takes yours over by itself.
+  with the new one. Flux takes yours over by itself. If you install with an account that
+  is not cluster admin, it needs `get` on `/metrics` as well.
 - Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
   Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
   its token from a file, and `logging.level`.

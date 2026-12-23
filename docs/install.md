@@ -211,9 +211,10 @@ From 0.2.0 back to 0.1.x there is.
 
 ## Switch between the chart and kustomize
 
-Both ways share the namespace and the two CRDs, and nothing else. **Do not lose
-the CRDs:** deleting them deletes every policy and every sync resource in the
-cluster. A switch does not touch the certificates in Key Vault or your listeners.
+Both ways share the namespace and the two CRDs, and nothing else that the operator
+needs. **Do not lose the CRDs:** deleting them deletes every policy and every sync
+resource in the cluster. A switch does not touch the certificates in Key Vault or your
+listeners.
 
 Before you start, let Azure trust the other ServiceAccount name as well:
 
