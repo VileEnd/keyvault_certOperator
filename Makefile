@@ -274,6 +274,16 @@ helm-lint: helm helm3 ## Lint the chart with and without its options, and compar
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
+	# A tag that older charts needed must not keep the old program running. Any other
+	# one counts, and older values may say that there is no prometheusRule.
+	@runs() { \
+		$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) --set metrics.enabled=true \
+			--set metrics.prometheusRule=null --set "image.tag=$$1" | \
+			grep -F 'image: "$(IMAGE):'"$$2"'"' >/dev/null || \
+			{ echo "with image.tag=$$1 the chart does not run $$2"; exit 1; }; \
+	}; \
+	for tag in v0.1.1 v0.1.2 v0.1.3 latest; do runs "$$tag" "$(VERSION)"; done; \
+	runs v0.0.9 v0.0.9
 
 ##@ Release
 

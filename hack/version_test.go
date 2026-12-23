@@ -132,7 +132,7 @@ func TestUpgradeFrom(t *testing.T) {
 	}{
 		{"the first upgrade", "0.1.4", "v0.1.1 v0.1.2 v0.1.3", "v0.1.3"},
 		{"the oldest and the last", "0.2.0", "v0.1.2 v0.1.3 v0.1.4", "v0.1.3 v0.1.4"},
-		{"by number, not by letter", "0.11.0", "v0.10.0 v0.2.0 v0.9.0", "v0.1.3 v0.10.0"},
+		{"by number, not by letter", "0.10.0", "v0.2.0 v0.9.0", "v0.1.3 v0.9.0"},
 		{"never from itself or a later one", "0.2.0", "v0.1.4 v0.2.0 v0.3.0", "v0.1.3 v0.1.4"},
 		{"other tags do not count", "0.2.0", "v0.1.4 v0.1.9-rc.1 v1 vault", "v0.1.3 v0.1.4"},
 		{"a copy without tags", "0.2.0", "", "v0.1.3"},

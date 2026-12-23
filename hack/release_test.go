@@ -243,7 +243,7 @@ func TestReleasePublish(t *testing.T) {
 	tests := []struct {
 		name    string
 		files   map[string]string
-		missing string // removed from the registry
+		missing []string // removed from the registry
 		calls   []string
 		stopped string
 	}{
@@ -264,8 +264,13 @@ func TestReleasePublish(t *testing.T) {
 			return files
 		}(), calls: []string{
 			"gh release upload v1.2.3 dist/install.yaml --clobber", "gh release edit v1.2.3 --draft=false"}},
-		{name: "an old image without its second name", files: complete, missing: "registry/o_operator:0.1.3",
-			calls: []string{addName + "0.1.3 ghcr.io/o/operator:v0.1.3"}},
+		{name: "old images without their second name", files: complete,
+			missing: []string{"registry/o_operator:0.1.1", "registry/o_operator:0.1.2", "registry/o_operator:0.1.3"},
+			calls: []string{
+				addName + "0.1.1 ghcr.io/o/operator:v0.1.1",
+				addName + "0.1.2 ghcr.io/o/operator:v0.1.2",
+				addName + "0.1.3 ghcr.io/o/operator:v0.1.3",
+			}},
 
 		{name: "the tag points elsewhere", files: map[string]string{"tag": "old\trefs/tags/v1.2.3\n"},
 			stopped: "points to old"},
@@ -285,8 +290,8 @@ func TestReleasePublish(t *testing.T) {
 			for name, content := range tc.files {
 				r.put(name, content)
 			}
-			if tc.missing != "" {
-				if err := os.Remove(filepath.Join(r.dir, tc.missing)); err != nil {
+			for _, name := range tc.missing {
+				if err := os.Remove(filepath.Join(r.dir, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
