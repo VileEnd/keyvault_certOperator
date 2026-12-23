@@ -1,16 +1,59 @@
 package hack_test
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
 )
+
+// workflow holds what the tests look at in a workflow.
+type workflow struct {
+	Permissions map[string]string `json:"permissions"`
+	Env         map[string]string `json:"env"`
+	Jobs        map[string]job    `json:"jobs"`
+}
+
+type job struct {
+	Needs       names             `json:"needs"`
+	If          string            `json:"if"`
+	Permissions map[string]string `json:"permissions"`
+	Outputs     map[string]string `json:"outputs"`
+	Uses        string            `json:"uses"` // another workflow, instead of steps
+	Steps       []struct {
+		Uses string            `json:"uses"`
+		Run  string            `json:"run"`
+		Env  map[string]string `json:"env"`
+	} `json:"steps"`
+}
+
+// names is a list, which may also be written as a single name.
+type names []string
+
+func (n *names) UnmarshalJSON(content []byte) error {
+	var one string
+	if json.Unmarshal(content, &one) == nil {
+		*n = names{one}
+		return nil
+	}
+	return json.Unmarshal(content, (*[]string)(n))
+}
+
+// permissionsOf returns what a job may do. Its own list replaces the one of the workflow.
+func (w workflow) permissionsOf(j job) map[string]string {
+	if j.Permissions != nil {
+		return j.Permissions
+	}
+	return w.Permissions
+}
 
 func readYAML(t *testing.T, name string, into any) {
 	t.Helper()
@@ -59,9 +102,7 @@ func TestWorkflowsStartWithoutWriteAccess(t *testing.T) {
 	t.Parallel()
 
 	for _, name := range glob(t, "../.github/workflows/*") {
-		var workflow struct {
-			Permissions map[string]string `json:"permissions"`
-		}
+		var workflow workflow
 		readYAML(t, name, &workflow)
 		if workflow.Permissions == nil {
 			t.Errorf("%s sets no permissions", name)
@@ -69,6 +110,102 @@ func TestWorkflowsStartWithoutWriteAccess(t *testing.T) {
 		for scope, access := range workflow.Permissions {
 			if access == "write" {
 				t.Errorf("%s gives %s: write to all of its jobs", name, scope)
+			}
+		}
+	}
+}
+
+// A permission that is missing stops a release half-way, and nobody notices one that is
+// not needed.
+func TestJobsHaveThePermissionsOfTheirSteps(t *testing.T) {
+	t.Parallel()
+
+	// Every step that is not here gets by without any.
+	needs := map[string]map[string]string{
+		"actions/checkout@":            {"contents": "read"},
+		"actions/attest@":              {"id-token": "write", "attestations": "write"},
+		"hack/release.sh build":        {"packages": "write", "attestations": "read"},
+		"hack/release.sh publish":      {"contents": "write", "packages": "write", "attestations": "read"},
+		"hack/dependabot-automerge.sh": {"contents": "write", "pull-requests": "write"},
+		"/assignees":                   {"pull-requests": "write"},
+	}
+
+	for _, name := range glob(t, "../.github/workflows/*") {
+		var file workflow
+		readYAML(t, name, &file)
+		for id, job := range file.Jobs {
+			want := map[string]string{}
+			need := func(permissions map[string]string) {
+				for scope, access := range permissions {
+					if want[scope] != "write" {
+						want[scope] = access
+					}
+				}
+			}
+			for _, step := range job.Steps {
+				for command, permissions := range needs {
+					if strings.Contains(step.Uses+step.Run, command) {
+						need(permissions)
+					}
+				}
+			}
+			if job.Uses != "" {
+				var called workflow
+				readYAML(t, filepath.Join("..", job.Uses), &called)
+				for _, inner := range called.Jobs {
+					need(called.permissionsOf(inner))
+				}
+			}
+			if got := file.permissionsOf(job); !maps.Equal(got, want) {
+				t.Errorf("%s gives the job %q the permissions %v, want %v", name, id, got, want)
+			}
+		}
+	}
+}
+
+// A published version stays for good, so nothing is written before CI has passed. And the
+// signature proves that this workflow built the image, so what can publish cannot sign.
+func TestReleaseJobsWaitForEachOther(t *testing.T) {
+	t.Parallel()
+
+	const file = "../.github/workflows/release.yaml"
+	var release workflow
+	readYAML(t, file, &release)
+	var waits func(id, other string) bool
+	waits = func(id, other string) bool {
+		return slices.ContainsFunc(release.Jobs[id].Needs, func(need string) bool { return need == other || waits(need, other) })
+	}
+
+	for id, job := range release.Jobs {
+		if slices.Contains(slices.Collect(maps.Values(job.Permissions)), "write") && !waits(id, "ci") {
+			t.Errorf("the job %q may write, and does not wait for CI", id)
+		}
+		if job.Permissions["id-token"] == "write" && (job.Permissions["packages"] == "write" || job.Permissions["contents"] == "write") {
+			t.Errorf("the job %q can publish and sign", id)
+		}
+		// A run that finds the image signed skips "sign", and GitHub then skips every job that
+		// waits for it. This condition prevents that, and still stops after a failed job.
+		const always = "${{ !failure() && !cancelled() }}"
+		if (waits(id, "sign") || strings.Contains(job.If, "()")) && job.If != always {
+			t.Errorf("the job %q runs if %q, want %q", id, job.If, always)
+		}
+	}
+	for id, other := range map[string]string{"publish": "sign", "verify": "publish"} {
+		if !waits(id, other) {
+			t.Errorf("the job %q does not wait for %q", id, other)
+		}
+	}
+
+	// GitHub puts nothing in the place of an output that the job cannot see.
+	var text struct {
+		Jobs map[string]json.RawMessage `json:"jobs"`
+	}
+	readYAML(t, file, &text)
+	outputs := regexp.MustCompile(`needs\.(\w+)\.outputs\.(\w+)`)
+	for id, content := range text.Jobs {
+		for _, used := range outputs.FindAllStringSubmatch(string(content), -1) {
+			if !slices.Contains(release.Jobs[id].Needs, used[1]) || release.Jobs[used[1]].Outputs[used[2]] == "" {
+				t.Errorf("the job %q uses %s, and there is no such output", id, used[0])
 			}
 		}
 	}
