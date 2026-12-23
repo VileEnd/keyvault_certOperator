@@ -380,8 +380,16 @@ spec:
                 description: |-
                   CertificateNamespace is where the cert-manager Certificate resources, the
                   resulting Secrets and the generated sync resources are created.
+
+                  It cannot be changed, because everything in the old namespace would stay
+                  behind and go on feeding Key Vault. A second policy can take over instead, see
+                  docs/install.md.
                 minLength: 1
                 type: string
+                x-kubernetes-validations:
+                - message: 'certificateNamespace cannot be changed. To move the certificates,
+                    create a second policy: https://github.com/VileEnd/keyvault_certOperator/blob/main/docs/install.md#move-the-certificates-to-another-namespace'
+                  rule: self == oldSelf
               discovery:
                 description: Discovery selects the sources of hostnames.
                 properties:

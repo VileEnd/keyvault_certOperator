@@ -180,7 +180,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-From 0.2.0 back to 0.1.x there is.
+There is on the way from 0.4.0 to anything older, and from 0.2.0 to 0.1.x.
 
 ## Check afterwards
 
@@ -208,6 +208,50 @@ From 0.2.0 back to 0.1.x there is.
    $ az keyvault certificate show --vault-name my-vault -n wildcard-x-com \
        --query attributes.created -o tsv
    ```
+
+## Move the certificates to another namespace
+
+The `certificateNamespace` of a policy cannot be changed. Everything in the old
+namespace would stay behind, and the certificates in Key Vault would go on belonging
+to it. A second policy can take over instead, and your listeners have a certificate
+at every step:
+
+1. Create a policy with another name and the new `certificateNamespace`. The rest
+   stays the same. Wait until its certificates are issued:
+
+   ```console
+   $ kubectl get certificate -n <new namespace>
+   ```
+
+2. Compare the names of the certificates:
+
+   ```console
+   $ kubectl get wcp -o custom-columns='POLICY:.metadata.name,CERTIFICATES:.status.requiredCertificates[*].name'
+   ```
+
+   If the new policy uses another name for one of them, that certificate is already in
+   Key Vault. Point its listener at it. The others have the same name, and Key Vault
+   still gets the old ones.
+
+3. Hand those over. Each sync resource in the new namespace says how, under `Message`,
+   and `Reason` is `VaultCertificateNotOwned`:
+
+   ```console
+   $ kubectl describe kvcs -n <new namespace>
+   ```
+
+   Within about an hour the new certificate is in Key Vault under the old name, and the
+   listener follows by itself. The old policy then says that its certificates are not
+   ready, because they no longer reach Key Vault.
+
+4. When the new policy says `True` under `CERTS READY`, delete the old one. Its
+   Certificates and sync resources go with it. Its Secrets and everything in Key Vault
+   stay.
+
+**With `force: true` in your Flux Kustomization, do not even try to edit the field.**
+Flux answers a refused change by deleting the policy and creating it again. The old
+Certificates and sync resources go with it, and the listeners keep a certificate that
+nothing renews until you have handed over every one of them as in step 3.
 
 ## Switch between the chart and kustomize
 
