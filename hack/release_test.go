@@ -42,6 +42,10 @@ case "$name $*" in
   "helm template "*) cat published/chart.yaml ;;
   "gh api --paginate "*) cat drafts ;;
   "gh api "*/git/tags*) echo "$name $*" >> calls; echo tagobject ;;
+  "gh release create "*)
+    echo "$name $*" >> calls
+    while [ "$1" != --notes-file ]; do shift; done
+    cp "$2" notes ;;
   *) echo "$name $*" >> calls ;;
 esac
 `
@@ -316,6 +320,22 @@ func TestReleasePublish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The notes are the section of the changelog. Its links are relative to the
+// repository, and on the page of a release they would lead nowhere.
+func TestReleaseNotes(t *testing.T) {
+	t.Parallel()
+	r := newReleases(t)(t)
+	r.put("CHANGELOG.md", "# Changelog\n\n## 1.2.3\n\nSee [the guide](docs/install.md#upgrade) and [Go](https://go.dev/x).\n\n## 1.2.2\n\nOlder.\n")
+	if out, err := r.run("publish"); err != nil {
+		t.Fatalf("publish: %v\n%s", err, out)
+	}
+	notes := r.read("notes")
+	want := "See [the guide](https://github.com/O/Repo/blob/v1.2.3/docs/install.md#upgrade) and [Go](https://go.dev/x).\n"
+	if !strings.Contains(notes, want) || strings.Contains(notes, "Older") {
+		t.Errorf("notes:\n%s\nwant only the section of this version, with\n%s", notes, want)
 	}
 }
 

@@ -152,13 +152,14 @@ publish() {
 }
 
 release_notes() {
-  changes < CHANGELOG.md
+  # Links in the changelog are relative to the repository, and a release is not in it.
+  changes < CHANGELOG.md | sed "s|](\([^):]*\))|](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/\1)|g"
   cat <<EOF
 
 ## Install or upgrade
 
 **Upgrade:** change the version to \`$VERSION\`, or \`$TAG\` where you name the Git
-tag, and nothing else. **New installation:** see the
+tag. Unless something above says otherwise, that is all. **New installation:** see the
 [guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/install.md) for Flux,
 Helm and kustomize.
 
