@@ -62,14 +62,16 @@ A certificate keeps its name in Key Vault.
 - **`certificateNamespace` can no longer be edited.** The old certificates stayed behind
   and went on feeding Key Vault, while the policy said Ready.
   [How to move them](docs/install.md#move-the-certificates-to-another-namespace).
-- The first pass adds the annotation `certsync.vileend.io/covers` to every generated
-  Certificate and sync resource. Nothing else changes, and nothing is issued or imported
-  again.
+- The first pass adds the annotation `certsync.vileend.io/covers` to every Certificate
+  and sync resource that a policy still needs. Nothing else changes, and nothing is
+  issued or imported again.
 
 **Before you go back to 0.3.0 or older**, set `orphanPolicy: Retain` in every policy that
 has `Prune`. Older versions name the certificates after their hostnames again. If
 hostnames have changed in the meantime, such a version makes a second certificate, and
-with `Prune` it deletes the one that your listener uses.
+with `Prune` it deletes the one that your listener uses. Before you set `Prune` again, in
+any version, point your listeners at the certificates that `status.applicationGateway`
+names.
 
 ## 0.3.0
 

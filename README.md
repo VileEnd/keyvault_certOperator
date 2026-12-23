@@ -229,11 +229,11 @@ Operational notes:
   `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
   renewed or synced: a listener that still uses it would one day serve an expired
   one. When its hostnames are back, it continues under the same name, as long as its
-  Secret is there. cert-manager leaves that, unless it runs with
-  `--enable-certificate-owner-ref`. `issueZoneWildcards: true` plans the wildcard of
-  every zone without discovery, but all other names still depend on it. Even in a
-  good pass, a certificate goes only once Key Vault holds the ones that are now
-  planned for its hostnames.
+  Secret is there and no other policy has taken the name in the meantime. cert-manager
+  leaves the Secret, unless it runs with `--enable-certificate-owner-ref`.
+  `issueZoneWildcards: true` plans the wildcard of every zone without discovery, but
+  all other names still depend on it. Even in a good pass, a certificate goes only
+  once Key Vault holds the ones that are now planned for its hostnames.
 - As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
   lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
@@ -400,8 +400,8 @@ reported in `status.skippedHosts` with a reason — never dropped silently.
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
 if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
 certificate is for is written on its `Certificate` and its sync resource, in the
-annotation `certsync.vileend.io/covers`. To get another name anyway, delete both, and the
-Secret as well:
+annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
+you want that, delete both, and the Secret as well:
 
 ```bash
 kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
@@ -413,7 +413,8 @@ was faster than `kubectl`. Then run it again.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new
-certificate.
+certificate. With `orphanPolicy: Prune`, the old one goes once Key Vault has the new
+one, so set `Retain` until your listeners use that.
 
 **A certificate keeps its names until it renews.** When the last route for a
 hostname disappears, the name stays on the certificate until the next renewal.
