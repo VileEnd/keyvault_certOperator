@@ -23,17 +23,30 @@ type workflow struct {
 }
 
 type job struct {
-	Needs       names             `json:"needs"`
-	If          string            `json:"if"`
-	Permissions map[string]string `json:"permissions"`
-	Outputs     map[string]string `json:"outputs"`
-	Uses        string            `json:"uses"` // another workflow, instead of steps
-	Steps       []struct {
-		Uses string            `json:"uses"`
-		Run  string            `json:"run"`
-		Env  map[string]string `json:"env"`
-	} `json:"steps"`
+	Needs           names             `json:"needs"`
+	If              string            `json:"if"`
+	ContinueOnError any               `json:"continue-on-error"`
+	Permissions     map[string]string `json:"permissions"`
+	CacheMode       string            `json:"cache-mode"`
+	Env             map[string]string `json:"env"`
+	Outputs         map[string]string `json:"outputs"`
+	Uses            string            `json:"uses"` // another workflow, instead of steps
+	With            map[string]any    `json:"with"`
+	Steps           []step            `json:"steps"`
 }
+
+type step struct {
+	If              any               `json:"if"`
+	ContinueOnError any               `json:"continue-on-error"`
+	Uses            string            `json:"uses"`
+	Run             string            `json:"run"`
+	Env             map[string]string `json:"env"`
+	With            map[string]any    `json:"with"`
+}
+
+func (s step) isCheckout() bool { return strings.HasPrefix(s.Uses, "actions/checkout@") }
+
+func (s step) keepsToken() bool { return s.isCheckout() && s.With["persist-credentials"] != false }
 
 // names is a list, which may also be written as a single name.
 type names []string
@@ -53,6 +66,10 @@ func (w workflow) permissionsOf(j job) map[string]string {
 		return j.Permissions
 	}
 	return w.Permissions
+}
+
+func mayWrite(permissions map[string]string) bool {
+	return slices.Contains(slices.Collect(maps.Values(permissions)), "write")
 }
 
 func readYAML(t *testing.T, name string, into any) {
@@ -156,8 +173,13 @@ func TestJobsHaveThePermissionsOfTheirSteps(t *testing.T) {
 					need(called.permissionsOf(inner))
 				}
 			}
-			if got := file.permissionsOf(job); !maps.Equal(got, want) {
+			got := file.permissionsOf(job)
+			if !maps.Equal(got, want) {
 				t.Errorf("%s gives the job %q the permissions %v, want %v", name, id, got, want)
+			}
+			// The token would lie in .git/config, for every program that a later step runs.
+			if mayWrite(got) && slices.ContainsFunc(job.Steps, step.keepsToken) {
+				t.Errorf("%s: the checkout in the job %q keeps a token that may write", name, id)
 			}
 		}
 	}
@@ -177,17 +199,22 @@ func TestReleaseJobsWaitForEachOther(t *testing.T) {
 	}
 
 	for id, job := range release.Jobs {
-		if slices.Contains(slices.Collect(maps.Values(job.Permissions)), "write") && !waits(id, "ci") {
+		if mayWrite(job.Permissions) && !waits(id, "ci") {
 			t.Errorf("the job %q may write, and does not wait for CI", id)
 		}
 		if job.Permissions["id-token"] == "write" && (job.Permissions["packages"] == "write" || job.Permissions["contents"] == "write") {
 			t.Errorf("the job %q can publish and sign", id)
 		}
-		// A run that finds the image signed skips "sign", and GitHub then skips every job that
-		// waits for it. This condition prevents that, and still stops after a failed job.
-		const always = "${{ !failure() && !cancelled() }}"
-		if (waits(id, "sign") || strings.Contains(job.If, "()")) && job.If != always {
-			t.Errorf("the job %q runs if %q, want %q", id, job.If, always)
+		want := ""
+		if id == "sign" {
+			want = "needs.image.outputs.unsigned == 'true'"
+		} else if waits(id, "sign") {
+			// GitHub skips every job that waits for a skipped one. This condition prevents
+			// that, and still stops after a failed job.
+			want = "${{ !failure() && !cancelled() }}"
+		}
+		if job.If != want {
+			t.Errorf("the job %q runs if %q, want %q", id, job.If, want)
 		}
 	}
 	for id, other := range map[string]string{"publish": "sign", "verify": "publish"} {
@@ -206,6 +233,49 @@ func TestReleaseJobsWaitForEachOther(t *testing.T) {
 		for _, used := range outputs.FindAllStringSubmatch(string(content), -1) {
 			if !slices.Contains(release.Jobs[id].Needs, used[1]) || release.Jobs[used[1]].Outputs[used[2]] == "" {
 				t.Errorf("the job %q uses %s, and there is no such output", id, used[0])
+			}
+		}
+	}
+}
+
+// What gets published is built from the commit that CI has tested, and from nothing else.
+// No step may be left out or fail, because the next one would go on without it.
+func TestReleasePublishesWhatCITested(t *testing.T) {
+	t.Parallel()
+
+	const commit = "${{ needs.plan.outputs.commit }}"
+	values := map[string]string{
+		"COMMIT": commit, "DIGEST": "${{ needs.image.outputs.digest }}", "GH_TOKEN": "${{ github.token }}",
+		"DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+	}
+	var release workflow
+	readYAML(t, "../.github/workflows/release.yaml", &release)
+
+	if want := map[string]string{"TAG": "${{ inputs.tag || github.ref_name }}"}; !maps.Equal(release.Env, want) {
+		t.Errorf("every job gets %v, want %v", release.Env, want)
+	}
+	if ci := release.Jobs["ci"]; ci.Uses != "./.github/workflows/ci.yaml" || ci.With["ref"] != commit {
+		t.Errorf("%s tests %v, want CI for %s", ci.Uses, ci.With["ref"], commit)
+	}
+	for id, job := range release.Jobs {
+		if job.ContinueOnError != nil || job.Env != nil {
+			t.Errorf("the job %q may fail, or gives variables to all of its steps", id)
+		}
+		if slices.Contains([]string{"package", "image", "publish"}, id) && job.CacheMode != "none" {
+			t.Errorf("the job %q takes files that another run left in a cache", id)
+		}
+		for _, step := range job.Steps {
+			what := id + ": " + step.Uses + step.Run
+			if step.If != nil || step.ContinueOnError != nil {
+				t.Errorf("%s: may be left out or fail", what)
+			}
+			if id != "plan" && step.isCheckout() && step.With["ref"] != commit {
+				t.Errorf("%s: takes %v, want %s", what, step.With["ref"], commit)
+			}
+			for name, value := range step.Env {
+				if value != values[name] || !strings.HasPrefix(step.Run, "hack/release.sh ") {
+					t.Errorf("%s: gets %s = %q, want %q, and only for release.sh", what, name, value, values[name])
+				}
 			}
 		}
 	}

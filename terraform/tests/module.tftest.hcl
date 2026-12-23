@@ -212,3 +212,36 @@ run "import_only_role_is_assigned" {
     error_message = "The operator gets another role than the narrow one."
   }
 }
+
+# A value of its own for everything. Otherwise nobody notices a fixed text in the module,
+# or one name in the place of another.
+run "every_value_is_used" {
+  command = plan
+  variables {
+    resource_group_name  = "identities"
+    location             = "swedencentral"
+    key_vault_id         = "/subscriptions/aaaaaaaa-0000-0000-0000-000000000000/resourceGroups/vaults/providers/Microsoft.KeyVault/vaults/Other-Vault"
+    identity_name        = "certs"
+    namespace            = "platform"
+    service_account_name = "importer"
+    use_import_only_role = true
+
+    application_gateway_principal_id = "bbbbbbbb-0000-0000-0000-000000000000"
+  }
+
+  assert {
+    condition = (
+      data.azurerm_key_vault.target.name == "Other-Vault" &&
+      data.azurerm_key_vault.target.resource_group_name == "vaults" &&
+      azurerm_user_assigned_identity.operator.name == "certs" &&
+      azurerm_user_assigned_identity.operator.resource_group_name == "identities" &&
+      azurerm_user_assigned_identity.operator.location == "swedencentral" &&
+      azurerm_federated_identity_credential.operator.name == "certs-platform" &&
+      azurerm_federated_identity_credential.operator.subject == "system:serviceaccount:platform:importer" &&
+      azurerm_role_definition.importer[0].scope == var.key_vault_id &&
+      azurerm_role_assignment.operator.scope == var.key_vault_id &&
+      azurerm_role_assignment.application_gateway[0].scope == var.key_vault_id
+    )
+    error_message = "The module does not use a value that it was given."
+  }
+}
