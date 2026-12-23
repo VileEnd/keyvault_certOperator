@@ -99,6 +99,14 @@ from is what let the chart fall behind the operator once already.
   - create
 {{- end }}
 
+{{/* What a scraper needs to read the metrics endpoint. */}}
+{{- define "keyvault-certoperator.metricsReaderRules" -}}
+- nonResourceURLs:
+  - /metrics
+  verbs:
+  - get
+{{- end }}
+
 {{/* Namespaced, and only granted when leader election is turned on. */}}
 {{- define "keyvault-certoperator.leaderElectionRules" -}}
 - apiGroups:

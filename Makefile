@@ -34,7 +34,8 @@ CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
 # Everything the chart renders only on request.
 CHART_LINT_ALL := --set metrics.enabled=true --set metrics.service.create=true \
 	--set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
-	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}'
+	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}' \
+	--set logging.level=debug
 # Terraform is no longer present on the GitHub runner image, so CI installs it
 # the same way a developer machine does.
 TERRAFORM_VERSION ?= 1.14.3
@@ -295,6 +296,8 @@ helm-lint: helm helm3 ## Lint the chart with and without its options, and compar
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
+	# Without -count=1, Go answers from its cache when only the chart has changed.
+	HELM=$(HELM) HELM3=$(HELM3) go test -count=1 -run '^TestChart' ./hack
 
 # "spec" is the last part of a PrometheusRule, and all that Prometheus gets to read.
 .PHONY: check-alerts

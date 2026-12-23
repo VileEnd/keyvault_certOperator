@@ -1,0 +1,232 @@
+package hack_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
+)
+
+const chart = "../charts/keyvault-certoperator"
+
+// Turns on everything that has to do with the metrics.
+var monitoring = []string{
+	"metrics.enabled=true", "metrics.service.create=true",
+	"metrics.serviceMonitor.enabled=true", "metrics.prometheusRule.enabled=true",
+}
+
+// withEachHelm runs a test with both versions of Helm that the chart works with.
+// "make helm-lint" installs them and says where they are.
+func withEachHelm(t *testing.T, test func(t *testing.T, helm string)) {
+	t.Helper()
+	for _, name := range []string{"HELM", "HELM3"} {
+		t.Run(name, func(t *testing.T) {
+			helm := os.Getenv(name)
+			if helm == "" {
+				t.Skip("this needs Helm, run it with: make helm-lint")
+			}
+			t.Parallel()
+			test(t, helm)
+		})
+	}
+}
+
+// render returns what Helm makes of a chart with these settings.
+func render(t *testing.T, helm, chart string, settings ...string) string {
+	t.Helper()
+	args := []string{"template", "ci", chart, "--set", "azure.clientId=any"}
+	for _, setting := range settings {
+		args = append(args, "--set", setting)
+	}
+	var stderr strings.Builder
+	cmd := exec.Command(helm, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("helm template with %q: %v\n%s", settings, err, stderr.String())
+	}
+	return string(out)
+}
+
+// missing returns the lines of one output that another one does not have.
+func missing(one, other string) []string {
+	have := map[string]int{}
+	for line := range strings.Lines(other) {
+		have[line]++
+	}
+	var lines []string
+	for line := range strings.Lines(one) {
+		if have[line]--; have[line] < 0 && strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
+}
+
+func expectChange(t *testing.T, before, after string, removed, added []string) {
+	t.Helper()
+	if got := missing(before, after); !slices.Equal(got, removed) {
+		t.Errorf("removed %q, want %q", got, removed)
+	}
+	if got := missing(after, before); !slices.Equal(got, added) {
+		t.Errorf("added %q, want %q", got, added)
+	}
+}
+
+// document holds what the tests look at in a rendered object.
+type document struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+	Rules   []rbacv1.PolicyRule `json:"rules"`
+	RoleRef rbacv1.RoleRef      `json:"roleRef"`
+	Spec    struct {
+		Template corev1.PodTemplateSpec `json:"template"`
+	} `json:"spec"`
+}
+
+func documents(t *testing.T, manifest string) []document {
+	t.Helper()
+	var docs []document
+	for _, text := range regexp.MustCompile(`(?m)^---$`).Split(manifest, -1) {
+		var doc document
+		if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+			t.Fatalf("%v in\n%s", err, text)
+		}
+		if doc.Kind != "" {
+			docs = append(docs, doc)
+		}
+	}
+	return docs
+}
+
+// Somebody who pins image.tag gets the new chart with the old program, which stops at a
+// flag that it does not know. So a new flag comes only with a value that asks for it.
+func TestChartDefaults(t *testing.T) {
+	want := []string{
+		"ServiceAccount ci-keyvault-certoperator",
+		"CustomResourceDefinition keyvaultcertificatesyncs.certsync.vileend.io",
+		"CustomResourceDefinition wildcardcertificatepolicies.certsync.vileend.io",
+		"ClusterRole ci-keyvault-certoperator",
+		"ClusterRoleBinding ci-keyvault-certoperator",
+		"Role ci-keyvault-certoperator-leader-election",
+		"RoleBinding ci-keyvault-certoperator-leader-election",
+		"Deployment ci-keyvault-certoperator",
+		"--health-probe-bind-address=:8081",
+		"--azure-credential=workload-identity",
+		"--azure-cloud=AzurePublicCloud",
+		"--vault-ownership=adopt-untagged",
+		"--leader-elect",
+		"--metrics-bind-address=0",
+	}
+
+	withEachHelm(t, func(t *testing.T, helm string) {
+		var objects, flags []string
+		for _, doc := range documents(t, render(t, helm, chart)) {
+			objects = append(objects, doc.Kind+" "+doc.Metadata.Name)
+			for _, container := range doc.Spec.Template.Spec.Containers {
+				flags = append(flags, container.Args...)
+			}
+		}
+		if got := append(objects, flags...); !reflect.DeepEqual(got, want) {
+			t.Errorf("the chart renders\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+func TestChartOptions(t *testing.T) {
+	tests := []struct {
+		name           string
+		base, option   []string
+		removed, added []string
+	}{
+		{
+			name:   "log level",
+			option: []string{"logging.level=debug"},
+			added:  []string{"- --zap-log-level=debug"},
+		},
+		{
+			name:    "API group of the ServiceMonitor",
+			base:    monitoring,
+			option:  []string{"metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1"},
+			removed: []string{"apiVersion: monitoring.coreos.com/v1"},
+			added:   []string{"apiVersion: azmonitoring.coreos.com/v1"},
+		},
+		{
+			name: "credentials of the ServiceMonitor",
+			base: monitoring,
+			option: []string{
+				"metrics.serviceMonitor.authorization.credentials.name=scraper",
+				"metrics.serviceMonitor.authorization.credentials.key=token",
+			},
+			removed: []string{"bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token"},
+			added:   []string{"authorization:", "credentials:", "key: token", "name: scraper"},
+		},
+		// Helm removes a value that is set to null. It is the same as turned off.
+		{name: "without metrics", option: []string{"metrics=null"}},
+		{name: "without metrics.service", base: []string{"metrics.enabled=true"}, option: []string{"metrics.service=null"}},
+		{name: "without metrics.serviceMonitor", base: []string{"metrics.enabled=true"}, option: []string{"metrics.serviceMonitor=null"}},
+		{name: "without metrics.prometheusRule", base: []string{"metrics.enabled=true"}, option: []string{"metrics.prometheusRule=null"}},
+		{name: "without logging", option: []string{"logging=null"}},
+	}
+
+	withEachHelm(t, func(t *testing.T, helm string) {
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				before := render(t, helm, chart, tc.base...)
+				after := render(t, helm, chart, slices.Concat(tc.base, tc.option)...)
+				expectChange(t, before, after, tc.removed, tc.added)
+			})
+		}
+	})
+}
+
+// With "helm upgrade --reuse-values", and with preserveValues in Flux, a value that is
+// new in this chart is missing.
+func TestChartWithTheValuesOfAnOldRelease(t *testing.T) {
+	withEachHelm(t, func(t *testing.T, helm string) {
+		old := t.TempDir()
+		if err := os.CopyFS(old, os.DirFS(chart)); err != nil {
+			t.Fatal(err)
+		}
+		values, err := os.ReadFile("testdata/values-v0.1.3.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(old, "values.yaml"), values, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		expectChange(t, render(t, helm, chart, monitoring...), render(t, helm, old, monitoring...), nil, nil)
+	})
+}
+
+// Whoever scrapes the metrics needs this role. The chart does not know who that is, so
+// it must not give the role to anybody.
+func TestChartRoleForTheMetrics(t *testing.T) {
+	const name = "ci-keyvault-certoperator-metrics-reader"
+	want := []rbacv1.PolicyRule{{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}}
+
+	withEachHelm(t, func(t *testing.T, helm string) {
+		var rules []rbacv1.PolicyRule
+		for _, doc := range documents(t, render(t, helm, chart, "metrics.enabled=true")) {
+			if doc.Kind == "ClusterRole" && doc.Metadata.Name == name {
+				rules = doc.Rules
+			}
+			if doc.RoleRef.Name == name {
+				t.Errorf("%s %s binds the role", doc.Kind, doc.Metadata.Name)
+			}
+		}
+		if !reflect.DeepEqual(rules, want) {
+			t.Errorf("the role %s has the rules %v, want %v", name, rules, want)
+		}
+	})
+}
