@@ -38,7 +38,7 @@ data "azurerm_key_vault" "this" {
 }
 
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.1"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -60,7 +60,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.5.0"
+  version    = "0.5.1"
 
   values = [module.certoperator_identity.helm_values_yaml]
 }
