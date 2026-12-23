@@ -406,6 +406,23 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	}
 }
 
+// Whoever reads the reason has to raise maxCertificates. The certificate that is full
+// is not planned at all.
+func TestBuildPlanBlamesTheLimitThatApplies(t *testing.T) {
+	t.Parallel()
+	got := plan(t, domain.PlanInput{
+		Zones: []string{"x.com", "y.com"}, Hosts: []string{"app.new.x.com", "app.y.com"}, MaxCertificates: 1,
+		Existing: []domain.ExistingCertificate{
+			covering("zone:x.com", served("wildcard-x-com", wildcards(domain.MaxDNSNamesPerCertificate, "x.com")...)),
+			covering("zone:y.com", required(served("wildcard-y-com", "*.y.com"))),
+		},
+	})
+	want := []domain.SkippedHost{{Host: "*.new.x.com", Reason: domain.ReasonMaxCertificates}}
+	if !slices.Equal(got.Skipped, want) {
+		t.Errorf("skipped = %v, want %v", got.Skipped, want)
+	}
+}
+
 func TestBuildPlanCapStillFillsFromNothing(t *testing.T) {
 	t.Parallel()
 	// With nothing issued the cap has no existing certificate to protect, so it

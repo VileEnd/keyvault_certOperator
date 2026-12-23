@@ -277,6 +277,14 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
 
+	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
+	for _, cert := range overflow {
+		for _, name := range cert.DNSNames {
+			delete(required[cert.Zone], name)
+			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxCertificates})
+		}
+	}
+
 	for i := range certs {
 		cert := &certs[i]
 		if have, ok := existing[cert.Name]; ok {
@@ -295,13 +303,6 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	for _, names := range required {
 		for name := range names {
 			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
-		}
-	}
-
-	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
-	for _, cert := range overflow {
-		for _, name := range cert.DNSNames {
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxCertificates})
 		}
 	}
 
