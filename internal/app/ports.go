@@ -54,7 +54,7 @@ func (r VaultRef) SecretIdentifier() string {
 func (r VaultRef) HandOverCommand(to SecretRef) string {
 	id := r.objectID("certificates")
 	for _, value := range []string{id, to.Namespace, to.Name} {
-		if !plainWord.MatchString(value) {
+		if !IsPlainWord(value) {
 			return ""
 		}
 	}
@@ -66,8 +66,11 @@ func (r VaultRef) objectID(collection string) string {
 	return strings.TrimSuffix(r.VaultURL, "/") + "/" + collection + "/" + r.CertificateName
 }
 
-// plainWord is text that every shell takes as it is.
 var plainWord = regexp.MustCompile(`^[a-zA-Z0-9:/._-]+$`)
+
+// IsPlainWord reports whether every shell takes the text as it is. Nothing else that
+// somebody else wrote may stand in a message that names a command to run.
+func IsPlainWord(text string) bool { return plainWord.MatchString(text) }
 
 // Key Vault tags stamped on every certificate this operator imports.
 const (
@@ -150,7 +153,8 @@ type HostSource interface {
 
 // CertificateInventory knows the certificates that exist already.
 type CertificateInventory interface {
-	// Existing returns the certificates this policy has generated.
+	// Existing returns the certificates this policy has generated, also those of which
+	// only the Secret is left.
 	Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error)
 }
 

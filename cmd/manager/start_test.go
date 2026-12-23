@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,10 +18,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/yaml"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
@@ -43,8 +46,16 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	certManager, err := testutil.ModuleDir("github.com/cert-manager/cert-manager")
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{"../../config/crd/bases", filepath.Join(gatewayAPI, "config", "crd", "standard")},
+		CRDDirectoryPaths: []string{
+			"../../config/crd/bases",
+			filepath.Join(gatewayAPI, "config", "crd", "standard"),
+			filepath.Join(certManager, "deploy", "crds", "cert-manager.io_certificates.yaml"),
+		},
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
 	}
@@ -116,10 +127,11 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		}
 		return rules
 	}
-	// newPod starts an operator that has every permission but the one on without. It
-	// looks for Secrets in secretNamespaces, and it may read them in the first one.
-	newPod := func(without string, secretNamespaces ...string) pod {
+	// newPod starts an operator that has every permission but the one on without. If
+	// opts names namespaces for Secrets, it may read them in the first one.
+	newPod := func(without string, opts options) pod {
 		t.Helper()
+		secretNamespaces := splitNamespaces(opts.secretNamespaces)
 		user := strings.Join(append([]string{"without", without}, secretNamespaces...), "-")
 		subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
 		create(&rbacv1.ClusterRole{
@@ -149,13 +161,10 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		opts := options{
-			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
-			credentialMode:   string(azure.CredentialWorkloadIdentity),
-			vaultOwnership:   string(domain.OwnershipAdoptUntagged),
-			azureCloud:       string(azure.CloudPublic),
-			secretNamespaces: strings.Join(secretNamespaces, ","),
-		}
+		opts.metricsAddr, opts.probeAddr, opts.leaderElection = "0", freeAddress(t), true
+		opts.credentialMode = string(azure.CredentialWorkloadIdentity)
+		opts.vaultOwnership = string(domain.OwnershipAdoptUntagged)
+		opts.azureCloud = string(azure.CloudPublic)
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
 		managerOpts.Controller.SkipNameValidation = new(true) // several operators in one process
@@ -177,21 +186,33 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 		return p
 	}
 
-	// The complete one starts last, so the others had more time than it needed.
 	// Syncs are not in the list: an index needs them, so without them the start
 	// never ends, and such an operator cannot be stopped inside a test.
 	incomplete := map[string]pod{}
-	for _, kind := range []string{"secrets", "wildcardcertificatepolicies", "ingresses", "gateways", "httproutes"} {
-		incomplete[kind] = newPod(kind)
+	for _, kind := range []string{
+		"secrets", "wildcardcertificatepolicies", "certificates", "namespaces", "ingresses", "gateways", "httproutes",
+	} {
+		incomplete[kind] = newPod(kind, options{})
 	}
-	incomplete["Secrets in every namespace it looks in"] = newPod("secrets", "shop", "blog")
-	limited := newPod("secrets", "shop")
-	complete := newPod("nothing")
+	incomplete["Secrets in every namespace it looks in"] = newPod("secrets", options{secretNamespaces: "shop,blog"})
+	limited := newPod("secrets", options{secretNamespaces: "shop"})
+	complete := newPod("nothing", options{})
 	eventually(t, func() error { return errors.Join(limited.ready(), complete.ready()) })
-	for kind, p := range incomplete {
-		if p.ready() == nil {
-			t.Errorf("ready although it may not read %s", kind)
+	// The others get more time than these needed. Each question opens another watch,
+	// and the answer takes half a second.
+	for range 15 {
+		var asked sync.WaitGroup
+		for kind, p := range incomplete {
+			asked.Go(func() {
+				if p.ready() == nil {
+					t.Errorf("ready although it may not read %s", kind)
+				}
+			})
 		}
+		asked.Wait()
+		time.Sleep(200 * time.Millisecond)
+	}
+	for _, p := range incomplete {
 		p.stop()
 	}
 
@@ -243,6 +264,42 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
 	}
+
+	newPod("another-namespace", options{watchNamespaces: namespace})
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones: []string{"x.com"}, MaxCertificates: 1, CertificateNamespace: "kube-system",
+			IssuerRef: v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	create(policy)
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+			return err
+		}
+		ready := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionReady)
+		if ready == nil || !strings.Contains(ready.Message, domain.ErrNamespaceNotWatched.Error()) {
+			return fmt.Errorf("Ready = %+v, want it to say that nobody watches kube-system", ready)
+		}
+		return nil
+	})
+	// The alert CertSyncOperatorDown looks for this metric with this name.
+	eventually(t, func() error {
+		families, err := metrics.Registry.Gather()
+		if err != nil {
+			return err
+		}
+		for _, family := range families {
+			for _, metric := range family.GetMetric() {
+				if family.GetName() == "controller_runtime_max_concurrent_reconciles" &&
+					metric.GetLabel()[0].GetValue() == "keyvaultcertificatesync" && metric.GetGauge().GetValue() > 0 {
+					return nil
+				}
+			}
+		}
+		return errors.New("the sync controller does not run under this name")
+	})
 }
 
 // pod is an operator that runs inside this test.

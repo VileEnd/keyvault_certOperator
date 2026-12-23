@@ -154,7 +154,7 @@ func TestPlanReportsOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	if want := []domain.Orphan{{Name: "wildcard-y-com", Removable: true}}; !slices.Equal(state.Orphans, want) {
+	if want := []domain.Orphan{{Name: "wildcard-y-com", Removable: true, ZoneGone: true}}; !slices.Equal(state.Orphans, want) {
 		t.Errorf("orphans = %+v, want %+v", state.Orphans, want)
 	}
 }

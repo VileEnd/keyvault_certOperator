@@ -43,9 +43,9 @@ const MaxListenerHostnames = 5
 type CertificateRequest struct {
 	// Name is the Key Vault certificate name and the cert-manager Certificate name.
 	Name string
-	// Covers says what the certificate is for: "zone:x.com" or "name:*.x.com",
-	// depending on the grouping. It stays as it is when the DNS names change, so it
-	// finds the certificate again.
+	// Covers says what the certificate is for: "zone:x.com" or "name:x.com", depending
+	// on the grouping. It stays as it is when the DNS names change, so it finds the
+	// certificate again.
 	Covers string
 	// Zone is the allowlisted zone this certificate was planned under.
 	Zone string
@@ -200,10 +200,10 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	requested, issued := map[string]struct{}{}, map[string]struct{}{}
 	for _, cert := range in.Existing {
 		existing[cert.Name] = cert
-		for _, name := range normalized(cert.DNSNames) {
+		for _, name := range cert.names() {
 			requested[name] = struct{}{}
 		}
-		for _, name := range normalized(cert.Issued) {
+		for _, name := range cert.inUse() {
 			issued[name] = struct{}{}
 		}
 	}
@@ -272,7 +272,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	nameCertificates(certs, in.Existing, zones)
+	nameCertificates(certs, in.Existing, zones, grouping)
 
 	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
 	for _, cert := range overflow {
@@ -288,7 +288,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 
 	plan.Certificates = certs
-	plan.Orphans = findOrphans(certs, in.Existing, routed)
+	plan.Orphans = findOrphans(certs, in.Existing, zones, routed)
 	sortSkipped(plan.Skipped)
 	return plan, nil
 }
@@ -402,7 +402,7 @@ func group(required map[string]map[string]struct{}, grouping Grouping) ([]Certif
 		names := sortedKeys(required[zone])
 		switch grouping {
 		case GroupingPerZone:
-			cert, err := newRequest(zone, "zone:"+zone, perZoneNameSeed(zone, names), names)
+			cert, err := newRequest(zone, grouping, perZoneNameSeed(zone, names), names)
 			if err != nil {
 				return nil, err
 			}
@@ -419,14 +419,14 @@ func group(required map[string]map[string]struct{}, grouping Grouping) ([]Certif
 						apexes = remove(apexes, apex)
 					}
 				}
-				cert, err := newRequest(zone, "name:"+wildcard, wildcard, members)
+				cert, err := newRequest(zone, grouping, wildcard, members)
 				if err != nil {
 					return nil, err
 				}
 				certs = append(certs, cert)
 			}
 			for _, apex := range apexes {
-				cert, err := newRequest(zone, "name:"+apex, apex, []string{apex})
+				cert, err := newRequest(zone, grouping, apex, []string{apex})
 				if err != nil {
 					return nil, err
 				}
@@ -456,14 +456,16 @@ func perZoneNameSeed(zone string, names []string) string {
 	return PrimaryDNSName(names)
 }
 
-func newRequest(zone, covers, nameSeed string, dnsNames []string) (CertificateRequest, error) {
+func newRequest(zone string, grouping Grouping, nameSeed string, dnsNames []string) (CertificateRequest, error) {
 	name, err := DeriveVaultCertificateName(nameSeed)
 	if err != nil {
 		return CertificateRequest{}, err
 	}
 	sorted := append([]string(nil), dnsNames...)
 	sort.Strings(sorted)
-	return CertificateRequest{Name: name, Zone: zone, Covers: covers, DNSNames: sorted}, nil
+	return CertificateRequest{
+		Name: name, Zone: zone, Covers: purpose(nameSeed, []string{zone}, grouping), DNSNames: sorted,
+	}, nil
 }
 
 // applyLimit enforces MaxCertificates. Certificates that a listener may use come

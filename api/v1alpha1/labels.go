@@ -18,8 +18,8 @@ const (
 	LabelCertificate = "certsync.vileend.io/certificate"
 
 	// AnnotationCovers records what a generated certificate is for: "zone:x.com" or
-	// "name:*.x.com". The policy finds it again by this when its hostnames change, so
-	// it keeps its name, which is what a listener refers to.
+	// "name:x.com". The policy finds it again by this when its hostnames change, so it
+	// keeps its name, which is what a listener refers to.
 	AnnotationCovers = "certsync.vileend.io/covers"
 
 	// FinalizerName is what versions before 0.2.0 set on their resources. The

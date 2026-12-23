@@ -1,6 +1,6 @@
-{{- if (.Values.metrics).enabled }}
+{{- if and (.Values.metrics).enabled (.Values.metrics.readerRole).create }}
 # What a scraper needs to read the metrics. The chart cannot know which one that is,
-# so it binds this role to nobody. The comment on "metrics" in values.yaml says how.
+# so it binds this role to nobody. The comment on "readerRole" in values.yaml says how.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

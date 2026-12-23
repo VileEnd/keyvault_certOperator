@@ -85,7 +85,8 @@ variable "use_import_only_role" {
 
     It is off by default, because switching replaces the role assignment. Key
     Vault then refuses the operator for a few minutes, and the operator tries
-    again until the new role works.
+    again until the new role works. On an existing installation, create the role
+    first: "Which role" in the README of this module says how.
   EOT
   type        = bool
   default     = false

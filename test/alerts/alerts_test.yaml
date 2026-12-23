@@ -376,6 +376,28 @@ tests:
     - {labels: '{alertname="CertSyncHostsNotCovered"}', value: 1}
     - {labels: '{alertname="CertSyncCertificateExpiringSoon"}', value: 1}
 
+# Every pod that is scraped can put any text into a label, and people paste the commands
+# in an alert into a shell.
+- name: a label cannot bring a command of its own
+  interval: 1m
+  input_series:
+  - series: certsync_not_ready_since_timestamp_seconds{exported_namespace="$(id)",kind="KeyVaultCertificateSync",name="--x; id"}
+    values: -20000x5
+  alert_rule_test:
+  - alertname: CertSyncNotReady
+    eval_time: 5m
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        exported_namespace: $(id)
+        kind: KeyVaultCertificateSync
+        name: --x; id
+      exp_annotations:
+        summary: __id_/_-x__id has not been ready for 5h 38m 20s
+        description: >-
+          Its certificate in Key Vault is missing, disabled or not kept up to date. The Ready condition says why:
+          kubectl describe keyvaultcertificatesync -n __id_ _-x__id
+
 - name: an operator does not count as down because of its job name
   interval: 1m
   input_series:

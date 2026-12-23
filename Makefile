@@ -34,6 +34,7 @@ CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
 # Everything the chart renders only on request.
 CHART_LINT_ALL := --set metrics.enabled=true --set metrics.service.create=true \
 	--set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
+	--set metrics.readerRole.create=true \
 	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}' \
 	--set 'secretNamespaces={cert-system}' --set logging.level=debug
 # Terraform is no longer present on the GitHub runner image, so CI installs it

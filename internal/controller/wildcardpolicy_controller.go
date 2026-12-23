@@ -223,7 +223,7 @@ func (r *WildcardCertificatePolicyReconciler) fail(
 func (r *WildcardCertificatePolicyReconciler) plan(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy,
 ) (app.DesiredState, error) {
-	vaultURL, err := azure.VaultURL(vaultTarget(policy.Spec.KeyVault), vaultCloud(policy.Spec.KeyVault, r.Cloud))
+	vaultURL, err := azure.ResourceVaultURL(vaultTarget(policy.Spec.KeyVault), vaultCloud(policy.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.DesiredState{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)
 	}
@@ -401,7 +401,7 @@ func listErrors(errs []error) string {
 // when it can be trusted. While it cannot, nothing is taken away because of it:
 // no certificate, no name on one, and no listener from the list in status.
 //
-// Both cases refuse rather than trying to tell apart states that genuinely look
+// All cases refuse rather than trying to tell apart states that genuinely look
 // identical from inside the operator.
 func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState,
@@ -412,9 +412,19 @@ func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	// and one of them costs every issued certificate.
 	if len(state.Certificates) == 0 && len(state.Orphans) > 0 {
 		return "the discovery pass planned no certificates at all, which cannot be told apart " +
-			"from a misconfiguration; set issueZoneWildcards to make the plan independent of discovery"
+			"from a misconfiguration; set issueZoneWildcards to plan the wildcard of every zone without discovery"
+	}
+	// The same, but with issueZoneWildcards, which plans no other name.
+	if len(state.DiscoveredHosts) == 0 && missesNames(state) {
+		return "the discovery pass found no hostnames at all, which cannot be told apart from a misconfiguration"
 	}
 	return r.missingSource(policy)
+}
+
+// missesNames reports whether the plan lacks a name that a hostname could bring back.
+func missesNames(state app.DesiredState) bool {
+	return slices.ContainsFunc(state.Orphans, func(orphan domain.Orphan) bool { return !orphan.ZoneGone }) ||
+		slices.ContainsFunc(state.Certificates, func(cert app.DesiredCertificate) bool { return len(cert.KeptNames) > 0 })
 }
 
 // missingSource names a source the policy asked for but which the operator could
@@ -449,7 +459,7 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 		setTrue(&policy.Status.Conditions, v1alpha1.ConditionDiscovered, ReasonSynced, found(state), policy.Generation)
 	} else {
 		setFalse(&policy.Status.Conditions, v1alpha1.ConditionDiscovered, ReasonDiscoveryIncomplete,
-			found(state)+"; "+doubt+". The certificates and listeners listed in this status stay as they were",
+			found(state)+"; "+doubt+". Until that is solved, nothing that is in Key Vault leaves the lists in this status",
 			policy.Generation)
 	}
 
@@ -457,18 +467,7 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 	policy.Status.RequiredCertificateCount = int32(len(required))
 	policy.Status.RequiredCertificates = truncate(required, maxReportedCertificates)
 
-	// A certificate may carry more names than one listener can serve, so they are
-	// split here into sets that can actually be configured.
-	var listeners []v1alpha1.ListenerGuidance
-	for _, cert := range required {
-		for _, group := range domain.SplitListenerHostnames(cert.DNSNames) {
-			listeners = append(listeners, v1alpha1.ListenerGuidance{
-				Hostnames:        group,
-				KeyVaultSecretID: cert.SecretIdentifier,
-			})
-		}
-	}
-
+	listeners := listenersFor(required, policy.Status.ApplicationGateway)
 	// Emitted as data for Terraform or the CLI to apply. The operator holds no
 	// ARM permissions and never writes gateway configuration itself.
 	policy.Status.ApplicationGateway = &v1alpha1.ApplicationGatewayGuidance{
@@ -534,6 +533,49 @@ func requiredCertificates(
 		slices.SortStableFunc(required, func(a, b v1alpha1.PlannedCertificate) int { return strings.Compare(a.Name, b.Name) })
 	}
 	return required
+}
+
+// listenersFor says which listeners serve the certificates. before is what the last
+// pass said.
+//
+// Application Gateway takes each hostname once. While discovery is in doubt, two
+// certificates can have the same one: the old certificate stays in the list, and a new
+// one is planned. Then the listener stays where it is.
+func listenersFor(
+	required []v1alpha1.PlannedCertificate, before *v1alpha1.ApplicationGatewayGuidance,
+) []v1alpha1.ListenerGuidance {
+	inUse := map[string]string{}
+	if before != nil {
+		for _, listener := range before.Listeners {
+			for _, name := range listener.Hostnames {
+				inUse[name] = listener.KeyVaultSecretID
+			}
+		}
+	}
+	serves := map[string]string{}
+	for _, cert := range required {
+		for _, name := range cert.DNSNames {
+			if _, taken := serves[name]; !taken || inUse[name] == cert.SecretIdentifier {
+				serves[name] = cert.SecretIdentifier
+			}
+		}
+	}
+
+	var listeners []v1alpha1.ListenerGuidance
+	for _, cert := range required {
+		var names []string
+		for _, name := range cert.DNSNames {
+			if serves[name] == cert.SecretIdentifier {
+				names = append(names, name)
+			}
+		}
+		// A certificate may carry more names than one listener can serve, so they are
+		// split here into sets that can actually be configured.
+		for _, group := range domain.SplitListenerHostnames(names) {
+			listeners = append(listeners, v1alpha1.ListenerGuidance{Hostnames: group, KeyVaultSecretID: cert.SecretIdentifier})
+		}
+	}
+	return listeners
 }
 
 func (r *WildcardCertificatePolicyReconciler) updateStatus(

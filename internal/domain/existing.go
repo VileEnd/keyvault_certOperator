@@ -24,23 +24,42 @@ type ExistingCertificate struct {
 	// Issued are the names on the certificate in Key Vault. A listener may be
 	// serving any of them.
 	Issued []string
-	// RenewalTime is when the certificate is next issued on its own. Zero means
-	// that it is not known.
+	// InSecret are the names on the certificate in its Secret. They tell what is in Key
+	// Vault if the sync resource does not.
+	InSecret []string
+	// Gone means that it was pruned, or that somebody deleted it. Its Secret and the
+	// certificate in Key Vault are left, and a listener may go on using that.
+	Gone bool
+	// RenewalTime is since when, or from when on, the certificate has to be issued
+	// again. Zero means that it is not known.
 	RenewalTime time.Time
 	// IssuingSince is when the running issuance began. Zero means none is running.
 	IssuingSince time.Time
+	// NotAfter is when the certificate expires. Zero means that it is not known.
+	NotAfter time.Time
 	// Failed means that the last issuance failed and that the certificate asks
 	// for something it does not have yet.
 	Failed bool
+	// RenewalFailed means that the last issuance failed, also if the certificate is
+	// still good.
+	RenewalFailed bool
 }
 
 // names returns the DNS names that the certificate is meant to have, or the ones it
 // has if its Certificate is gone.
 func (c ExistingCertificate) names() []string {
 	if len(c.DNSNames) == 0 {
-		return normalized(c.Issued)
+		return c.inUse()
 	}
 	return normalized(c.DNSNames)
+}
+
+// inUse returns the DNS names that a listener may be serving.
+func (c ExistingCertificate) inUse() []string {
+	if len(c.Issued) == 0 {
+		return normalized(c.InSecret)
+	}
+	return normalized(c.Issued)
 }
 
 // Orphan is an existing certificate that is not planned any more.
@@ -50,6 +69,9 @@ type Orphan struct {
 	// routed is in Key Vault on the certificate now planned for that name. A
 	// certificate without any routed name is removable as well.
 	Removable bool
+	// ZoneGone means that the zones allow none of its names any more, so it is not
+	// for a lack of hostnames that it is no longer planned.
+	ZoneGone bool
 }
 
 // nameChangeWindow is how long before its renewal a certificate may lose a name,
@@ -66,12 +88,27 @@ func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
 	case c.Failed:
 		return true
 	case !c.IssuingSince.IsZero():
-		return now.Sub(c.IssuingSince) > nameChangeWindow
+		return c.stuck(now)
 	case c.RenewalTime.IsZero():
 		return false
 	default:
 		return now.Add(nameChangeWindow).After(c.RenewalTime)
 	}
+}
+
+// stuck reports whether an issuance has been running for too long.
+func (c ExistingCertificate) stuck(now time.Time) bool {
+	return !c.IssuingSince.IsZero() && now.Sub(c.IssuingSince) > nameChangeWindow
+}
+
+// runsOut reports whether the certificate cannot be renewed, and half of the time
+// that was left for it is over. One that nobody has tried to renew is fine: the
+// cluster may have been switched off.
+func (c ExistingCertificate) runsOut(now time.Time) bool {
+	if !c.RenewalFailed && !c.stuck(now) || c.RenewalTime.IsZero() || c.NotAfter.IsZero() {
+		return false
+	}
+	return now.After(c.RenewalTime.Add(c.NotAfter.Sub(c.RenewalTime) / 2))
 }
 
 // keptNames returns what a certificate goes on carrying beyond the names it is
@@ -84,13 +121,19 @@ func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
 // moment that mayLoseNames picks. A pass that may have missed routes takes
 // nothing away. Whatever the zones no longer allow, and whatever never got into
 // Key Vault, leaves at once.
+//
+// All of that ends when the certificate runs out, because one of these names may be
+// the reason. Without a renewal, the listener loses every name.
 func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
-	issued := normalized(have.Issued)
+	if have.runsOut(in.Now) {
+		return nil
+	}
+	inUse := have.inUse()
 	mayLose := in.DiscoveryComplete && have.mayLoseNames(in.Now)
 
 	var kept, unrouted []string
-	for _, name := range normalized(have.DNSNames) {
-		if slices.Contains(planned, name) || !slices.Contains(issued, name) {
+	for _, name := range have.names() {
+		if slices.Contains(planned, name) || !slices.Contains(inUse, name) {
 			continue
 		}
 		if _, allowed := longestMatchingZone(name, zones); !allowed {
@@ -111,7 +154,7 @@ func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones 
 }
 
 // findOrphans lists the existing certificates that are not planned any more.
-func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, routed map[string]struct{}) []Orphan {
+func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zones []string, routed map[string]struct{}) []Orphan {
 	planned := make(map[string][]string, len(certs))
 	for _, cert := range certs {
 		planned[cert.Name] = cert.DNSNames
@@ -130,14 +173,17 @@ func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, rou
 
 	var orphans []Orphan
 	for _, have := range existing {
-		if _, ok := planned[have.Name]; ok {
+		if _, ok := planned[have.Name]; ok || have.Gone {
 			continue
 		}
-		orphan := Orphan{Name: have.Name, Removable: true}
+		orphan := Orphan{Name: have.Name, Removable: true, ZoneGone: true}
 		for _, name := range normalized(append(slices.Clone(have.DNSNames), have.Issued...)) {
 			_, isRouted := routed[name]
 			if _, isServed := served[name]; isRouted && !isServed {
 				orphan.Removable = false
+			}
+			if _, allowed := longestMatchingZone(name, zones); allowed {
+				orphan.ZoneGone = false
 			}
 		}
 		orphans = append(orphans, orphan)

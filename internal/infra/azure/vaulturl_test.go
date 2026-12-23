@@ -112,14 +112,30 @@ func TestAnAddressThatIsNoVaultIsRefusedOnlyInAResource(t *testing.T) {
 		"https://a-name-of-more-than-24-chars.vault.azure.net",
 		"https://m\u00fcnchen.vault.azure.net",
 		"https://my-vault.vault.azure.net:8443",
-		"https://somebody:hunter2@my-vault.vault.azure.net",
 	} {
 		if _, err := azure.VaultURL(target, azure.CloudPublic); err != nil {
 			t.Errorf("VaultURL(%q) returned %v, want it accepted", target, err)
 		}
-		got, err := azure.ResourceVaultURL(target, azure.CloudPublic)
-		if err == nil {
+		if got, err := azure.ResourceVaultURL(target, azure.CloudPublic); err == nil {
 			t.Errorf("ResourceVaultURL(%q) = %q, want an error", target, got)
+		}
+	}
+}
+
+// Everybody who may read the resource, its events or the log sees the error.
+func TestNoErrorShowsAPasswordInAnAddress(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{
+		"https://somebody:hunter2@my-vault.vault.azure.net:8443",
+		"https://somebody:hunter2@my-vault.example.com",
+		"https://my-vault.example.com/?password=hunter2",
+		"http://somebody:hunter2@my-vault.vault.azure.net",
+		"https://somebody:hunter2@",
+		"https://somebody:hunter2@my-vault.vault.azure.net:port",
+		"https://somebody:hunter2/@my-vault.vault.azure.net",
+	} {
+		if _, err := azure.ResourceVaultURL(target, azure.CloudPublic); err == nil {
+			t.Errorf("ResourceVaultURL(%q) succeeded, want an error", target)
 		} else if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the error shows the password in the URL: %v", err)
 		}
@@ -139,6 +155,7 @@ func TestAResourceMayWriteTheAddressInEveryWayThatNamesAVault(t *testing.T) {
 		"https://my-vault.vault.azure.net/",
 		"https://my-vault.vault.azure.net:443",
 		"https://my-vault.vault.azure.net/certificates",
+		"https://somebody:hunter2@my-vault.vault.azure.net",
 		"https://my-vault.vaultcore.azure.net",
 		"https://my-vault.privatelink.vaultcore.azure.net",
 	} {

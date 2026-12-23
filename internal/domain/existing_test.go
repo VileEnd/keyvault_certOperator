@@ -51,7 +51,13 @@ func TestBuildPlanKeepsAServedNameUntilTheRenewal(t *testing.T) {
 		{"when an issuance is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false, false},
 		{"when an issuance failed", func(c *domain.ExistingCertificate) { c.Failed = true }, false, false},
 		{"when the renewal is not known", func(c *domain.ExistingCertificate) { c.RenewalTime = time.Time{} }, false, true},
-		{"when it never got into Key Vault", func(c *domain.ExistingCertificate) { c.Issued = []string{"*.x.com"} }, false, false},
+		{"when it never got into Key Vault", func(c *domain.ExistingCertificate) {
+			c.Issued, c.InSecret = []string{"*.x.com"}, []string{"*.a.x.com", "*.x.com"}
+		}, false, false},
+		// Then nobody can say what is in Key Vault, and the Secret comes closest.
+		{"when the sync resource was deleted", func(c *domain.ExistingCertificate) { c.Issued, c.InSecret = nil, c.Issued }, false, true},
+		{"when the Certificate was deleted", func(c *domain.ExistingCertificate) { c.DNSNames = nil }, false, true},
+		{"when both are gone", func(c *domain.ExistingCertificate) { *c = left(c.Name, c.Issued...) }, false, true},
 		{"at the renewal, when discovery may have missed it", func(c *domain.ExistingCertificate) { c.RenewalTime = now }, true, true},
 		{"after a failure, when discovery may have missed it", func(c *domain.ExistingCertificate) { c.Failed = true }, true, true},
 	}
@@ -115,6 +121,48 @@ func TestBuildPlanKeepsARoutedNameWhereItWas(t *testing.T) {
 	}
 }
 
+// A name that moved to another certificate stays on the old one as well, and so does
+// one that a doubtful pass did not see. If the CA refuses it, it must not take all the
+// other names down with it.
+func TestBuildPlanGivesUpKeptNamesBeforeTheCertificateExpires(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(*domain.ExistingCertificate)
+		kept   bool
+	}{
+		{"renewals failed for half of the time that was left", func(c *domain.ExistingCertificate) { c.RenewalFailed = true }, false},
+		{"a renewal is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false},
+		{"there is still time", func(c *domain.ExistingCertificate) {
+			c.RenewalFailed, c.RenewalTime, c.NotAfter = true, now.AddDate(0, 0, -14), now.AddDate(0, 0, 16)
+		}, true},
+		// The cluster was switched off, or cert-manager was.
+		{"nobody has tried yet", func(*domain.ExistingCertificate) {}, true},
+		{"a renewal has just begun", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-time.Minute) }, true},
+		{"the expiry is not known", func(c *domain.ExistingCertificate) { c.RenewalFailed, c.NotAfter = true, time.Time{} }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			have := served("wildcard-x-com", "*.b.x.com", "*.unseen.x.com", "*.x.com")
+			have.RenewalTime, have.NotAfter = now.AddDate(0, 0, -16), now.AddDate(0, 0, 14)
+			tc.change(&have)
+
+			certs := plan(t, domain.PlanInput{
+				Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com", "b.x.com"},
+				Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: false,
+			}).Certificates
+			var want []string
+			if tc.kept {
+				want = []string{"*.b.x.com", "*.unseen.x.com"}
+			}
+			if got := certs[1].KeptNames; certs[1].Name != "wildcard-x-com" || !slices.Equal(got, want) {
+				t.Errorf("%s keeps %v, want %v", certs[1].Name, got, want)
+			}
+		})
+	}
+}
+
 // The zones are what the policy may ask a CA for, so a name outside them goes
 // at once.
 func TestBuildPlanKeepsNothingOutsideTheZones(t *testing.T) {
@@ -155,6 +203,8 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 	t.Parallel()
 	notIssued := served("wildcard-x-com", "*.x.com", "x.com")
 	notIssued.Issued = nil
+	inSecret := notIssued
+	inSecret.InSecret = notIssued.DNSNames
 
 	tests := []struct {
 		name string
@@ -165,6 +215,10 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com"}, Zones: []string{"x.com", "y.com"},
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
 		}, []domain.Orphan{{Name: "wildcard-y-com", Removable: true}}},
+		{"its zone is gone", domain.PlanInput{
+			Hosts: []string{"app.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), served("wildcard-y-com", "*.y.com")},
+		}, []domain.Orphan{{Name: "wildcard-y-com", Removable: true, ZoneGone: true}}},
 		{"its replacement does not exist yet", domain.PlanInput{
 			Hosts: []string{"app.a.x.com"}, Zones: []string{"a.x.com"},
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.a.x.com", "*.x.com")},
@@ -173,6 +227,14 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
 		}, []domain.Orphan{{Name: "x-com"}}},
+		{"its replacement is only in the Secret yet", domain.PlanInput{
+			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), inSecret},
+		}, []domain.Orphan{{Name: "x-com"}}},
+		{"it is gone already", domain.PlanInput{
+			Hosts: []string{"app.x.com"}, Zones: []string{"x.com", "y.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com"), left("wildcard-y-com", "*.y.com")},
+		}, nil},
 		{"its replacement is in Key Vault", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), served("wildcard-x-com", "*.x.com", "x.com")},
@@ -242,12 +304,14 @@ func TestBuildPlanSkipsWhatNoPublicCAIssues(t *testing.T) {
 	t.Run("unless it has been issued", func(t *testing.T) {
 		t.Parallel()
 		// A private CA may see it differently, and this one evidently does.
-		got := plan(t, domain.PlanInput{
-			Hosts: []string{"app.pr--42.x.com"}, Zones: []string{"x.com"},
-			Existing: []domain.ExistingCertificate{served("wildcard-pr--42-x-com", "*.pr--42.x.com")},
-		})
-		if names := requestNames(got.Certificates); !slices.Equal(names, []string{"wildcard-pr--42-x-com"}) {
-			t.Errorf("certificates = %v, skipped = %+v", names, got.Skipped)
+		const name, dnsName = "wildcard-pr--42-x-com", "*.pr--42.x.com"
+		for _, have := range []domain.ExistingCertificate{served(name, dnsName), left(name, dnsName)} {
+			got := plan(t, domain.PlanInput{
+				Hosts: []string{"app.pr--42.x.com"}, Zones: []string{"x.com"}, Existing: []domain.ExistingCertificate{have},
+			})
+			if names := requestNames(got.Certificates); !slices.Equal(names, []string{name}) {
+				t.Errorf("gone %v: certificates = %v, skipped = %+v", have.Gone, names, got.Skipped)
+			}
 		}
 	})
 }

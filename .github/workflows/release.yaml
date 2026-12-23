@@ -133,6 +133,7 @@ jobs:
     permissions:
       contents: write # the tag and the GitHub release
       packages: write # the names of the image, and the chart
+      attestations: read
     cache-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +162,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,4 +177,3 @@ jobs:
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
           DIGEST: ${{ needs.image.outputs.digest }}
-          GH_TOKEN: ${{ github.token }}

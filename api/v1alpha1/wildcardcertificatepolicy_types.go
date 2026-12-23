@@ -37,7 +37,8 @@ const (
 	OrphanRetain OrphanPolicy = "Retain"
 	// OrphanPrune deletes the cert-manager Certificate and the sync resource, once
 	// Key Vault holds the certificates that are now planned for its hostnames.
-	// The Key Vault certificate itself is never deleted under either policy.
+	// The Key Vault certificate itself is never deleted under either policy, and as
+	// long as the Secret exists, no other certificate gets the name.
 	OrphanPrune OrphanPolicy = "Prune"
 )
 
@@ -191,13 +192,14 @@ type WildcardCertificatePolicySpec struct {
 	// OrphanPolicy decides what happens to no-longer-required certificates.
 	//
 	// Prune is guarded: pruning is judged against the current discovery pass, so
-	// the operator withholds it when that pass planned nothing at all, or when a
-	// source the policy explicitly enabled was unavailable at startup. Either
-	// case is reported as PruneWithheld rather than acted on, because a pruned
-	// certificate is no longer renewed or synced. cert-manager keeps the issued
-	// Secret, unless it runs with --enable-certificate-owner-ref. Setting
-	// IssueZoneWildcards removes the empty-pass case by making the plan
-	// independent of discovery.
+	// the operator withholds it when that pass found no hostnames or planned
+	// nothing at all, or when a source the policy explicitly enabled was
+	// unavailable at startup. Each case is reported as PruneWithheld rather than
+	// acted on, because a pruned certificate is no longer renewed or synced.
+	// cert-manager keeps the issued Secret, unless it runs with
+	// --enable-certificate-owner-ref, and with it the certificate gets its name
+	// back when its hostnames are back. IssueZoneWildcards plans the wildcard of
+	// every zone without discovery, but all other names still depend on it.
 	//
 	// Each certificate is judged on its own as well: it stays while a hostname on
 	// it is routed and no other certificate in Key Vault serves that hostname.
@@ -225,7 +227,8 @@ type PlannedCertificate struct {
 	// KeptNames are names the certificate carries in addition, because a listener
 	// may still use it for them: nothing routes them any more, or another
 	// certificate covers them now. The listeners below leave them out. A name that
-	// nothing routes leaves the certificate at its next renewal.
+	// nothing routes leaves the certificate at its next renewal. If the certificate
+	// cannot be renewed, all of these names leave it before it expires.
 	// +optional
 	// +kubebuilder:validation:MaxItems=100
 	KeptNames []string `json:"keptNames,omitempty"`

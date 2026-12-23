@@ -175,8 +175,8 @@ for a commented example.
 | `maxCertificates` | `10` | Overflow is reported in status, not issued. |
 | *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`, and names already issued keep their place. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
-| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. |
-| `discovery.gateways` | `true` | Gateway listener hostnames. Same startup constraint. See below. |
+| `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
+| `discovery.gateways` | `true` | Gateway listener hostnames. The same goes for them. See below. |
 | `issueZoneWildcards` | `false` | Issue `*.<zone>` for every zone even if nothing routes it yet. |
 | `discovery.namespaceSelector` | all | Narrow discovery by namespace labels. |
 | `grouping` | `PerZone` | One SAN certificate per zone, or `PerWildcard`. |
@@ -222,17 +222,20 @@ Operational notes:
   are active.
 - `orphanPolicy: Prune` is guarded, but know what the guard does. Pruning is
   judged against the current discovery pass, so it is withheld when that pass
-  cannot be trusted: when it planned **no certificates at all** — which is
-  indistinguishable from a selector matching nothing or every source switched
-  off — or when a source the policy **explicitly** enabled was unavailable at
-  startup. Either case reports `Ready=False` with reason `PruneWithheld` and
-  deletes nothing, because a pruned certificate is no longer renewed or synced:
-  a listener that still uses it would one day serve an expired one.
-  `issueZoneWildcards: true` removes the empty-pass case outright by making the
-  plan independent of discovery. Even in a good pass, a certificate goes only once
-  Key Vault holds the ones that are now planned for its hostnames.
-- As long as a pass cannot be trusted, the certificates and listeners in `status`
-  stay as they were, and the `Discovered` condition says why.
+  cannot be trusted: when it found **no hostnames** or planned **no certificates
+  at all** — which is indistinguishable from a selector matching nothing or every
+  source switched off — or when a source the policy **explicitly** enabled was
+  unavailable at startup. Each case reports `Ready=False` with reason
+  `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
+  renewed or synced: a listener that still uses it would one day serve an expired
+  one. When its hostnames are back, it continues under the same name, as long as its
+  Secret is there. cert-manager leaves that, unless it runs with
+  `--enable-certificate-owner-ref`. `issueZoneWildcards: true` plans the wildcard of
+  every zone without discovery, but all other names still depend on it. Even in a
+  good pass, a certificate goes only once Key Vault holds the ones that are now
+  planned for its hostnames.
+- As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
+  lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
   it runs with `--enable-certificate-owner-ref`. This lists the Secrets of a
   policy; those that no `Certificate` names any more are leftovers:
@@ -294,8 +297,9 @@ Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
 Prometheus Operator to scrape them. The Prometheus that Azure Monitor runs in AKS also
 needs `metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1`.
 
-If your scraper gets a 403, it lacks the permission to read them. The chart and
-`install.yaml` bring a ClusterRole for that. They cannot know who scrapes, so you bind it:
+If your scraper gets a 403, it lacks the permission to read them. There is a ClusterRole
+for that: `install.yaml` has it, and the chart makes it with
+`metrics.readerRole.create=true`. Neither can know who scrapes, so you bind it:
 
 ```bash
 kubectl create clusterrolebinding certsync-metrics \
@@ -329,6 +333,9 @@ and what to look at first, with the command for it.
 | `CertSyncHostsNotCovered` | A hostname in a zone of a policy has had no certificate for 30 minutes. |
 | `CertSyncOperatorDown` | No running operator has been scraped for 15 minutes. This one is critical. |
 
+`CertSyncOperatorDown` cannot tell operators apart. If the same Prometheus scrapes a
+second one, or another pod that shows the same metric, the alert stays silent.
+
 The limits for the expiry and for `CertSyncStale` are chart values. Keep
 `expiryWarningDays` below a third of the lifetime of your certificates, because
 cert-manager renews when that much is left. For certificates of 45 days, which Let's
@@ -347,7 +354,9 @@ helm template keyvault-certoperator \
 
 Azure Monitor does not read this file, and it ignores a `PrometheusRule`.
 [Microsoft's converter](https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups#convert-prometheus-rules-file-to-a-managed-prometheus-rule-group)
-turns the file into a rule group for it.
+turns the file into a rule group for it. Microsoft does not say which template functions
+work there, and the texts of the alerts use `humanizeDuration` and `reReplaceAll`. So
+look at the text of the first alert that you get.
 
 The endpoint is plain Prometheus exposition format, so an OpenTelemetry
 Collector scrapes it with its `prometheus` receiver; nothing in the operator
@@ -390,14 +399,16 @@ reported in `status.skippedHosts` with a reason — never dropped silently.
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
 if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
 certificate is for is written on its `Certificate` and its sync resource, in the
-annotation `certsync.vileend.io/covers`. To get another name anyway, delete both:
+annotation `certsync.vileend.io/covers`. To get another name anyway, delete both, and the
+Secret as well:
 
 ```bash
-kubectl delete -n <certificateNamespace> certificate/<name> kvcs/<name>
+kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
 ```
 
 The next pass has a new certificate issued under a new name. Point the listener at it,
-because nothing renews the old one any more.
+because nothing renews the old one any more. If the old name comes back, the operator
+was faster than `kubectl`. Then run it again.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new
@@ -407,7 +418,8 @@ certificate.
 hostname disappears, the name stays on the certificate until the next renewal.
 Without it the certificate would be issued again at once, and a listener that still
 serves the name would break. `status.requiredCertificates[].keptNames` shows these
-names; the listener list leaves them out.
+names; the listener list leaves them out. If the certificate cannot be renewed any more,
+these names leave it before it expires, because one of them may be the reason.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a

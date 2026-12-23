@@ -45,6 +45,12 @@ A certificate keeps its name in Key Vault.
   both lead to `wildcard-foo-example-com`. When the second one appeared, or the first
   one was gone for a moment, they could swap, and a listener got a certificate for
   other hostnames.
+- **Both also hold with `orphanPolicy: Prune`.** A pruned certificate gets its name back
+  when one of its hostnames is back. Until then no other certificate gets it. This works
+  as long as its Secret is there.
+- **A certificate that somebody deletes comes back with all of its names.** The new one
+  lacked those that no route needs there any more, but that a listener may still use. The
+  same happened when only the sync resource was deleted.
 - **Another `grouping` or a wider zone continues the certificates you have**, as far as
   they still cover something that is needed.
 - When there are more certificates than `maxCertificates` allows, those that are in use
@@ -69,7 +75,7 @@ with `Prune` it deletes the one that your listener uses.
 It tells you when something is wrong, and where to look.
 
 **Do you use the chart's alerts?** If something is broken already, the first ones fire
-about six minutes after the upgrade, and the last ones after about half an hour.
+about six minutes after the upgrade, and the last ones within two hours.
 
 **New**
 
@@ -90,7 +96,7 @@ about six minutes after the upgrade, and the last ones after about half an hour.
     cluster. Only one active cluster may write a certificate name in a vault.
   - `OwnedByAnotherSource`: the certificate matches, but it belongs to another Secret, so
     the next renewal will be refused.
-  - `IncompleteChain`: the issuer of the certificate is not in the Secret.
+  - `IncompleteChain`: the issuer of the certificate is not in `tls.crt`.
   - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
 - **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
   `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
@@ -98,26 +104,33 @@ about six minutes after the upgrade, and the last ones after about half an hour.
   for it. [All alerts](README.md#monitoring).
 - **Three new metrics** for them: since when something is not ready, since when a
   certificate is missing, and how many hostnames in your zones have none.
-- With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
-  metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
-  with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
-  it changes anything. Delete yours and upgrade again: a binding to it stays, and works
-  with the new one. Flux takes yours over by itself. If you install with an account that
-  is not cluster admin, it needs `get` on `/metrics` as well.
-- Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
-  Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
-  its token from a file, and `logging.level`.
+- Four chart values: `metrics.readerRole.create` for a ClusterRole that
+  [a scraper with a 403](README.md#monitoring) needs, `metrics.serviceMonitor.apiVersion`
+  for the Prometheus that Azure Monitor runs in AKS, `metrics.serviceMonitor.authorization`
+  for one that must not read its token from a file, and `logging.level`.
+
+**Fixed: security**
+
+- **No log level shows a private key.** From `--zap-log-level=8` on, the operator could
+  write whole Secrets into its log. The flag now stops at 7. The chart had no value for
+  it, so this only concerns you if you patched it into the Deployment. If you did, renew
+  the certificates with new keys.
+- **Messages do not repeat what they should not.** The error about a wrong `vaultURL`
+  showed the whole address, with a password if there was one in it. And a sync could
+  bring any text into its message through `secretRef.name`. A name that no Secret can
+  have is now `SourceInvalid`, without the name.
 
 **Fixed: status**
 
 - **Ready no longer stays True while Key Vault cannot be reached.** A pass that ran out
-  of time could not write its result either.
+  of time could not write its result, and neither could one with a very long error, such
+  as the page of a proxy.
 - **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
   certificate.
-- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+- **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
   type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
   the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
-  does not take.
+  does not take. A certificate without DNS names was `ConfigInvalid`.
 - **Without a client ID the operator does not start.** With an empty one, or with the
   zeros that `install.yaml` comes with, it said that it is ready and failed at every
   sync. The message names what to check.
@@ -150,6 +163,7 @@ about six minutes after the upgrade, and the last ones after about half an hour.
   `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
   never log in there. It now means the same vault as the plain name, and so does an
   entry in `allowedVaults`. A private endpoint only changes DNS, so the name is enough.
+  A `vaultURL` that ends in `:443` had the same problem, and works as well.
 - **An import is sent again only when Key Vault is throttling.** After a server error or
   a lost connection it was sent up to three more times, although Key Vault may have
   stored it already. Each of them could add a version, and a version stays for good.
@@ -163,10 +177,14 @@ about six minutes after the upgrade, and the last ones after about half an hour.
 
 **Changed**
 
-- A `vaultURL` that no vault can have is `ConfigInvalid` at once. Before, the operator
-  tried it again and again. A user name in the URL is refused as well.
+- A `vaultURL` that no vault can have is `ConfigInvalid` at once, and a policy with one
+  orders no certificates. Before, the operator tried it again and again.
 - The event about a mistake in a policy has the reason `ConfigInvalid`, like its
   condition. It was `DiscoveryFailed`.
+
+**Before you go back to 0.2.0 or older**, replace a `vaultURL` with `vaultcore`,
+`privatelink.vaultcore` or `:443` in it by `keyVault.name`. Older versions cannot log in
+there, so nothing would renew the certificates in Key Vault.
 
 ## 0.2.0
 
@@ -178,13 +196,15 @@ One bad entry no longer harms the others.
   was taken off the certificate at once, so the certificate was issued again, and the
   listener that served the name got one without it. A name now stays until the next
   renewal, and longer if something still routes it. The new status field `keptNames`
-  shows such names.
+  shows such names. They never cost you the certificate: if it cannot be renewed, they
+  leave it in time.
 - **A hostname that the CA refuses no longer blocks its zone.** The zone's
   certificate could not be renewed any more, and the policy still said Ready. Names
   that every public CA refuses are now skipped and listed in `status.skippedHosts`.
+  With a private CA too, except for those that it has already issued.
 - **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
   single resource stopped the operator for all of them. It now counts as `1h` and
-  causes a Warning event. Anything below one minute counts as one minute.
+  causes a Warning event. Between zero and one minute, it counts as one minute.
 - **The listener list in `status` stays while discovery cannot be trusted.** It was
   overwritten, so a tool that applies it could remove listeners in use. The
   `Discovered` condition now says what is wrong.
@@ -192,13 +212,15 @@ One bad entry no longer harms the others.
   creating them and for pruning.
 - **Pruning waits for the replacement.** With `orphanPolicy: Prune`, a certificate
   goes only once Key Vault holds the ones that are now planned for its hostnames.
+  And with `issueZoneWildcards`, none goes any more because a pass found no hostnames
+  at all.
 - **Resources that a policy did not create are left alone.** If one already had the
   name of a planned certificate, the policy replaced its contents. The policy now
   says Ready=False and names the command that hands the resource over.
 - **A sync without `certificateName` keeps its name in Key Vault** when hostnames are
   added or removed. If the name does change, a Warning event says so.
-- **A new pod is ready only when it can read everything it needs.** Before, one
-  without a permission replaced the working pod, and the upgrade looked fine.
+- **A new pod is ready only when it can read everything it works on.** Before, one
+  that could not replaced the working pod, and the upgrade looked fine.
 - Policies whose name has more than 63 characters work.
 
 **Changed**
@@ -233,11 +255,23 @@ One bad entry no longer harms the others.
   identity, and for using the module more than once.
 - **The Terraform module needs `azurerm` 4.65.0 or newer.** It changes nothing that
   it already created.
+- **The example `terraform/examples/aks` uses the import-only role.** If you applied
+  an older copy of it, [create the role first](terraform/README.md#which-role), or
+  leave `use_import_only_role` out.
 
 **Before you go back to 0.1.x**
 
-Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
-stops when it reads one.
+- Correct every `resyncInterval` that a Warning event complains about, and remove
+  every empty one. Version 0.1.x stops when it reads one.
+- Set `keyVault.certificateName` in every sync that has none, to the name in its
+  `status.certificateName`. Version 0.1.x takes the first hostname of the certificate
+  instead. If that has changed since, it imports under another name, and the listener
+  no longer gets renewals.
+- Look for `keptNames` in the status of your policies. Version 0.1.x takes these names
+  off their certificate at once. If a listener still uses that certificate for one of
+  them, point it at the one that `status.applicationGateway` names for it.
+- With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x also deletes
+  certificates that have no replacement in Key Vault.
 
 ## 0.1.4
 

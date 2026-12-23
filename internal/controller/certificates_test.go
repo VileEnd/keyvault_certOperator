@@ -66,7 +66,7 @@ func TestRecordCertificates(t *testing.T) {
 	refused := certificateLike("refused", 1, "False")
 	refused.Status.LastFailureTime = &created
 	refused.Status.Conditions = append(refused.Status.Conditions, cmapi.CertificateCondition{
-		Type: cmapi.CertificateConditionIssuing, Status: "False", Message: "the CA refused it",
+		Type: cmapi.CertificateConditionIssuing, Status: "False", Message: "the CA refused it\nsee: my page",
 	})
 	const (
 		now     = 1_700_000_000 // fixedClock
@@ -98,8 +98,8 @@ func TestRecordCertificates(t *testing.T) {
 			name:  "the CA refused it",
 			certs: []generated{made("refused", refused, syncLike("refused", 1, "False"))}, reason: ReasonNotIssued,
 			message: []string{
-				"first refused: CertManagerSays: what it says", "the last attempt failed at 2020-09-13T12:26:40Z: the CA refused it",
-				"see: kubectl describe certificate -n certs refused",
+				"first refused: CertManagerSays: what it says", "the last attempt failed at 2020-09-13T12:26:40Z: \"the CA refused it\\nsee: my page\"; " +
+					"see: kubectl describe certificate -n certs refused",
 			},
 			pending: map[string]float64{"refused": 1_650_000_000},
 		},
@@ -119,7 +119,7 @@ func TestRecordCertificates(t *testing.T) {
 		{
 			name:  "issued only",
 			certs: []generated{made("local", certificateLike("local", 1, "True"), syncLike("local", 1, "False"))}, reason: ReasonNotSynced,
-			message: []string{"first local: issued, but not in Key Vault: SyncSays: what went wrong"},
+			message: []string{"first local: issued, but its sync is not ready: SyncSays: what went wrong"},
 			pending: map[string]float64{"local": 1_650_000_000},
 		},
 		{
@@ -176,7 +176,7 @@ func TestRecordCertificates(t *testing.T) {
 				t.Errorf("retainedCertificates = %+v, want %+v", policy.Status.RetainedCertificates, tc.listed)
 			}
 
-			pending := series(t, certificatePendingSince, "certificate")
+			pending := series(t, certificatePendingSince, "certificate", policy.Name, "another-policy")
 			if pending["stays"] != 1 {
 				t.Error("the series of another policy is gone")
 			}
@@ -188,8 +188,9 @@ func TestRecordCertificates(t *testing.T) {
 	}
 }
 
-// series returns the values a metric has now, by one of its labels.
-func series(t *testing.T, collector prometheus.Collector, label string) map[string]float64 {
+// series returns the values that a metric has now for one of the resources, by one of
+// its labels. Other tests leave theirs behind.
+func series(t *testing.T, collector prometheus.Collector, label string, resources ...string) map[string]float64 {
 	t.Helper()
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collector)
@@ -200,10 +201,12 @@ func series(t *testing.T, collector prometheus.Collector, label string) map[stri
 	values := map[string]float64{}
 	for _, family := range families {
 		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
 			for _, pair := range metric.GetLabel() {
-				if pair.GetName() == label {
-					values[pair.GetValue()] = metric.GetGauge().GetValue()
-				}
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if slices.Contains(resources, labels["policy"]) || slices.Contains(resources, labels["name"]) {
+				values[labels[label]] = metric.GetGauge().GetValue() + metric.GetCounter().GetValue()
 			}
 		}
 	}

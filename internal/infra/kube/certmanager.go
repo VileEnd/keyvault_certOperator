@@ -11,6 +11,7 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
+	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
 
@@ -53,7 +55,8 @@ func (w *CertificateWriter) Available(_ context.Context) (bool, error) {
 
 // Existing describes what the policy has generated in namespace so far. The
 // Certificates say what is asked for and when they renew, and the sync resources
-// say what is in Key Vault.
+// say what is in Key Vault. The Secrets say what was there when a Certificate or its
+// sync resource was deleted, because cert-manager leaves them.
 func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
 	syncs, certs, err := w.generated(ctx, namespace, policy)
 	if err != nil {
@@ -62,9 +65,10 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 
 	found := map[string]domain.ExistingCertificate{}
 	for i := range syncs {
+		status := &syncs[i].Status
 		found[syncs[i].Name] = domain.ExistingCertificate{
 			Name: syncs[i].Name, Covers: syncs[i].Annotations[v1alpha1.AnnotationCovers],
-			Created: syncs[i].CreationTimestamp.Time, Issued: syncs[i].Status.DNSNames,
+			Created: syncs[i].CreationTimestamp.Time, Issued: status.DNSNames, NotAfter: timeOf(status.NotAfter),
 		}
 	}
 	for i := range certs {
@@ -74,16 +78,49 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Covers = cmp.Or(cert.Annotations[v1alpha1.AnnotationCovers], have.Covers)
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
-		if cert.Status.RenewalTime != nil {
-			have.RenewalTime = cert.Status.RenewalTime.Time
+		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
+
+		// Without the Secret, cert-manager does not know these two times. The certificate
+		// is due then, and the one in Key Vault expires when it always did.
+		notReadySince := since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionFalse)
+		have.RenewalTime = cmp.Or(timeOf(cert.Status.RenewalTime), notReadySince)
+		have.NotAfter = cmp.Or(timeOf(cert.Status.NotAfter), have.NotAfter)
+
+		// cert-manager remembers a failure until it has issued something, which can take
+		// months. One from before there was anything to issue says nothing about now.
+		due := have.RenewalTime
+		if !notReadySince.IsZero() && notReadySince.Before(due) {
+			due = notReadySince
 		}
-		if issuing := trueCondition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.LastTransitionTime != nil {
-			have.IssuingSince = issuing.LastTransitionTime.Time
-		}
+		have.RenewalFailed = cert.Status.LastFailureTime != nil && !cert.Status.LastFailureTime.Time.Before(due)
 		// After a failed renewal the certificate is still Ready, because the one
 		// it has is good. It is not when its names changed.
-		have.Failed = cert.Status.LastFailureTime != nil && trueCondition(cert, cmapi.CertificateConditionReady) == nil
+		have.Failed = have.RenewalFailed && since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue).IsZero()
 		found[cert.Name] = have
+	}
+
+	var secrets corev1.SecretList
+	if err := w.Client.List(ctx, &secrets, generatedBy(namespace, policy)...); err != nil {
+		return nil, fmt.Errorf("listing the Secrets of generated certificates: %w", err)
+	}
+	for i := range secrets.Items {
+		secret := &secrets.Items[i]
+		name, ok := strings.CutSuffix(secret.Name, app.SecretSuffix)
+		if !ok || domain.ValidateVaultCertificateName(name) != nil {
+			continue // Not one of ours.
+		}
+		have, exists := found[name]
+		if !exists {
+			have = domain.ExistingCertificate{Name: name, Gone: true, Created: secret.CreationTimestamp.Time}
+		}
+		// The name stays taken even if nobody can read what is in there.
+		if certs, err := domain.ParseCertificates(secret.Data[corev1.TLSCertKey]); err == nil && !isTemporary(secret, certs[0]) {
+			have.InSecret = certs[0].DNSNames
+			if have.Gone {
+				have.NotAfter = certs[0].NotAfter
+			}
+		}
+		found[name] = have
 	}
 	return slices.SortedFunc(maps.Values(found), func(a, b domain.ExistingCertificate) int {
 		return strings.Compare(a.Name, b.Name)
@@ -117,15 +154,19 @@ func (w *CertificateWriter) Remove(ctx context.Context, namespace, policy string
 	return errs
 }
 
-// generated lists what carries the policy's label. Without cert-manager there
-// are no Certificates to list.
+// generatedBy selects what carries the policy's label.
+func generatedBy(namespace, policy string) []client.ListOption {
+	return []client.ListOption{
+		client.InNamespace(namespace), client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
+	}
+}
+
+// generated lists the policy's sync resources and Certificates. Without cert-manager
+// there are no Certificates to list.
 func (w *CertificateWriter) generated(ctx context.Context, namespace, policy string) (
 	[]v1alpha1.KeyVaultCertificateSync, []cmapi.Certificate, error,
 ) {
-	opts := []client.ListOption{
-		client.InNamespace(namespace),
-		client.MatchingLabels{v1alpha1.LabelPolicy: LabelValue(policy)},
-	}
+	opts := generatedBy(namespace, policy)
 	var syncs v1alpha1.KeyVaultCertificateSyncList
 	if err := w.Client.List(ctx, &syncs, opts...); err != nil {
 		return nil, nil, fmt.Errorf("listing generated sync resources: %w", err)
@@ -153,12 +194,21 @@ func condition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cm
 	return nil
 }
 
-// trueCondition returns the condition if it is true, and nil otherwise.
-func trueCondition(cert *cmapi.Certificate, kind cmapi.CertificateConditionType) *cmapi.CertificateCondition {
-	if have := condition(cert, kind); have != nil && have.Status == cmmeta.ConditionTrue {
-		return have
+// since returns when the condition got this status, and the zero time if it has
+// another one.
+func since(cert *cmapi.Certificate, kind cmapi.CertificateConditionType, status cmmeta.ConditionStatus) time.Time {
+	if have := condition(cert, kind); have != nil && have.Status == status {
+		return timeOf(have.LastTransitionTime)
 	}
-	return nil
+	return time.Time{}
+}
+
+// timeOf returns the time, or the zero time if there is none.
+func timeOf(t *metav1.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.Time
 }
 
 // Readiness returns the Certificate's Ready condition in the form that every other
@@ -179,7 +229,8 @@ func Readiness(cert *cmapi.Certificate) *metav1.Condition {
 	if failed := cert.Status.LastFailureTime; failed != nil {
 		out.Message += "; the last attempt failed at " + failed.UTC().Format(time.RFC3339)
 		if issuing := condition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.Status == cmmeta.ConditionFalse {
-			out.Message += ": " + issuing.Message
+			// The CA's words, and a command may follow. In quotes both stay apart.
+			out.Message += fmt.Sprintf(": %q", issuing.Message)
 		}
 	}
 	return out

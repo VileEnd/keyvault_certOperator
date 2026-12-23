@@ -58,10 +58,8 @@ spec:
     name: my-vault
 
   # Retain is still the conservative choice. Prune is guarded -- it is withheld
-  # when discovery planned nothing at all, or when a source this policy
+  # when discovery found no hostnames at all, or when a source this policy
   # explicitly enabled was unavailable at startup -- but Retain never deletes a
   # generated Certificate in the first place, and without it nothing renews or
-  # syncs the certificate any more. Note that issueZoneWildcards above already
-  # makes the plan independent of discovery, so the empty-pass case cannot arise
-  # here.
+  # syncs the certificate any more.
   orphanPolicy: Retain
