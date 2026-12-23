@@ -504,8 +504,9 @@ pass. The others are assigned to the owner:
 - controller-gen, because it writes the CRDs. Run `make helm-manifests generate` on
   that branch, read what changes, and commit it.
 
-`hack/dependabot-automerge.sh` decides this. Three versions are raised by hand in the
-`Makefile`: Kubernetes for envtest, k3s and Terraform.
+`hack/dependabot-automerge.sh` decides this. Four versions are raised by hand in the
+`Makefile`: Kubernetes for envtest, k3s, Terraform and Prometheus, whose promtool tests
+the alert rules.
 
 A vulnerability can become known without any change here. So CI also runs on `main`
 every Monday and Wednesday, and **Scan the newest release** checks every Thursday what
