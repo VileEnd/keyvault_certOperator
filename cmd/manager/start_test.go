@@ -342,8 +342,17 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	}
 	policy := policyFor("my-vault")
 	create(policy)
-	generated("Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
-		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h")
+	want := []string{
+		"Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
+		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h",
+	}
+	generated(want...)
+	// One that somebody deletes comes back, and not only with the next resync.
+	deleted := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "wildcard-route-com"}}
+	if err := admin.Delete(t.Context(), deleted); err != nil {
+		t.Fatal(err)
+	}
+	generated(want...)
 	eventually(t, func() error {
 		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
 			return err
