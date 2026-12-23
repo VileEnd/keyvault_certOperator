@@ -497,6 +497,9 @@ is built with.
 To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
 chart from `./charts/keyvault-certoperator`.
 
+`hack/` holds the scripts for working on the project, and their tests. Nothing in it gets
+into the image. Many Kubernetes projects call this folder so.
+
 ### Test layers
 
 | Layer | What it runs against | Needs |
