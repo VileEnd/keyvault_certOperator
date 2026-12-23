@@ -112,9 +112,9 @@ build: manifests generate fmt vet ## Build the manager binary.
 	go build -o bin/manager ./cmd/manager
 
 .PHONY: run
-run: manifests generate fmt vet ## Run the manager against a local cluster, or the one CLUSTER names.
+run: build ## Run the manager against a local cluster, or the one CLUSTER names.
 	$(MANAGER_KUBECONFIG) $(CONFIRM_CLUSTER) "make run"
-	$(MANAGER_KUBECONFIG) go run ./cmd/manager --azure-credential=default
+	$(MANAGER_KUBECONFIG) bin/manager --azure-credential=default
 
 .PHONY: docker-build
 docker-build: ## Build the container image.

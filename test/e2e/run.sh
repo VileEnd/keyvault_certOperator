@@ -30,6 +30,7 @@ HOSTS_LINES="127.0.0.1 e2e-fake.vault.azure.net
 # file is rewritten in place, because in a container it is often a mount.
 unmap_hosts() {
   local rest
+  if [[ "${E2E_SKIP_HOSTS:-0}" == "1" ]]; then return; fi
   if grep -qxF "$HOSTS_LINES" /etc/hosts && rest="$(grep -vxF "$HOSTS_LINES" /etc/hosts)"; then
     printf '%s\n' "$rest" > /etc/hosts
   fi
@@ -63,14 +64,18 @@ clear_cluster() {
 
 WORKDIR="$(mktemp -d)"
 on_exit() {
+  # A closed terminal sends its signal twice, and the second one would end this.
+  trap '' HUP INT TERM
   rm -rf "$WORKDIR"
-  if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then unmap_hosts || true; fi
+  unmap_hosts || true
 }
 trap on_exit EXIT
+trap 'on_exit; exit 1' HUP INT TERM
 
-# Everything below uses this copy, the tests included. That ties the check to the
-# cluster that changes: kubectl and the tests may have different default files,
-# and somebody may switch the current context while this runs.
+# Everything below uses this copy, the tests included, unless KUBECTL names a file
+# of its own. That ties the check to the cluster that changes: kubectl and the tests
+# may have different default files, and somebody may switch the current context
+# while this runs.
 $KUBECTL config view --minify --raw --flatten > "$WORKDIR/copy-of-your-kubeconfig" || true
 export KUBECONFIG="$WORKDIR/copy-of-your-kubeconfig"
 
@@ -79,6 +84,7 @@ if [[ "${1:-}" == "cleanup" ]]; then
   clear_cluster
   $KUBECTL delete namespace "$NAMESPACE" --ignore-not-found
   $KUBECTL delete clusterrolebinding "${SA}-e2e" --ignore-not-found
+  unmap_hosts # Here a failure counts. On exit it does not.
   exit 0
 fi
 
