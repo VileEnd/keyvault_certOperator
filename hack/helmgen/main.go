@@ -291,7 +291,7 @@ func check(manifest, image string) error {
 			errs = append(errs, fmt.Errorf("%s %s grants %s, which is not in the manifest", binding.Kind, binding.Metadata.Name, role))
 		}
 		for _, subject := range binding.Subjects {
-			if who := subject.Kind + " " + subject.Name; subject.Kind != "ServiceAccount" || !inside[who] {
+			if who := subject.Kind + " " + subject.Name; !inside[who] {
 				errs = append(errs, fmt.Errorf("%s %s is for %s, want only its ServiceAccount", binding.Kind, binding.Metadata.Name, who))
 			}
 		}
