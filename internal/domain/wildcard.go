@@ -86,6 +86,24 @@ var skipMessages = map[SkipReason]string{
 	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
 }
 
+// Uncovered counts the hostnames inside a zone that get no certificate, by reason.
+// Every reason is in the result, also with 0. A hostname outside of all zones is
+// none of the policy's business and does not count.
+func Uncovered(skipped []SkippedHost) map[SkipReason]int {
+	counts := map[SkipReason]int{}
+	for reason := range skipMessages {
+		if reason != ReasonOutsideAllowlist {
+			counts[reason] = 0
+		}
+	}
+	for _, host := range skipped {
+		if _, ok := counts[host.Reason]; ok {
+			counts[host.Reason]++
+		}
+	}
+	return counts
+}
+
 // Message explains the skip in a sentence.
 func (s SkippedHost) Message() string {
 	if s.Detail == "" {

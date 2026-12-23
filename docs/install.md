@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.2.0
+    tag: 0.3.0
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.2.0/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.3.0/install.yaml
 patches:
 - patch: |
     apiVersion: v1
@@ -180,7 +180,7 @@ chart ignores the four tags above, and any other tag runs that program with the
 permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
-From 0.2.0 back to 0.1.x there is.
+From 0.2.0 back to 0.1.x there is, and from 0.3.0 for some addresses of a vault.
 
 ## Check afterwards
 
@@ -192,7 +192,8 @@ From 0.2.0 back to 0.1.x there is.
 
    With Flux, `kubectl get helmrelease -A` also says `True` and names the version.
 
-2. Every policy and every sync resource is `READY`:
+2. Every policy and every sync resource is `READY`, and every policy says `True` under
+   `CERTS READY`:
 
    ```console
    $ kubectl get wcp,kvcs -A
@@ -210,9 +211,10 @@ From 0.2.0 back to 0.1.x there is.
 
 ## Switch between the chart and kustomize
 
-Both ways share the namespace and the two CRDs, and nothing else. **Do not lose
-the CRDs:** deleting them deletes every policy and every sync resource in the
-cluster. A switch does not touch the certificates in Key Vault or your listeners.
+Both ways share the namespace and the two CRDs, and nothing else that the operator
+needs. **Do not lose the CRDs:** deleting them deletes every policy and every sync
+resource in the cluster. A switch does not touch the certificates in Key Vault or your
+listeners.
 
 Before you start, let Azure trust the other ServiceAccount name as well:
 

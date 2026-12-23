@@ -10,6 +10,7 @@ import (
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/controller"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 func newIngress(namespace, name string, hosts ...string) *networkingv1.Ingress {
@@ -68,7 +70,7 @@ func TestPolicyDiscoversHostsAndIssuesOneWildcardPerZone(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	certKey := client.ObjectKey{Namespace: certs, Name: "wildcard-discovery-com"}
 
@@ -192,7 +194,7 @@ func TestPolicyRejectsAPublicSuffixZone(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	eventually(t, 30*time.Second, func() error {
 		var got v1alpha1.WildcardCertificatePolicy
@@ -251,7 +253,7 @@ func TestPolicyPrunesOnlyWhenAskedAndNeverTouchesKeyVault(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	betaKey := client.ObjectKey{Namespace: certs, Name: "wildcard-beta-com"}
 	alphaKey := client.ObjectKey{Namespace: certs, Name: "wildcard-alpha-com"}
@@ -349,7 +351,7 @@ func TestPolicyWithholdsPruningWhenDiscoveryFindsNothing(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	key := client.ObjectKey{Namespace: certs, Name: "wildcard-withhold-com"}
 	eventually(t, 30*time.Second, func() error {
@@ -430,7 +432,7 @@ func TestPolicyWithholdsPruningWhenAnExplicitlyRequestedSourceIsUnavailable(t *t
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	otherKey := client.ObjectKey{Namespace: certs, Name: "wildcard-other-com"}
 	eventually(t, 30*time.Second, func() error {
@@ -516,7 +518,7 @@ func TestPolicyPrunesWhenDiscoveryOmitsTheUnavailableSource(t *testing.T) {
 	if err := k8sClient.Create(ctx, policy); err != nil {
 		t.Fatalf("creating policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, policy) })
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
 
 	// Guards against the API server quietly reintroducing the default. Read
 	// through eventually because k8sClient is the manager's cached client, so a
@@ -700,4 +702,85 @@ func policyPasses(t *testing.T) float64 {
 		}
 	}
 	return passes
+}
+
+// The policy has done its part as soon as it has asked for a certificate, and says
+// Ready. CertificatesReady is about what it got, and has to follow that on its own:
+// the next regular pass is a minute away at best.
+func TestPolicyReportsWhetherItsCertificatesAreInKeyVault(t *testing.T) {
+	requireEnvtest(t)
+	ctx := t.Context()
+	const apps, certs, name = "ready-apps", "ready-certs", "wildcard-ready-com"
+	for _, ns := range []string{apps, certs} {
+		if err := k8sClient.Create(ctx, newNamespace(ns)); err != nil {
+			t.Fatalf("creating namespace %s: %v", ns, err)
+		}
+	}
+	if err := k8sClient.Create(ctx, newIngress(apps, "shop", "shop.ready.com")); err != nil {
+		t.Fatalf("creating ingress: %v", err)
+	}
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "ready"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones:                []string{"ready.com"},
+			IssuerRef:            v1alpha1.IssuerReference{Name: "letsencrypt-dns"},
+			CertificateNamespace: certs,
+			KeyVault:             v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	if err := k8sClient.Create(ctx, policy); err != nil {
+		t.Fatalf("creating policy: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), policy) })
+
+	expect := func(status metav1.ConditionStatus, reason string) {
+		t.Helper()
+		eventually(t, 20*time.Second, func() error {
+			var got v1alpha1.WildcardCertificatePolicy
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), &got); err != nil {
+				return err
+			}
+			if !meta.IsStatusConditionTrue(got.Status.Conditions, v1alpha1.ConditionReady) {
+				return fmt.Errorf("the policy is not Ready: %+v", got.Status.Conditions)
+			}
+			condition := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCertificatesReady)
+			if condition == nil || condition.Status != status || condition.Reason != reason {
+				return fmt.Errorf("CertificatesReady = %+v, want %s because of %s", condition, status, reason)
+			}
+			return nil
+		})
+	}
+	expect(metav1.ConditionFalse, controller.ReasonNotIssued)
+
+	// Now what cert-manager does: the Secret, then the status.
+	leaf := testutil.NewRootCA(t, "ready test CA").Issue(t, testutil.LeafOptions{DNSNames: []string{"*.ready.com"}})
+	key := client.ObjectKey{Namespace: certs, Name: name}
+	eventually(t, 10*time.Second, func() error {
+		var cert cmapi.Certificate
+		if err := k8sClient.Get(ctx, key, &cert); err != nil {
+			return err
+		}
+		now := metav1.Now()
+		cert.Status.Conditions = []cmapi.CertificateCondition{{
+			Type: cmapi.CertificateConditionReady, Status: "True", Reason: "Ready", LastTransitionTime: &now, ObservedGeneration: cert.Generation,
+		}}
+		return k8sClient.Status().Update(ctx, &cert)
+	})
+	if err := k8sClient.Create(ctx, newTLSSecret(t, certs, name+"-tls", leaf)); err != nil {
+		t.Fatalf("creating the Secret: %v", err)
+	}
+	expect(metav1.ConditionTrue, controller.ReasonSynced)
+
+	// A Secret that can no longer be used shows up as well.
+	eventually(t, 10*time.Second, func() error {
+		var secret corev1.Secret
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: certs, Name: name + "-tls"}, &secret); err != nil {
+			return err
+		}
+		secret.Data[corev1.TLSPrivateKeyKey] = testutil.NewRootCA(t, "another CA").Issue(t, testutil.LeafOptions{
+			DNSNames: []string{"*.ready.com"},
+		}).KeyPEM(t, testutil.PKCS8)
+		return k8sClient.Update(ctx, &secret)
+	})
+	expect(metav1.ConditionFalse, controller.ReasonNotSynced)
 }

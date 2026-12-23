@@ -165,7 +165,7 @@ func (h *harness) startOperator(t *testing.T, binary string, flags ...string) (s
 		"SSL_CERT_FILE="+caFile,
 		// Constructed by the workload identity credential at startup. The fake
 		// vault never issues an auth challenge, so no token is ever redeemed.
-		"AZURE_CLIENT_ID=00000000-0000-0000-0000-000000000000",
+		"AZURE_CLIENT_ID=22222222-2222-2222-2222-222222222222",
 		"AZURE_TENANT_ID=11111111-1111-1111-1111-111111111111",
 		"AZURE_FEDERATED_TOKEN_FILE="+tokenFile,
 		// Points the credential's token acquisition at the fake, so the workload

@@ -81,7 +81,11 @@ func ChooseVaultCertificateName(dnsNames []string, current string) (string, erro
 			return current, nil
 		}
 	}
-	return DeriveVaultCertificateName(PrimaryDNSName(dnsNames))
+	primary := PrimaryDNSName(dnsNames)
+	if primary == "" {
+		return "", ErrNoDNSNames
+	}
+	return DeriveVaultCertificateName(primary)
 }
 
 // DisambiguateVaultName appends a short digest of seed to name, for use when

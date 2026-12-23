@@ -38,7 +38,7 @@ data "azurerm_key_vault" "this" {
 }
 
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.2.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.3.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -60,7 +60,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.2.0"
+  version    = "0.3.0"
 
   values = [module.certoperator_identity.helm_values_yaml]
 }
@@ -132,6 +132,9 @@ sets both: the `azure.workload.identity/client-id` annotation on the
 ServiceAccount, and the `azure.workload.identity/use: "true"` label on the pod.
 Without the label the webhook skips the pod entirely and the operator fails at
 its next restart rather than at deploy time.
+
+Without a client ID the operator does not start, and its log names both. The zeros
+in the [kustomize install](install.md#kustomize) are a placeholder and count as none.
 
 ### The operator's role
 
@@ -221,6 +224,18 @@ azure:
   vaultOwnership: strict
 ```
 
+### One cluster for each certificate name
+
+Only one active cluster may write a certificate name in a vault. Two clusters with
+the same manifests have two different certificates for the same name, and each of
+them replaces the other's at every resync. The listener switches back and forth, and
+every import adds a version that stays for good. The tags do not stop it, because
+both clusters read a Secret with the same name. The sync warns with
+[`ReplacedInVault`](#a-sync-works-and-still-warns).
+
+Give each cluster a vault of its own, or its own `certificateName`. Do not apply the
+policy in a standby cluster before you switch over to it.
+
 ### Sovereign clouds
 
 A bare vault name is resolved against a DNS suffix, and the suffix differs per
@@ -238,15 +253,18 @@ allowlist entry resolves to a host no resource can ever match, and
 `ErrVaultNotAllowed` is deliberately not retryable, so every certificate fails
 permanently with `ConfigInvalid`.
 
-A resource may still override it — `spec.keyVault.cloud` wins where it is set —
-and `spec.keyVault.vaultURL` bypasses the question entirely, which is what a
-private endpoint needs anyway.
+A resource may still override it: `spec.keyVault.cloud` wins where it is set, and
+`spec.keyVault.vaultURL` names the cloud itself.
 
 ### Networking
 
 If the vault has network ACLs, add the gateway's subnet **explicitly** — with
 the `Microsoft.KeyVault` service endpoint — or use a private endpoint with the
 `privatelink.vaultcore.azure.net` zone linked.
+
+A private endpoint only changes where the vault's name leads to. The name stays, so
+`keyVault.name` and `allowedVaults` are the same with and without one. A URL that
+ends in `vaultcore.azure.net` counts as the same vault.
 
 Do not rely on the trusted-services bypass. Microsoft's own documentation
 disagrees with itself about whether Application Gateway qualifies, and the more
@@ -315,7 +333,12 @@ with backoff. Do not go looking for a misconfiguration on a brand-new identity.
 
 ### A sync resource sits on SourceNotFound and the Secret plainly exists
 
-The Secret is missing the label `certsync.vileend.io/managed=true`.
+If the message names a **temporary certificate**, the real one is not issued yet.
+With the annotation `cert-manager.io/issue-temporary-certificate`, cert-manager fills
+the Secret with a certificate of its own first. No client trusts it, so the operator
+waits. `kubectl describe certificate` says what holds up the real one.
+
+Otherwise the Secret is missing the label `certsync.vileend.io/managed=true`.
 
 This looks like a bug and is not one. The operator's Secret cache is scoped by
 that label **at the watch level**, not filtered afterwards:
@@ -360,11 +383,28 @@ Note this is per-Certificate and entirely declarative: there is no webhook and
 no hook into cert-manager. Certificates written by anyone else are unaffected,
 and cert-manager has no knowledge of this operator.
 
+### A resource reports SourceInvalid
+
+The Secret cannot be used as it is, and the message says why:
+
+- It is not of type `kubernetes.io/tls`.
+- `tls.crt` or `tls.key` is missing, empty, or not readable.
+- The key does not belong to the certificate.
+- The certificate has no DNS names.
+- The key is neither RSA nor ECDSA. Key Vault takes no other. For a cert-manager
+  `Certificate`, set `privateKey.algorithm` to one of the two.
+
+As soon as the Secret changes, the operator tries again.
+
 ### A resource reports ConfigInvalid naming a vault
 
 The vault is outside `azure.allowedVaults`. Either the resource names the wrong
 vault, or the allowlist is missing one the identity legitimately holds a role
 on. The condition message names both the vault requested and the permitted set.
+
+If the message is about the name or the URL itself, no vault can have that address.
+It is `https://<name>.vault.azure.net`, or the host of your cloud, and the name has
+3 to 24 letters, digits and hyphens.
 
 ### A resource reports VaultCertificateNotOwned
 
@@ -399,17 +439,31 @@ soft-deleted.
 
 ### A resource reports VaultConflict
 
-Key Vault refused the import with 409. Usually a **soft-deleted** certificate
-still holds the name: reading it answers "not found", writing it is refused.
-Recover it, which Key Vault Certificates Officer may do:
+Key Vault refused the import with 409. Its own text is at the end of the message and
+usually says which of these it is.
+
+**A soft-deleted certificate still holds the name.** Reading it answers "not found",
+writing it is refused. Recover it yourself, with Key Vault Certificates Officer on
+the vault. The operator never does that, and its import-only role does not allow it:
 
 ```console
 $ az keyvault certificate recover --vault-name my-vault -n wildcard-x-com
 ```
 
-At its next resync the operator brings it up to date. If the certificate belongs
-to another Secret, the resource reports `VaultCertificateNotOwned` instead; hand
-it over as described above.
+At its next resync the operator brings it up to date. If it is the right certificate,
+but disabled, the resource reports
+[`DisabledInVault`](#synced-is-true-but-ready-is-false-reason-disabledinvault). If it
+belongs to another Secret, the resource reports `VaultCertificateNotOwned`; hand it over
+as described above.
+
+**A key or a secret already uses the name.** A certificate needs a key and a secret of
+its own name. Give the resource another `certificateName`.
+
+**Another operation on the name is still running**, for example a certificate that
+somebody requested in the portal. Wait until it is finished, or cancel it.
+
+The operator tries again at its next resync. By default that is within about 66
+minutes.
 
 ### Synced is True but Ready is False, reason DisabledInVault
 
@@ -430,6 +484,24 @@ name would be taken by the soft-deleted certificate.
 The operator does not enable it by itself. Importing would mint a new enabled
 version, which quietly undoes a deliberate act on a security-sensitive object —
 and if whatever disabled it does so again, that repeats once per reconcile.
+
+A renewal is imported all the same, as a new and enabled version. The resource is
+Ready again and warns once with `ReplacedDisabledVersion`.
+
+### A sync works and still warns
+
+The certificate in Key Vault is the right one, and something about it needs a look.
+The message of `Ready` names every warning, and each of them is also a Warning event,
+at every pass until it is gone. Only `DisabledInVault` sets `Ready` to False.
+
+| Warning | What it means | What to do |
+|---|---|---|
+| `DisabledInVault` | The version in Key Vault is disabled, so Application Gateway cannot serve it. | [Enable it again](#synced-is-true-but-ready-is-false-reason-disabledinvault). |
+| `ReplacedDisabledVersion` | The version in Key Vault was disabled. An import replaced it with a new, enabled one. | Nothing, if it was a mistake. If somebody disabled it on purpose, disable the new version as well. |
+| `ReplacedInVault` | Somebody else replaced the certificate since the last sync, most likely a second cluster. The operator imported its own again. | Let [only one cluster](#one-cluster-for-each-certificate-name) write the name. |
+| `OwnedByAnotherSource` | The certificate matches, but it belongs to another Secret. Under `vaultOwnership: strict`, this is also said of one that the operator never imported. The next renewal will be refused. | The same as for [VaultCertificateNotOwned](#a-resource-reports-vaultcertificatenotowned), but before anything expires: run the command at the end of the message, or give the resource a `certificateName` of its own. |
+| `IncompleteChain` | The issuer of the certificate is not in `tls.crt`. Clients that do not know it refuse the connection. | If it is an intermediate, add its certificate there, below the first one. If it is a root that your clients trust, nothing. |
+| `ExpiryRegression` | The Secret holds a certificate that expires before the one in Key Vault. It was imported all the same. | Find out what wrote the Secret, for example a restored backup. |
 
 ### Imports fail with 403 and the role assignment looks correct
 

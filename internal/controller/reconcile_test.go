@@ -60,7 +60,7 @@ func newCluster(t *testing.T, funcs interceptor.Funcs, objects ...client.Object)
 	mapper.Add(cmapi.SchemeGroupVersion.WithKind("Certificate"), meta.RESTScopeNamespace)
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(funcs).
-		WithStatusSubresource(&v1alpha1.WildcardCertificatePolicy{}, &v1alpha1.KeyVaultCertificateSync{}).Build()
+		WithStatusSubresource(&v1alpha1.WildcardCertificatePolicy{}, &v1alpha1.KeyVaultCertificateSync{}, &cmapi.Certificate{}).Build()
 	recorder := events.NewFakeRecorder(100)
 	return &cluster{Client: c, recorder: recorder, policies: &WildcardCertificatePolicyReconciler{
 		Client: c, Scheme: scheme, Recorder: recorder, Clock: fixedClock{},
@@ -228,6 +228,10 @@ func TestOneFailingCertificateDoesNotStopTheOthers(t *testing.T) {
 			}
 			if policy.Status.RequiredCertificateCount != 3 {
 				t.Errorf("requiredCertificateCount = %d, want 3", policy.Status.RequiredCertificateCount)
+			}
+			pending := meta.FindStatusCondition(policy.Status.Conditions, v1alpha1.ConditionCertificatesReady)
+			if pending == nil || !strings.HasPrefix(pending.Message, "3 of 3 certificate(s) not ready, first wildcard-a-com: ") {
+				t.Errorf("CertificatesReady = %+v, want it to count all three", pending)
 			}
 			if tc.retried != (err != nil) || tc.retried == (result.RequeueAfter > 0) {
 				t.Errorf("Reconcile() = %+v, %v; want a retry with backoff: %v", result, err, tc.retried)
@@ -924,8 +928,8 @@ func bundleFor(t *testing.T, dnsNames ...string) *domain.Bundle {
 // Somebody may change the certificate in Key Vault, and nothing tells the operator.
 func TestASyncThatWorkedLooksAgain(t *testing.T) {
 	t.Parallel()
-	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "by-hand", Name: "again"}}
-	sync.Spec.KeyVault = v1alpha1.KeyVaultSpec{Name: "my-vault", Cloud: string(azure.CloudChina)}
+	sync := testSync("again")
+	sync.Spec.KeyVault.Cloud = string(azure.CloudChina)
 	c := newCluster(t, interceptor.Funcs{}, sync)
 	r := &KeyVaultCertificateSyncReconciler{
 		Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: oneBundle{bundleFor(t, "a.x.com")}, Vault: &emptyVault{},
@@ -937,7 +941,7 @@ func TestASyncThatWorkedLooksAgain(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(sync), sync); err != nil {
 		t.Fatal(err)
 	}
-	if want := "https://my-vault.vault.azure.cn/secrets/a-x-com"; sync.Status.SecretIdentifier != want {
+	if want := "https://my-vault.vault.azure.cn/secrets/again"; sync.Status.SecretIdentifier != want {
 		t.Errorf("secretIdentifier = %q, want %q", sync.Status.SecretIdentifier, want)
 	}
 }
@@ -952,8 +956,7 @@ func (*takenVault) Snapshot(context.Context, app.VaultRef) (domain.VaultSnapshot
 func TestStrictOwnershipReachesTheSync(t *testing.T) {
 	t.Parallel()
 	for mode, want := range map[domain.OwnershipMode]int{domain.OwnershipAdoptUntagged: 1, domain.OwnershipStrict: 0} {
-		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "by-hand", Name: "ownership"}}
-		sync.Spec.KeyVault.Name = "my-vault"
+		sync := testSync("ownership")
 		c, vault := newCluster(t, interceptor.Funcs{}, sync), &takenVault{}
 		r := &KeyVaultCertificateSyncReconciler{
 			Client: c.Client, Recorder: c.recorder, Clock: fixedClock{}, Source: oneBundle{bundleFor(t, "a.x.com")}, Vault: vault, Ownership: mode,
@@ -974,7 +977,7 @@ func TestASyncKeepsTheNameItHas(t *testing.T) {
 	bundle := bundleFor(t, "a.x.com", "shop.x.com")
 	for current, want := range map[string]string{"": "a-x-com", "shop-x-com": "shop-x-com"} {
 		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "by-hand", Name: "keeps-" + want}}
-		sync.Spec.KeyVault.Name = "my-vault"
+		sync.Spec.KeyVault.Name, sync.Spec.Source.SecretRef.Name = "my-vault", "any"
 		sync.Status.CertificateName = current
 		c, vault := newCluster(t, interceptor.Funcs{}, sync), &emptyVault{}
 		r := &KeyVaultCertificateSyncReconciler{

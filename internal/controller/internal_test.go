@@ -56,6 +56,7 @@ func TestClassify(t *testing.T) {
 		{"no private key", domain.ErrNoPrivateKey, ReasonSourceInvalid, false},
 		{"unsupported key", domain.ErrUnsupportedKey, ReasonSourceInvalid, false},
 		{"no dns names", domain.ErrNoDNSNames, ReasonSourceInvalid, false},
+		{"unusable secret", fmt.Errorf("x: %w", domain.ErrInvalidSource), ReasonSourceInvalid, false},
 		{"invalid vault name", domain.ErrInvalidVaultName, ReasonConfigInvalid, false},
 		{"invalid zone", domain.ErrInvalidZone, ReasonConfigInvalid, false},
 		{"invalid host", domain.ErrInvalidHost, ReasonConfigInvalid, false},
@@ -180,6 +181,17 @@ func TestGeneratedSyncPolicy(t *testing.T) {
 	}
 }
 
+// The API server refuses a status with a longer message, and the resource then goes on
+// saying what it said before. A proxy between here and Key Vault can answer with a page.
+func TestAMessageFitsIntoACondition(t *testing.T) {
+	t.Parallel()
+	var conditions []metav1.Condition
+	setFalse(&conditions, v1alpha1.ConditionReady, ReasonVaultError, strings.Repeat("x", 40_000), 1)
+	if got := len(conditions[0].Message); got != 32768 {
+		t.Errorf("the message has %d bytes, want 32768", got)
+	}
+}
+
 func TestShortenKeepsAnEventWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"", "short", strings.Repeat("x", maxEventNote)} {
@@ -289,9 +301,12 @@ func TestHandleOrphansTouchesNothingUnlessItMay(t *testing.T) {
 			policy.Spec.OrphanPolicy = tc.policy
 
 			// Certificates is nil, so an attempt to delete anything panics.
-			got, errs := (&WildcardCertificatePolicyReconciler{}).handleOrphans(t.Context(), policy, tc.state, tc.doubt)
+			got, kept, errs := (&WildcardCertificatePolicyReconciler{}).handleOrphans(t.Context(), policy, tc.state, tc.doubt)
 			if !strings.Contains(got, tc.want) || (tc.want == "" && got != "") || len(errs) != 0 {
 				t.Errorf("handleOrphans() = %q, %v, want %q", got, errs, tc.want)
+			}
+			if !slices.Equal(kept, tc.state.Orphans) {
+				t.Errorf("kept %v, want all of %v", kept, tc.state.Orphans)
 			}
 		})
 	}
@@ -448,12 +463,10 @@ func TestApplyOutcomeDropsTheGaugeOfARenamedCertificate(t *testing.T) {
 	}
 	notAfter := time.Unix(1700000000, 0)
 
-	r.applyOutcome(sync, app.SyncOutcome{
-		Action: domain.ActionImport, CertificateName: "wildcard-x-com", NotAfter: notAfter,
-	})
-	r.applyOutcome(sync, app.SyncOutcome{
-		Action: domain.ActionImport, CertificateName: "wildcard-y-com", NotAfter: notAfter,
-	})
+	for _, name := range []string{"wildcard-x-com", "wildcard-y-com"} {
+		r.applyOutcome(sync, app.SyncOutcome{Action: domain.ActionImport, CertificateName: name, NotAfter: notAfter})
+		exportSync(sync)
+	}
 
 	const want = `
 # HELP certsync_certificate_not_after_timestamp_seconds Expiry of the synced certificate, in unix seconds.
@@ -470,6 +483,7 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 	vectors := []*prometheus.MetricVec{
 		syncTotal.MetricVec, certificateNotAfter.MetricVec, lastSuccessTimestamp.MetricVec,
 		certificatesRequired.MetricVec, hostsSkipped.MetricVec,
+		notReadySince.MetricVec, certificatePendingSince.MetricVec, hostsUncovered.MetricVec,
 	}
 	reset := func() {
 		for _, vector := range vectors {
@@ -486,6 +500,10 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 		lastSuccessTimestamp.WithLabelValues("apps", name).Set(1)
 		certificatesRequired.WithLabelValues(name).Set(1)
 		hostsSkipped.WithLabelValues(name).Set(1)
+		notReadySince.WithLabelValues(kindSync, "apps", name).Set(1)
+		notReadySince.WithLabelValues(kindPolicy, "", name).Set(1)
+		certificatePendingSince.WithLabelValues(name, "wildcard-x-com").Set(1)
+		hostsUncovered.WithLabelValues(name, "malformed").Set(1)
 	}
 
 	c := newCluster(t, interceptor.Funcs{})
@@ -501,6 +519,7 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 
 	for collector, want := range map[prometheus.Collector]int{
 		syncTotal: 2, certificateNotAfter: 1, lastSuccessTimestamp: 1, certificatesRequired: 1, hostsSkipped: 1,
+		notReadySince: 2, certificatePendingSince: 1, hostsUncovered: 1,
 	} {
 		if got := testutil.CollectAndCount(collector); got != want {
 			t.Errorf("%d series left, want %d: %v", got, want, collector)

@@ -1,4 +1,23 @@
-{{- if and .Values.metrics.enabled (.Values.metrics.prometheusRule).enabled }}
+{{- if and (.Values.metrics).enabled (.Values.metrics.prometheusRule).enabled }}
+{{- /*
+Every pod that is scraped can put any text into a label, and people paste the commands
+below into a shell. So nothing gets into an alert that cannot be part of a name, and a
+"-" at the start, which would make it an option of the command, does not either.
+*/}}
+{{- $clean := `| reReplaceAll "^-|[^a-zA-Z0-9._-]" "_" }}` }}
+{{- $name := printf "{{ $labels.name %s" $clean }}
+{{- $certificate := printf "{{ $labels.certificate %s" $clean }}
+{{- $policy := printf "{{ $labels.policy %s" $clean }}
+{{- $reason := printf "{{ $labels.reason %s" $clean }}
+{{- /*
+The label "namespace" is the operator's own with the ServiceMonitor of this chart, and
+the one of the resource arrives as exported_namespace. A scraper that is set up to keep
+the labels of the operator has the one of the resource in "namespace".
+*/}}
+{{- $namespace := printf "{{ or $labels.exported_namespace $labels.namespace %s" $clean }}
+{{- $sync := printf "%s/%s" $namespace $name }}
+{{- $describeSync := printf "kubectl describe keyvaultcertificatesync -n %s %s" $namespace $name }}
+{{- $describeCertificate := printf "kubectl describe certificate -n %s %s" $namespace $name }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -13,44 +32,85 @@ spec:
   groups:
   - name: keyvault-certoperator
     rules:
+    # "without (pod, instance)" keeps an alert the same when the pod is replaced.
     - alert: CertSyncCertificateExpiringSoon
-      expr: certsync_certificate_not_after_timestamp_seconds - time() < {{ mul (int .Values.metrics.prometheusRule.expiryWarningDays) 86400 }}
+      expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryWarningDays) 86400 }}
       for: 1h
       labels:
         severity: warning
       annotations:
-        summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ `The certificate synced by {{ $labels.namespace }}/{{ $labels.name }} has not been renewed. Check the cert-manager Certificate and the sync resource's conditions.` | quote }}
+        summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
+        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncCertificateExpiryImminent
-      expr: certsync_certificate_not_after_timestamp_seconds - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
+      expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
       for: 15m
       labels:
         severity: critical
       annotations:
-        summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ `Application Gateway will serve an expired certificate for {{ $labels.namespace }}/{{ $labels.name }} unless it is renewed and synced.` | quote }}
+        summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
+        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncStale
-      expr: time() - certsync_last_success_timestamp_seconds > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
+      expr: time() - max without (pod, instance) (certsync_last_success_timestamp_seconds) > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
       for: 15m
       labels:
         severity: warning
       annotations:
-        summary: {{ `{{ $labels.namespace }}/{{ $labels.name }} has not synced for {{ $value | humanizeDuration }}` | quote }}
-        description: "The last successful sync is older than expected. Check the resource's Synced condition and the operator logs."
+        summary: {{ printf "%s has not synced for {{ $value | humanizeDuration }}" $sync | quote }}
+        description: {{ printf "The last successful sync is older than expected. Look at its conditions first, then at the operator's log: %s" $describeSync | quote }}
+    # The second half ends the alert when the resource is deleted. The first one still
+    # counts its last errors for half an hour.
     - alert: CertSyncFailing
-      expr: increase(certsync_sync_total{result="error"}[30m]) > 0
+      expr: increase(certsync_sync_total{result="error"}[30m]) > 0 and certsync_sync_total{result="error"}
       for: 30m
       labels:
         severity: warning
       annotations:
-        summary: {{ `Syncs of {{ $labels.namespace }}/{{ $labels.name }} keep failing` | quote }}
-        description: "The sync has been returning errors for at least an hour. The resource's Synced condition carries the reason."
+        summary: {{ printf "Syncs of %s keep failing" $sync | quote }}
+        description: {{ printf "The sync has been returning errors for at least 30 minutes. The Synced condition says why: %s" $describeSync | quote }}
+    # CertSyncFailing sees only errors that are tried again within minutes. The others
+    # wait for the next resync, which comes after 66 minutes at most. One that this
+    # resync repairs raises nothing.
+    - alert: CertSyncNotReady
+      expr: time() - max without (pod, instance) (certsync_not_ready_since_timestamp_seconds{kind="KeyVaultCertificateSync"}) > 5400
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: {{ printf "%s has not been ready for {{ $value | humanizeDuration }}" $sync | quote }}
+        description: {{ printf "Its certificate in Key Vault is missing, disabled or not kept up to date. The Ready condition says why: %s" $describeSync | quote }}
+    - alert: CertSyncPolicyNotReady
+      expr: time() - max without (pod, instance) (certsync_not_ready_since_timestamp_seconds{kind="WildcardCertificatePolicy"}) > 1800
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: {{ printf "Policy %s has not been ready for {{ $value | humanizeDuration }}" $name | quote }}
+        description: {{ printf "New hostnames may not get a certificate. The Ready condition says why: kubectl describe wildcardcertificatepolicy %s" $name | quote }}
+    # After a failed order, cert-manager waits an hour before it tries again.
+    - alert: CertSyncPolicyCertificateNotIssued
+      expr: time() - max without (pod, instance) (certsync_certificate_pending_since_timestamp_seconds) > 5400
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: {{ printf "Certificate %s has been pending for {{ $value | humanizeDuration }}" $certificate | quote }}
+        description: {{ printf "Policy %s needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady condition first: kubectl describe wildcardcertificatepolicy %s" $policy $policy | quote }}
+    - alert: CertSyncHostsNotCovered
+      expr: max without (pod, instance) (certsync_hosts_uncovered) > 0
+      for: 30m
+      labels:
+        severity: warning
+      annotations:
+        summary: {{ printf "Policy %s leaves {{ $value }} hostname(s) without a certificate" $policy | quote }}
+        description: {{ printf "The reason is %s. The policy lists them in status.skippedHosts: kubectl describe wildcardcertificatepolicy %s" $reason $policy | quote }}
+    # Every operator that works has this metric, whatever job scrapes it. "> 0" keeps
+    # the label of the metric out of the alert.
     - alert: CertSyncOperatorDown
-      expr: absent(up{job="{{ include "keyvault-certoperator.fullname" . }}-metrics"} == 1)
+      expr: absent(controller_runtime_max_concurrent_reconciles{controller="keyvaultcertificatesync"} > 0)
       for: 15m
       labels:
         severity: critical
       annotations:
         summary: "keyvault-certoperator is not being scraped"
-        description: "No running operator has been scraped for 15 minutes, so renewals are not reaching Key Vault and the other alerts cannot fire."
+        description: "No running operator has been scraped for 15 minutes, so renewals may not reach Key Vault and the other alerts cannot fire. Look at its pod first: kubectl describe pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}"
 {{- end }}

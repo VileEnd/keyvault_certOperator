@@ -88,18 +88,43 @@ metrics:
   port: 8443
   service:
     create: false
+  # A ClusterRole that allows reading the metrics, for a scraper that gets a 403. The
+  # chart cannot know which one that is, so it binds the role to nobody:
+  #
+  #   kubectl create clusterrolebinding certsync-metrics \
+  #     --clusterrole=keyvault-certoperator-metrics-reader \
+  #     --serviceaccount=<namespace>:<name>
+  #
+  # The Prometheus of kube-prometheus-stack and the one that Azure Monitor runs in
+  # AKS bring that permission along.
+  readerRole:
+    create: false
   serviceMonitor:
     enabled: false
+    # Empty means monitoring.coreos.com/v1. The Prometheus that Azure Monitor runs
+    # in AKS only looks at azmonitoring.coreos.com/v1.
+    apiVersion: ""
     interval: 30s
     labels: {}
+    # How Prometheus logs in. Empty means with the token of its own ServiceAccount,
+    # which it reads from a file. Where a ServiceMonitor must not name files, put a
+    # token into a Secret in the operator's namespace and name it here:
+    #
+    #   authorization:
+    #     credentials:
+    #       name: my-secret
+    #       key: token
+    authorization: {}
   # Alert rules for the Prometheus Operator. They need the metrics to be
   # scraped, so enable the Service and ServiceMonitor above as well (or scrape
   # the endpoint some other way).
   prometheusRule:
     enabled: false
     labels: {}
-    # Warn and page this long before a synced certificate expires. A renewal
-    # normally lands a month ahead, so reaching either means it is not arriving.
+    # Warn and page this long before a synced certificate expires. cert-manager
+    # renews when a third of the lifetime is left, so keep the warning below that.
+    # Let's Encrypt issues for 90 days, from 2027-02-10 for 64, and from 2028-02-16
+    # for 45. For 45 days set it to 10, because 14 leaves a renewal only one day.
     expiryWarningDays: 14
     expiryCriticalDays: 3
     # Fire when a resource has not synced successfully for this many seconds.
@@ -133,6 +158,9 @@ securityContext:
 logging:
   # Set to true for human-readable logs during development.
   development: false
+  # error, info, debug, or a number from 2 to 7 for even more. Empty means info, or
+  # debug if development is on.
+  level: ""
 
 # Extra environment variables for the manager container. Useful for a proxy, a
 # custom CA bundle via SSL_CERT_FILE, or AZURE_AUTHORITY_HOST in a sovereign

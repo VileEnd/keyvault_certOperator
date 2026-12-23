@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -97,6 +99,7 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 	if !sync.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	exportSync(&sync)
 
 	resync, problem := resyncInterval(sync.Spec.SyncPolicy)
 	if problem != "" {
@@ -105,14 +108,23 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 
 	outcome, err := r.sync(ctx, &sync)
 	if err != nil {
+		if stopped(ctx) {
+			return ctrl.Result{}, err
+		}
 		reason, retryable := classify(err, ReasonVaultError)
 		if reason == ReasonSourceNotFound {
-			log.V(1).Info("waiting for the source certificate", "reason", err.Error())
+			// Worth a line when it starts, but not again with every pass.
+			level := 0
+			if before := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady); before != nil && before.Reason == reason {
+				level = 1
+			}
+			log.V(level).Info("waiting for the source certificate", "reason", err.Error())
 		} else {
 			log.Error(err, "sync failed", "reason", reason, "retryable", retryable)
 			syncTotal.WithLabelValues(sync.Namespace, sync.Name, "error").Inc()
 		}
 
+		sync.Status.ObservedGeneration = sync.Generation
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, err.Error(), sync.Generation)
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionReady, reason, err.Error(), sync.Generation)
 		emit(r.Recorder, &sync, corev1.EventTypeWarning, reason, "Sync", err.Error())
@@ -139,7 +151,7 @@ func (r *KeyVaultCertificateSyncReconciler) Reconcile(ctx context.Context, req c
 func (r *KeyVaultCertificateSyncReconciler) sync(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) (app.SyncOutcome, error) {
-	vaultURL, err := azure.VaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
+	vaultURL, err := azure.ResourceVaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
 	if err != nil {
 		return app.SyncOutcome{}, fmt.Errorf("%w: %w", domain.ErrInvalidVaultName, err)
 	}
@@ -162,7 +174,9 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 			VaultURL:        vaultURL,
 			CertificateName: sync.Spec.KeyVault.CertificateName,
 		},
-		CurrentName: sync.Status.CertificateName,
+		CurrentName:    sync.Status.CertificateName,
+		LastThumbprint: sync.Status.LastSyncedThumbprint,
+		LastIdentifier: sync.Status.SecretIdentifier,
 	})
 }
 
@@ -189,7 +203,7 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 	sync.Status.SecretIdentifier = outcome.SecretIdentifier
 	sync.Status.LastSyncedThumbprint = outcome.Thumbprint
 	sync.Status.ChainDigest = outcome.ChainDigest
-	sync.Status.DNSNames = outcome.DNSNames
+	sync.Status.DNSNames = truncate(outcome.DNSNames, maxReportedDNSNames)
 	sync.Status.NotAfter = &notAfter
 	sync.Status.LastSyncTime = &now
 	if outcome.Version != "" {
@@ -202,35 +216,32 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 		message = fmt.Sprintf("imported into Key Vault (%s)", outcome.Reason)
 		emit(r.Recorder, sync, corev1.EventTypeNormal, ReasonImported, "Import", message)
 	}
-	if outcome.Warning != "" {
-		emit(r.Recorder, sync, corev1.EventTypeWarning, outcome.WarningReason, "Sync", outcome.Warning)
+	for _, warning := range outcome.Warnings {
+		emit(r.Recorder, sync, corev1.EventTypeWarning, warning.Reason, "Sync", warning.Message)
 	}
 
 	setTrue(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, message, sync.Generation)
-	if outcome.WarningReason == domain.ReasonDisabledInVault {
+	if slices.ContainsFunc(outcome.Warnings, func(w domain.Warning) bool { return w.Reason == domain.ReasonDisabledInVault }) {
 		// Synced is true -- the vault holds the right bytes -- but Ready is not,
 		// because the certificate is not actually being served. Reporting Ready
 		// here is what would let a listener stay down with nothing to look at.
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionReady,
-			domain.ReasonDisabledInVault, outcome.Warning, sync.Generation)
+			domain.ReasonDisabledInVault, withWarnings(outcome.Warnings), sync.Generation)
 	} else {
 		setTrue(&sync.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced,
-			"certificate is available at "+outcome.SecretIdentifier, sync.Generation)
+			withWarnings(outcome.Warnings, "certificate is available at "+outcome.SecretIdentifier), sync.Generation)
 	}
 
 	syncTotal.WithLabelValues(sync.Namespace, sync.Name, string(outcome.Action)).Inc()
-	lastSuccessTimestamp.WithLabelValues(sync.Namespace, sync.Name).Set(float64(r.Clock.Now().Unix()))
 	if previousName != "" && previousName != outcome.CertificateName {
 		certificateNotAfter.DeleteLabelValues(sync.Namespace, sync.Name, previousName)
 	}
-	certificateNotAfter.
-		WithLabelValues(sync.Namespace, sync.Name, outcome.CertificateName).
-		Set(float64(outcome.NotAfter.Unix()))
 }
 
 func (r *KeyVaultCertificateSyncReconciler) updateStatus(
 	ctx context.Context, sync *v1alpha1.KeyVaultCertificateSync,
 ) error {
+	exportSync(sync)
 	return updateStatus(ctx, r.Client, sync)
 }
 
@@ -293,6 +304,22 @@ func specOrDeletionChanged() predicate.Predicate {
 			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() ||
 				e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
 		},
+	}
+}
+
+// readyChanged lets an update through with which a sync resource starts or stops
+// being Ready for what it asks for now.
+func readyChanged() predicate.Predicate {
+	ready := func(obj client.Object) bool {
+		sync, ok := obj.(*v1alpha1.KeyVaultCertificateSync)
+		if !ok {
+			return false
+		}
+		why, _ := unready(sync, meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady))
+		return why == ""
+	}
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool { return ready(e.ObjectOld) != ready(e.ObjectNew) },
 	}
 }
 

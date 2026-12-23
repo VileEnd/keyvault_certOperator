@@ -12,6 +12,10 @@ const (
 	// CRD is installed. Its absence degrades the policy controller loudly rather
 	// than failing it: the required certificates are still reported.
 	ConditionCertManagerAvailable = "CertManagerAvailable"
+	// ConditionCertificatesReady reports whether every certificate a policy looks
+	// after is issued and in Key Vault. Ready does not wait for that, because
+	// issuing can take long and Flux holds back what depends on the policy.
+	ConditionCertificatesReady = "CertificatesReady"
 )
 
 // PKCS12Profile selects the algorithm set used to build the PFX sent to Key Vault.
@@ -56,15 +60,17 @@ type CertificateSourceSpec struct {
 // KeyVaultSpec identifies the target vault and certificate object.
 // +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.vaultURL)",message="exactly one of name or vaultURL must be set"
 type KeyVaultSpec struct {
-	// Name is the Key Vault's short name, resolved against Cloud. Mutually
+	// Name is the Key Vault's short name, resolved against Cloud. It is also right
+	// for a vault with a private endpoint, which only changes DNS. Mutually
 	// exclusive with VaultURL.
 	// +optional
 	// +kubebuilder:validation:MinLength=3
 	// +kubebuilder:validation:MaxLength=24
 	Name string `json:"name,omitempty"`
 
-	// VaultURL is the vault's full base URL. Use this for sovereign clouds or a
-	// private endpoint. Mutually exclusive with Name.
+	// VaultURL is the vault's full base URL, such as
+	// https://my-vault.vault.azure.net. It names the vault and its cloud at once.
+	// Mutually exclusive with Name.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^https://.+$`
 	VaultURL string `json:"vaultURL,omitempty"`

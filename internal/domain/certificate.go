@@ -3,7 +3,6 @@ package domain
 import (
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha1" // #nosec G505 -- SHA-1 here is an identifier (Azure's x5t), not a security primitive.
 	"crypto/sha256"
@@ -74,7 +73,7 @@ func parseCertificates(certPEM []byte) ([]*x509.Certificate, error) {
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("parsing certificate: %w", err)
+			return nil, fmt.Errorf("%w: parsing certificate: %w", ErrInvalidSource, err)
 		}
 		certs = append(certs, cert)
 	}
@@ -100,10 +99,10 @@ func ParsePrivateKey(keyPEM []byte) (crypto.PrivateKey, error) {
 		}
 		if key, ok := tryParseKey(block.Bytes); ok {
 			switch key.(type) {
-			case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey:
+			case *rsa.PrivateKey, *ecdsa.PrivateKey:
 				return key, nil
 			default:
-				return nil, fmt.Errorf("%w: %T", ErrUnsupportedKey, key)
+				return nil, fmt.Errorf("%w %T: Key Vault takes RSA and ECDSA keys", ErrUnsupportedKey, key)
 			}
 		}
 	}

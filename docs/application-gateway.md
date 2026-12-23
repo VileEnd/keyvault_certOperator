@@ -159,8 +159,8 @@ Wire up all three:
    Application Gateway"*.
 3. The operator's own metrics, which catch the other half of the problem — an
    operator that is running happily while certificates quietly age out. The chart
-   ships the first two of these as alert rules; turn them on with
-   `metrics.enabled=true` and `metrics.prometheusRule.enabled=true`:
+   ships these and [a few more](../README.md#monitoring) as alert rules; turn them on
+   with `metrics.enabled=true` and `metrics.prometheusRule.enabled=true`:
 
 ```promql
 # Certificates expiring within 14 days
@@ -170,8 +170,8 @@ Wire up all three:
 # each one about every hour, so a shorter limit fires on a healthy system.
 (time() - certsync_last_success_timestamp_seconds) > 10800
 
-# Hostnames the policy is not covering
-certsync_hosts_skipped > 0
+# Hostnames in a zone of a policy that none of its certificates covers
+certsync_hosts_uncovered > 0
 ```
 
 Error codes worth recognising: `ApplicationGatewayKeyVaultSecretException`,
@@ -186,7 +186,7 @@ by Azure's Application Gateway certificate requirements table:
 
 | Requirement | Azure's wording | What the operator does |
 |---|---|---|
-| Chain | *"Full chain: leaf → intermediate(s) → root (root is optional but recommended)"* | Sends leaf + intermediates. Let's Encrypt's `fullchain` has no root, and that is accepted. |
+| Chain | *"Full chain: leaf → intermediate(s) → root (root is optional but recommended)"* | Sends every certificate in `tls.crt`, in this order, and adds none. The sync warns with `IncompleteChain` when the leaf's issuer is not in there. Let's Encrypt's `fullchain` has no root, and that is accepted. |
 | Encryption | *"TripleDES-SHA1 recommended (maximum compatibility)"* | Defaults to the `legacy` profile, which is exactly TripleDES-SHA1. |
 | Password | *"Can be blank or have a password (Key Vault handles this)"* | Either works; Key Vault strips it on import. |
 | Private key | *"Must be included"* | Always included. |

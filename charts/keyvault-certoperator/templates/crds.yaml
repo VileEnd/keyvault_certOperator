@@ -40,10 +40,13 @@ spec:
       type: string
     - jsonPath: .status.notAfter
       name: Not After
-      type: date
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -107,15 +110,17 @@ spec:
                     type: string
                   name:
                     description: |-
-                      Name is the Key Vault's short name, resolved against Cloud. Mutually
+                      Name is the Key Vault's short name, resolved against Cloud. It is also right
+                      for a vault with a private endpoint, which only changes DNS. Mutually
                       exclusive with VaultURL.
                     maxLength: 24
                     minLength: 3
                     type: string
                   vaultURL:
                     description: |-
-                      VaultURL is the vault's full base URL. Use this for sovereign clouds or a
-                      private endpoint. Mutually exclusive with Name.
+                      VaultURL is the vault's full base URL, such as
+                      https://my-vault.vault.azure.net. It names the vault and its cloud at once.
+                      Mutually exclusive with Name.
                     pattern: ^https://.+$
                     type: string
                 type: object
@@ -332,6 +337,15 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .status.conditions[?(@.type=="CertificatesReady")].status
+      name: Certs Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.skippedHostCount
+      name: Skipped
+      type: integer
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -546,15 +560,17 @@ spec:
                     type: string
                   name:
                     description: |-
-                      Name is the Key Vault's short name, resolved against Cloud. Mutually
+                      Name is the Key Vault's short name, resolved against Cloud. It is also right
+                      for a vault with a private endpoint, which only changes DNS. Mutually
                       exclusive with VaultURL.
                     maxLength: 24
                     minLength: 3
                     type: string
                   vaultURL:
                     description: |-
-                      VaultURL is the vault's full base URL. Use this for sovereign clouds or a
-                      private endpoint. Mutually exclusive with Name.
+                      VaultURL is the vault's full base URL, such as
+                      https://my-vault.vault.azure.net. It names the vault and its cloud at once.
+                      Mutually exclusive with Name.
                     pattern: ^https://.+$
                     type: string
                 type: object
@@ -691,7 +707,11 @@ spec:
                     type: array
                 type: object
               conditions:
-                description: Conditions holds Ready, Discovered and CertManagerAvailable.
+                description: |-
+                  Conditions holds Ready, Discovered, CertManagerAvailable and
+                  CertificatesReady. Ready means that the policy did its part: it found the
+                  hostnames and asked for the certificates. CertificatesReady means that they
+                  are issued and in Key Vault.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -821,6 +841,30 @@ spec:
                   - secretIdentifier
                   - secretName
                   - zone
+                  type: object
+                maxItems: 100
+                type: array
+              retainedCertificates:
+                description: |-
+                  RetainedCertificates are certificates that this policy generated and does not
+                  require any more. They go on being renewed and synced, but a change to the
+                  policy does not reach them: one whose issuer is removed will expire. When no
+                  listener uses such a certificate, delete its Certificate and its sync resource.
+                items:
+                  description: RetainedCertificate is one that stays although the
+                    policy does not require it.
+                  properties:
+                    issuer:
+                      description: |-
+                        Issuer renews it, written as kind/name. It is empty if the Certificate is
+                        gone, and then nothing renews it.
+                      type: string
+                    name:
+                      description: Name is the cert-manager Certificate and Key Vault
+                        certificate name.
+                      type: string
+                  required:
+                  - name
                   type: object
                 maxItems: 100
                 type: array

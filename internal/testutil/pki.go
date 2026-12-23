@@ -8,6 +8,7 @@ package testutil
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,8 @@ const (
 	RSA2048 KeyType = iota
 	// ECDSAP256 mirrors Certbot's default since 2.0.
 	ECDSAP256
+	// Ed25519 is one that cert-manager can create and Key Vault does not take.
+	Ed25519
 )
 
 // KeyEncoding selects how a private key is marshalled to PEM.
@@ -61,6 +64,9 @@ type LeafOptions struct {
 	NotBefore time.Time
 	NotAfter  time.Time
 	KeyType   KeyType
+	// SubjectSerial is the serialNumber attribute of the subject, which is not
+	// the serial number of the certificate.
+	SubjectSerial string
 }
 
 // NewRootCA creates a self-signed certificate authority.
@@ -98,20 +104,32 @@ func (a *Authority) Intermediate(t *testing.T, commonName string) *Authority {
 // Issue creates an end-entity certificate signed by a.
 func (a *Authority) Issue(t *testing.T, opts LeafOptions) *Leaf {
 	t.Helper()
+	key, tmpl := newLeaf(t, opts)
+	return &Leaf{Cert: signCert(t, tmpl, a.Cert, key.Public(), a.Key), Key: key, Chain: []*x509.Certificate{a.Cert}}
+}
+
+// SelfSigned creates an end-entity certificate that is its own issuer.
+func SelfSigned(t *testing.T, opts LeafOptions) *Leaf {
+	t.Helper()
+	key, tmpl := newLeaf(t, opts)
+	return &Leaf{Cert: signCert(t, tmpl, tmpl, key.Public(), key), Key: key}
+}
+
+func newLeaf(t *testing.T, opts LeafOptions) (crypto.Signer, *x509.Certificate) {
+	t.Helper()
 	if opts.NotBefore.IsZero() {
 		opts.NotBefore = time.Now().Add(-time.Hour)
 	}
 	if opts.NotAfter.IsZero() {
 		opts.NotAfter = time.Now().Add(90 * 24 * time.Hour)
 	}
-	key := newKey(t, opts.KeyType)
 	cn := ""
 	if len(opts.DNSNames) > 0 {
 		cn = opts.DNSNames[0]
 	}
-	tmpl := &x509.Certificate{
+	return newKey(t, opts.KeyType), &x509.Certificate{
 		SerialNumber:          serial(t),
-		Subject:               pkix.Name{CommonName: cn},
+		Subject:               pkix.Name{CommonName: cn, SerialNumber: opts.SubjectSerial},
 		DNSNames:              opts.DNSNames,
 		NotBefore:             opts.NotBefore,
 		NotAfter:              opts.NotAfter,
@@ -119,7 +137,6 @@ func (a *Authority) Issue(t *testing.T, opts LeafOptions) *Leaf {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	return &Leaf{Cert: signCert(t, tmpl, a.Cert, key.Public(), a.Key), Key: key, Chain: []*x509.Certificate{a.Cert}}
 }
 
 // WithChain replaces the leaf's recorded issuing chain, for tests that need a
@@ -200,18 +217,26 @@ func EncodeKeyPEM(t *testing.T, key crypto.Signer, enc KeyEncoding) []byte {
 
 func newKey(t *testing.T, kt KeyType) crypto.Signer {
 	t.Helper()
-	if kt == RSA2048 {
+	switch kt {
+	case RSA2048:
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			t.Fatalf("generating RSA key: %v", err)
 		}
 		return key
+	case Ed25519:
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generating Ed25519 key: %v", err)
+		}
+		return key
+	default:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generating ECDSA key: %v", err)
+		}
+		return key
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generating ECDSA key: %v", err)
-	}
-	return key
 }
 
 func signCert(t *testing.T, tmpl, parent *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) *x509.Certificate {

@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	"sigs.k8s.io/yaml"
 
@@ -101,8 +102,9 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	t.Setenv("AZURE_TENANT_ID", "22222222-2222-2222-2222-222222222222")
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
 
-	// newPod starts an operator that has every permission but the one on without.
-	newPod := func(without string) pod {
+	// newPod starts an operator that has every permission but the one on without. It
+	// looks into every namespace, or only into those in watch.
+	newPod := func(without string, watch ...string) pod {
 		t.Helper()
 		user := "without-" + without
 		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}}
@@ -133,7 +135,7 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 			credentialMode: string(azure.CredentialWorkloadIdentity),
 			vaultOwnership: string(domain.OwnershipAdoptUntagged),
 			azureCloud:     string(azure.CloudChina),
-			allowedVaults:  "my-vault",
+			allowedVaults:  "my-vault", watchNamespaces: strings.Join(watch, ","),
 		}
 		managerOpts := managerOptions(opts)
 		managerOpts.LeaderElectionNamespace = namespace
@@ -210,6 +212,33 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	if name := holder(); name != "" {
 		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
 	}
+
+	newPod("another-namespace", namespace)
+	policy := &v1alpha1.WildcardCertificatePolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "elsewhere"},
+		Spec: v1alpha1.WildcardCertificatePolicySpec{
+			Zones: []string{"x.com"}, MaxCertificates: 1, CertificateNamespace: "kube-system",
+			IssuerRef: v1alpha1.IssuerReference{Name: "any"}, KeyVault: v1alpha1.KeyVaultSpec{Name: "my-vault"},
+		},
+	}
+	create(policy)
+	says(t, admin, policy, &policy.Status.Conditions, domain.ErrNamespaceNotWatched.Error())
+	// The alert CertSyncOperatorDown looks for this metric with this name.
+	eventually(t, func() error {
+		families, err := metrics.Registry.Gather()
+		if err != nil {
+			return err
+		}
+		for _, family := range families {
+			for _, metric := range family.GetMetric() {
+				if family.GetName() == "controller_runtime_max_concurrent_reconciles" &&
+					metric.GetLabel()[0].GetValue() == "keyvaultcertificatesync" && metric.GetGauge().GetValue() > 0 {
+					return nil
+				}
+			}
+		}
+		return errors.New("the sync controller does not run under this name")
+	})
 }
 
 // doesItsWork checks what an operator can do with the roles and the flags it has, and
@@ -272,31 +301,33 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 
 	// Both controllers know the vaults and the cloud from the flags. In another cloud,
 	// my-vault would have an address that is not on the list.
-	says := func(obj client.Object, conditions *[]metav1.Condition, want string) {
-		t.Helper()
-		eventually(t, func() error {
-			if err := admin.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
-				return err
-			}
-			ready := meta.FindStatusCondition(*conditions, v1alpha1.ConditionReady)
-			if ready == nil || !strings.Contains(ready.Reason+": "+ready.Message, want) {
-				return fmt.Errorf("%T %s: Ready = %+v, want %q", obj, obj.GetName(), ready, want)
-			}
-			return nil
-		})
-	}
 	syncTo := func(name, vault string) *v1alpha1.KeyVaultCertificateSync {
 		sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 		sync.Spec.Source.SecretRef.Name, sync.Spec.KeyVault.Name = "none", vault
 		return sync
 	}
 	allowed := syncTo("wildcard-gateway-com", "my-vault")
-	says(allowed, &allowed.Status.Conditions, "SourceNotFound: ")
+	says(t, admin, allowed, &allowed.Status.Conditions, "SourceNotFound: ")
 	elsewhere, forbidden := policyFor("another-vault"), syncTo("elsewhere", "another-vault")
 	create(elsewhere)
 	create(forbidden)
-	says(elsewhere, &elsewhere.Status.Conditions, "https://another-vault.vault.azure.cn")
-	says(forbidden, &forbidden.Status.Conditions, "https://another-vault.vault.azure.cn")
+	says(t, admin, elsewhere, &elsewhere.Status.Conditions, "https://another-vault.vault.azure.cn")
+	says(t, admin, forbidden, &forbidden.Status.Conditions, "https://another-vault.vault.azure.cn")
+}
+
+// says waits until the Ready condition of a resource has this in its reason or message.
+func says(t *testing.T, admin client.Client, obj client.Object, conditions *[]metav1.Condition, want string) {
+	t.Helper()
+	eventually(t, func() error {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		ready := meta.FindStatusCondition(*conditions, v1alpha1.ConditionReady)
+		if ready == nil || !strings.Contains(ready.Reason+": "+ready.Message, want) {
+			return fmt.Errorf("%T %s: Ready = %+v, want %q", obj, obj.GetName(), ready, want)
+		}
+		return nil
+	})
 }
 
 // pod is an operator that runs inside this test.

@@ -6,6 +6,122 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.3.0
+
+It tells you when something is wrong, and where to look.
+
+**Do you use the chart's alerts?** If something is broken already, the first ones fire
+about six minutes after the upgrade, and the last ones within two hours.
+
+**New**
+
+- **A policy says whether its certificates are really there.** Its condition
+  `CertificatesReady` is True when every certificate is issued and in Key Vault. If
+  not, the message names the first one, what cert-manager says about it, and where to
+  look. `Ready` still means that the policy did its part, because Flux waits for it.
+- **Retained certificates are listed** with their issuer in
+  `status.retainedCertificates`. They were only counted, so nobody noticed when the
+  issuer of one was removed and it was about to expire.
+- **`kubectl get` shows more:** the reason if something is not ready, and for a policy
+  also whether its certificates are ready and how many hostnames it skipped.
+- **Warnings about a certificate that is synced and still needs a look.** Each one is a
+  Warning event, and the message of `Ready` names all of them.
+  The [guide](docs/azure-setup.md#a-sync-works-and-still-warns)
+  says what to do.
+  - `ReplacedInVault`: somebody else replaced the certificate, most likely a second
+    cluster. Only one active cluster may write a certificate name in a vault.
+  - `OwnedByAnotherSource`: the certificate matches, but it belongs to another Secret, so
+    the next renewal will be refused.
+  - `IncompleteChain`: the issuer of the certificate is not in `tls.crt`.
+  - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
+- **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
+  `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
+  `CertSyncHostsNotCovered`. Every alert says what to look at first, with the command
+  for it. [All alerts](README.md#monitoring).
+- **Three new metrics** for them: since when something is not ready, since when a
+  certificate is missing, and how many hostnames in your zones have none.
+- Four chart values: `metrics.readerRole.create` for a ClusterRole that
+  [a scraper with a 403](README.md#monitoring) needs, `metrics.serviceMonitor.apiVersion`
+  for the Prometheus that Azure Monitor runs in AKS, `metrics.serviceMonitor.authorization`
+  for one that must not read its token from a file, and `logging.level`.
+
+**Fixed: security**
+
+- **No log level shows a private key.** From `--zap-log-level=8` on, the operator could
+  write whole Secrets into its log. The flag now stops at 7. The chart had no value for
+  it, so this only concerns you if you patched it into the Deployment. If you did, renew
+  the certificates with new keys.
+- **Messages do not repeat what they should not.** The error about a wrong `vaultURL`
+  showed the whole address, with a password if there was one in it. And a sync could
+  bring any text into its message through `secretRef.name`. A name that no Secret can
+  have is now `SourceInvalid`, without the name.
+
+**Fixed: status**
+
+- **Ready no longer stays True while Key Vault cannot be reached.** A pass that ran out
+  of time could not write its result, and neither could one with a very long error, such
+  as the page of a proxy.
+- **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
+  certificate.
+- **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+  type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
+  the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
+  does not take. A certificate without DNS names was `ConfigInvalid`.
+- **Without a client ID the operator does not start.** With an empty one, or with the
+  zeros that `install.yaml` comes with, it said that it is ready and failed at every
+  sync. The message names what to check.
+- A policy says so if its `certificateNamespace` is not one of the `watchNamespaces`.
+- A sync of a certificate with more than 100 names reports its result.
+- Somebody who changes a generated resource at the same moment no longer makes the
+  policy say Ready=False.
+
+**Fixed: alerts and metrics**
+
+- **An error that comes back every hour raises an alert within two hours.** The operator
+  tries some errors again only once an hour, for example a Secret without a usable
+  certificate. `CertSyncFailing` cannot see those. The new `CertSyncNotReady` can.
+- **The alerts name the right resource.** They printed the namespace of the operator
+  instead of the one the resource is in.
+- **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
+  it under another job name than the chart's, this critical alert never went away. It
+  looks at `controller_runtime_max_concurrent_reconciles`, so let that metric through if
+  your scraper filters.
+- **A new pod no longer turns an alert about expiry or a stale sync into two,** and does
+  not make it wait from the beginning again. These alerts lose the labels `pod` and
+  `instance`.
+- **The expiry metrics survive a restart.** They came back only with the next good
+  sync, so they were missing while Key Vault could not be reached.
+- `CertSyncFailing` ends when you delete the resource. It went on for several minutes.
+
+**Fixed: Key Vault**
+
+- **A vault with a private endpoint works with every address of it.** A `vaultURL` with
+  `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
+  never log in there. It now means the same vault as the plain name, and so does an
+  entry in `allowedVaults`. A private endpoint only changes DNS, so the name is enough.
+  A `vaultURL` that ends in `:443` had the same problem, and works as well.
+- **An import is sent again only when Key Vault is throttling.** After a server error or
+  a lost connection it was sent up to three more times, although Key Vault may have
+  stored it already. Each of them could add a version, and a version stays for good.
+- **A renewal over a disabled version is Ready.** The new version is enabled, but the
+  resource said for an hour that Application Gateway cannot serve it.
+- **cert-manager's temporary certificate is not imported.** With the annotation
+  `cert-manager.io/issue-temporary-certificate`, the Secret first holds a certificate
+  that no client trusts. The operator now waits for the real one.
+- **`VaultConflict` names all three causes.** A soft-deleted certificate is one. A key or
+  a secret can have the name as well, or another operation on it is still running.
+
+**Changed**
+
+- A `vaultURL` that no vault can have is `ConfigInvalid` at once, and a policy with one
+  orders no certificates. Before, the operator tried it again and again.
+- The event about a mistake in a policy has the reason `ConfigInvalid`, like its
+  condition. It was `DiscoveryFailed`.
+
+**Before you go back to 0.2.0 or older**, replace a `vaultURL` with `vaultcore`,
+`privatelink.vaultcore` or `:443` in it by `keyVault.name`. Older versions cannot log in
+there, so nothing would renew the certificates in Key Vault.
+
 ## 0.2.0
 
 One bad entry no longer harms the others.

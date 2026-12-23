@@ -61,6 +61,13 @@ var sources = []source{
 		note:     "What the metrics endpoint needs to authenticate and authorize a scraper.",
 	},
 	{
+		template: "keyvault-certoperator.metricsReaderRules",
+		file:     "config/rbac/metrics_auth_role.yaml",
+		kind:     "ClusterRole",
+		name:     "metrics-reader",
+		note:     "What a scraper needs to read the metrics endpoint.",
+	},
+	{
 		template: "keyvault-certoperator.leaderElectionRules",
 		file:     "config/rbac/leader_election_role.yaml",
 		kind:     "Role",
