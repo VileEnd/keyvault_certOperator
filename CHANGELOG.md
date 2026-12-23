@@ -8,32 +8,38 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 ## 0.5.1
 
-It fixes what was still open, above all for zones with more than 100 hostnames and for
-policies that share a namespace.
+It fixes mistakes in zones with more than 100 hostnames, and between policies with the same
+`certificateNamespace`.
 
 **New**
 
 - **A Secret name that cannot exist is refused at once**, for example `My-Secret` or
   `other-namespace/my-secret` in a `KeyVaultCertificateSync`. Before, the resource waited
-  for ever. One that is in your cluster already stays there and says `SourceInvalid`. A
-  new cluster refuses the same file, so correct it.
+  for ever. One that is in your cluster already stays there and says `SourceInvalid`. If it
+  comes from Git, correct it there, because a new cluster refuses it.
 
 **Fixed**
 
-- **A full certificate keeps the names that are in use.** A certificate holds 100 names.
-  In a zone with more, a new hostname could push out one that a listener still uses, if
-  nothing routed that one at the moment or if it had got a zone of its own. Now the new one
-  waits in `status.skippedHosts` until the certificate renews. 0.4.0 fixed only a part of
-  this.
-- **Policies no longer take each other's names.** With zones like `foo.example.com` and
-  `foo-example.com`, the second policy never got a certificate. With `orphanPolicy: Prune`
-  it could also take over the name, and a listener got a certificate for other hostnames.
-  Now it gets a name of its own if both have the same `certificateNamespace`. If one of
-  your policies says that a certificate belongs to another policy, look at its
-  `status.applicationGateway.listeners` after the upgrade.
-- **A certificate that Key Vault refuses is `SourceInvalid`**, for example one with an RSA
-  key of 8192 bits. The message ends in Key Vault's own words. Before, the operator sent it
-  again every few minutes.
+- **A full certificate keeps the names that are in use.** A certificate holds 100 names. In
+  a zone with more, a new hostname could push out one that a listener still uses. Now the
+  new one waits in `status.skippedHosts`, until the certificate renews and one of its names
+  is no longer routed. If all stay in use, add a zone for the new hostname, such as
+  `new.x.com`, and it gets a certificate of its own. 0.4.0 fixed only a part of this.
+- **Policies no longer take each other's certificate names.** With zones like
+  `foo.example.com` and `foo-example.com`, the second policy never got a certificate. With
+  `orphanPolicy: Prune` it could also take over the name, and a listener got a certificate
+  for other hostnames. Now it gets a name of its own, if both have the same
+  `certificateNamespace` and no zone of one lies inside a zone of the other. So if one of
+  your policies says that a certificate belongs to another policy, it gets one under a new
+  name with the upgrade. Point your listeners at the name in its
+  `status.applicationGateway.listeners`.
+- **An upgrade from 0.2.0 or 0.3.0 no longer mixes up two certificates.** If one policy has
+  zones like the two above, 0.4.0 and 0.5.0 could take the certificate of one for that of
+  the other. They then asked for a third one and, with `orphanPolicy: Prune`, stopped
+  renewing one that was in use.
+- **A certificate that Key Vault refuses is `SourceInvalid`.** The message ends in Key
+  Vault's own words. Before, the operator sent it again and again, in the end about every 17
+  minutes.
 
 **Changed**
 
@@ -41,12 +47,17 @@ policies that share a namespace.
   That does not hide any Secret, because `list` shows its content as well.
   [`secretNamespaces`](docs/install.md#read-secrets-in-fewer-namespaces) does.
 - The Terraform example for AKS uses version 3 of the Helm provider. If you apply the
-  example itself and not a copy, run `terraform init -upgrade` once. The module is the same.
+  example itself and not a copy, run `terraform init -upgrade` once. That also takes the
+  newest azurerm provider. The module is the same.
+- `make deploy` and `make install` stop if kubectl points at a cluster that is not on your
+  machine. To go on, name it: `make deploy CLUSTER=my-context`.
 - There are now [rules for contributions](CONTRIBUTING.md).
 
-**Before you go back to 0.5.0 or older**, look at `status.skippedHosts`. If a zone has more
-than 100 hostnames, the older version gives those that wait the places of names that
-nothing routes at the moment. Take these out of your listeners first.
+**Before you go back to 0.5.0 or older**, look at `status.skippedHosts`. If a name waits
+there because the certificate already carries 100 names, the older version puts it on at
+once. It takes off another one for it, and a listener may use that. So first remove the
+routes of the hostnames that wait. If a `*.x.com` waits because of `issueZoneWildcards`,
+switch that off.
 
 ## 0.5.0
 

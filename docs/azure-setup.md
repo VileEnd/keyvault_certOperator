@@ -393,9 +393,10 @@ The Secret cannot be used as it is, and the message says why:
 - The certificate has no DNS names.
 - The key is neither RSA nor ECDSA. Key Vault takes no other. For a cert-manager
   `Certificate`, set `privateKey.algorithm` to one of the two.
-- Key Vault refuses the certificate. The message ends in its own words. Microsoft lists
+- Key Vault refuses the certificate. The message ends in its own words.
+  [Microsoft lists](https://learn.microsoft.com/azure/key-vault/keys/about-keys#key-types-and-protection-methods)
   RSA keys with 2048, 3072 or 4096 bits, and ECDSA keys on the curves P-256, P-384 and
-  P-521. `privateKey.size: 8192` in a cert-manager `Certificate` is too much.
+  P-521. So use no `privateKey.size` above 4096 in a cert-manager `Certificate`.
 - No Secret can have the name in `spec.source.secretRef`. Only lower-case letters,
   digits, hyphens and dots are possible. A new resource with such a name is refused.
 

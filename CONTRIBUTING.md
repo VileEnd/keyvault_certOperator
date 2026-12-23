@@ -30,7 +30,7 @@ is watching. So these rules come before everything else:
 - **One place for each fact.** If it is needed somewhere else as well, it is generated
   from there, or a test compares the two.
 - **Dependencies point inward:** `domain` ← `app` ← `infra` and `controller` ← `cmd`. A
-  decision belongs into `domain`, which knows neither Kubernetes nor Azure. See
+  decision belongs in `domain`, which knows neither Kubernetes nor Azure. See
   [Architecture](README.md#architecture).
 - **Simple words** in docs, messages and comments. A message says what to do, and a
   comment says why something is the way it is.
@@ -45,7 +45,7 @@ is watching. So these rules come before everything else:
 3. Correct the docs that your change makes wrong, and say in `CHANGELOG.md` what a user
    notices.
 4. Every change gets a code review and a security review. Somebody else then checks each
-   find, because a reviewer can be wrong as well.
+   finding, because a reviewer can be wrong as well.
 
 **Leave every real cluster alone.** `make` targets that could damage one stop unless
 kubectl points at a cluster on this machine. Nothing stops a `kubectl` or `helm` that you
@@ -53,8 +53,8 @@ run yourself.
 
 Two things look like mistakes, and are none:
 
-- CI looks for the test `TestUpgradeChangesNothing` by its name. Whoever renames it has to
-  change `ci.yaml` too.
+- CI looks for some end-to-end tests by their names, such as `TestUpgradeChangesNothing`.
+  Whoever renames one has to change `ci.yaml` too.
 - actionlint does not know `cache-mode` yet, and complains about it three times.
 
 ## Releasing
@@ -66,9 +66,9 @@ fails, re-run its failed jobs, and do not start a new one. The steps are in
 
 ## If you are a coding agent
 
-All of this holds for you too. And two things more:
+All of this holds for you too. And two more things:
 
 - If the owner has asked you for a change, finish it: tests, both reviews, pull request,
-  merge and release, without asking in between. Let a second agent check each find.
+  merge and release, without asking in between. Let a second agent check each finding.
 - Do without tools that ask for permission, such as the ones for scheduled tasks.
   `.claude/settings.json` allows Context7, for looking things up in documentation.

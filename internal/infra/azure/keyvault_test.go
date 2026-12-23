@@ -416,9 +416,9 @@ func TestAnImportIsSentAgainOnlyWhenItWasThrottled(t *testing.T) {
 	}
 }
 
-// Key Vault takes no RSA key with 8192 bits, for example. It would refuse the same
-// certificate again every few minutes, and only its own text says what is wrong. A
-// missing permission is different: it can arrive at any time.
+// Key Vault can refuse a certificate for good, for example because of its key. It would do
+// so again each time, and only its own text says what is wrong. A missing permission is
+// different: it can arrive at any time.
 func TestARefusedCertificateIsAnInvalidSource(t *testing.T) {
 	t.Parallel()
 	for status, invalid := range map[failure]bool{http.StatusBadRequest: true, http.StatusForbidden: false} {
