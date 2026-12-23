@@ -149,6 +149,9 @@ stops when it reads one.
 The same operator as 0.1.3 with current libraries. Nothing is issued or imported
 again.
 
+**Did you install 0.1.3 with `kubectl apply -f`,** and set the client ID by hand? The
+new `install.yaml` would reset it. [This keeps it](docs/install.md#upgrade).
+
 **Fixed**
 
 - **The chart starts with its default values.** It asked for the image `0.1.3`, and

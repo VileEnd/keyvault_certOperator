@@ -284,15 +284,41 @@ func reasons(warnings []domain.Warning) []string {
 	return out
 }
 
-func TestHandOverCommandQuotesWhatAShellWouldRun(t *testing.T) {
+func TestNoCommandToRunWithTextFromTheResource(t *testing.T) {
 	t.Parallel()
 	// A vault URL is free text on the resource, and the person who pastes the
-	// command holds more rights in Azure than the person who wrote it.
-	ref := app.VaultRef{VaultURL: "https://my-vault.vault.azure.net/;id'$(id)", CertificateName: "x"}
+	// command holds more rights in Azure than the person who wrote it. Quotes do
+	// not help: "kubectl get -o yaml" doubles them, and PowerShell reads them
+	// differently.
+	bundle := newBundle(t, "*.x.com", "x.com")
+	for _, host := range []string{"v';whoami;'.vault.azure.net", "v$(whoami).vault.azure.net", "v .vault.azure.net", "v\nwhoami.vault.azure.net"} {
+		req := request()
+		req.Vault.VaultURL = "https://" + host
+		messageFor := func(inVault []byte) string {
+			vault := &fakeVault{snapshot: domain.VaultSnapshot{
+				Exists: true, Enabled: true, Thumbprint: inVault, ChainDigest: bundle.ChainDigest(), ManagedSource: "team-b/their-tls",
+			}}
+			outcome, err := newSyncer(&fakeSource{bundle: bundle}, vault, &fakeEncoder{}).Sync(t.Context(), req)
+			if errors.Is(err, domain.ErrVaultCertificateNotOwned) {
+				return err.Error()
+			}
+			if err != nil || len(outcome.Warnings) != 1 {
+				t.Fatalf("Sync = %+v, %v; want a refusal or one warning", outcome, err)
+			}
+			return outcome.Warnings[0].Message
+		}
 
-	const want = `--id 'https://my-vault.vault.azure.net/;id'\''$(id)/certificates/x' --tags `
-	if got := ref.HandOverCommand(request().Source); !strings.Contains(got, want) {
-		t.Errorf("command = %s\nwant it to contain %s", got, want)
+		for what, message := range map[string]string{
+			"the refusal": messageFor([]byte("someone else's leaf")),
+			"the warning": messageFor(bundle.Thumbprint()),
+		} {
+			if strings.Contains(message, "whoami") || strings.Contains(message, "az keyvault") {
+				t.Errorf("%s for %q has a command in it: %s", what, host, message)
+			}
+			if !strings.HasSuffix(message, "choose another certificateName") {
+				t.Errorf("%s for %q does not say what to do: %s", what, host, message)
+			}
+		}
 	}
 }
 

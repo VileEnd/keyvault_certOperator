@@ -31,9 +31,14 @@ func TestVaultURL(t *testing.T) {
 		{"private endpoint, china", "https://my-vault.privatelink.vaultcore.azure.cn", "", "https://my-vault.vault.azure.cn", false},
 		{"the other name in DNS", "https://my-vault.vaultcore.azure.net", "", "https://my-vault.vault.azure.net", false},
 		{"port 443 is what https means", "https://my-vault.vault.azure.net:443/", "", "https://my-vault.vault.azure.net", false},
-		{"path is dropped", "https://my-vault.vault.azure.net/secrets/x?y=z", "", "https://my-vault.vault.azure.net", false},
 		// It is in the secret identifier, which must not change under a listener.
 		{"case of the name is kept", "https://My-Vault.VAULT.azure.net", "", "https://My-Vault.vault.azure.net", false},
+		// The address goes into a command that an administrator is told to run, so
+		// nothing but the vault itself may come through. %3F turns the rest of the
+		// path into a query, and Key Vault then answers as if it were not there.
+		{"path is dropped", "https://my-vault.vault.azure.net/a/b", "", "https://my-vault.vault.azure.net", false},
+		{"escaped path is dropped", "https://my-vault.vault.azure.net/%3Fx=;whoami;%23", "", "https://my-vault.vault.azure.net", false},
+		{"query, fragment and user are dropped", "https://u:p@my-vault.vault.azure.net/?x=;whoami#y", "", "https://my-vault.vault.azure.net", false},
 		{"empty", "", "", "", true},
 		{"plaintext URL", "http://my-vault.vault.azure.net", "", "", true},
 		{"name too short", "ab", "", "", true},

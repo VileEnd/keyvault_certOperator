@@ -154,19 +154,30 @@ The operator restarts once. Your certificates, their names and your listeners st
 as they are, and nothing is issued or imported again. What changed is in the
 [release notes](https://github.com/VileEnd/keyvault_certOperator/releases).
 
+**Did you apply `install.yaml` directly,** and set the client ID afterwards or in
+your copy of the file? Then the new file puts the placeholder back and drops your
+list of vaults, and no renewed certificate reaches Key Vault. Put both settings into
+a `kustomization.yaml` first, as [shown above](#kustomize), and upgrade with
+`kubectl apply -k .`.
+
 **Leave `image.tag` empty.** Each chart runs the program it was released with.
 Charts before 0.1.4 needed `image.tag` to start at all, so yours may still set
 `v0.1.1`, `v0.1.2`, `v0.1.3` or `latest`. Newer charts ignore these four, and you
 do not have to remove them. If you set another tag, or use your own copy of the
-image through `image.repository`, change the tag together with the version.
+image through `image.repository`, change the tag together with the version. The same
+goes for an image that you set outside the values, with `postRenderers`,
+`spec.images` or `images:` in a `kustomization.yaml`: the old program would keep
+running, and Flux would still report the new version.
 
-**Name one version, not a range.** With a range, such as `semver: ">=0.1.4"`, Flux
-deploys every new release by itself.
+**Name one version, not a range and not a branch.** With a range, such as
+`semver: ">=0.1.4"`, Flux deploys every new release by itself. The branch `main`
+names a version before its image is published.
 
 ## Go back
 
-Set the old version again, in the same place. Do not use `image.tag` for it: that
-runs the old program with the permissions and CRDs of the new chart.
+Set the old version again, in the same place. Do not use `image.tag` for it: the
+chart ignores the four tags above, and any other tag runs that program with the
+permissions and CRDs of the new chart.
 
 The [changelog](../CHANGELOG.md) says so if there is something to do before that.
 From 0.2.0 back to 0.1.x there is.
@@ -245,7 +256,10 @@ until it is applied. Then:
     clusterrole/keyvault-certoperator-metrics-reader
   ```
 
-  Then [hand the CRDs to Helm](#helm-refuses-the-crds) and install the chart.
+  Then [hand the CRDs to Helm](#helm-refuses-the-crds) and install the chart. With
+  Helm 4, add `--server-side=false` to this first run; later runs remember it.
+  Otherwise Helm stops with a conflict at the next version that changes a CRD, because
+  kubectl still counts as an owner. If that already happened, the flag repairs it.
 
 ### From the chart to kustomize
 

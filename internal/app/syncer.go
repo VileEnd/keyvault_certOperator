@@ -170,8 +170,11 @@ func (s *Syncer) checkOwnership(snapshot domain.VaultSnapshot, req SyncRequest) 
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w; choose another certificateName, or let this Secret replace it by running: %s",
-		err, req.Vault.HandOverCommand(req.Source))
+	advice := "choose another certificateName"
+	if command := req.Vault.HandOverCommand(req.Source); command != "" {
+		advice += ", or let this Secret replace it by running: " + command
+	}
+	return fmt.Errorf("%w; %s", err, advice)
 }
 
 func tagsFor(req SyncRequest, bundle *domain.Bundle) map[string]string {

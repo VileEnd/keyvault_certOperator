@@ -4,7 +4,7 @@ name: Release
 # install.yaml. hack/release.sh holds the steps and the reasons for their order.
 #
 # Only what is missing gets published, and nothing that exists is changed. If a run
-# fails, run its failed jobs again.
+# fails, re-run its failed jobs: a new run takes the newest commit of main.
 on:
   push:
     tags: ["v*"]

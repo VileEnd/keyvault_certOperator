@@ -181,6 +181,7 @@ case "$CASE" in
     ;;
 
   chart)
+    # Expanded below in a way that bash 3.2 accepts for an empty list.
     values=()
     # The chart of v0.1.3 names an image that did not exist. Everybody who runs it
     # has this value, and keeps it when the version changes.
@@ -188,13 +189,13 @@ case "$CASE" in
 
     step "installing the released chart with Helm 3"
     install_chart bin/helm3 "$(make -s print-CHARTS)/keyvault-certoperator" \
-      --version "${RELEASE#v}" "${values[@]}"
+      --version "${RELEASE#v}" ${values[@]+"${values[@]}"}
     kubectl apply -f "$RESOURCES"
     expect_running "$(kubectl get deployment -n "$NAMESPACE" -o jsonpath='{.items[0].spec.template.spec.containers[0].image}')"
     remember
 
     step "upgrading to $VERSION with Helm 4 and the same values"
-    install_chart bin/helm "$CHART" "${values[@]}"
+    install_chart bin/helm "$CHART" ${values[@]+"${values[@]}"}
     expect_running "$IMAGE:$VERSION"
     expect_unchanged
 
