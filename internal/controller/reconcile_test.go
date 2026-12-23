@@ -476,6 +476,45 @@ func TestADoubtfulPassChangesNothing(t *testing.T) {
 	}
 }
 
+// Application Gateway refuses a second listener with the same hostname. While discovery
+// is in doubt, the old certificate for one stays in the list next to the new one.
+func TestADoubtfulPassListsEachHostnameOnce(t *testing.T) {
+	t.Parallel()
+	policy, ingress := testPolicy("x.com"), routes("www.b.x.com")
+	policy.Spec.Discovery = &v1alpha1.DiscoverySpec{Gateways: new(true)}
+	c := newCluster(t, interceptor.Funcs{}, policy, ingress)
+	if _, _, err := c.pass(t); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(ingress), ingress); err != nil {
+		t.Fatal(err)
+	}
+	ingress.Spec.Rules = routes("www.a.x.com", "www.b.x.com").Spec.Rules
+	if err := c.Update(t.Context(), ingress); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		got, _, err := c.pass(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := map[string][]string{}
+		for _, listener := range got.Status.ApplicationGateway.Listeners {
+			for _, name := range listener.Hostnames {
+				listed[name] = append(listed[name], listener.KeyVaultSecretID)
+			}
+		}
+		if len(listed) != 2 || len(listed["*.a.x.com"]) != 1 ||
+			!slices.Equal(listed["*.b.x.com"], []string{"https://my-vault.vault.azure.net/secrets/wildcard-b-x-com"}) {
+			t.Errorf("listeners = %v, want each hostname once, and *.b.x.com where it was", listed)
+		}
+		if got.Status.ApplicationGateway.ListenerCount != int32(len(got.Status.ApplicationGateway.Listeners)) {
+			t.Errorf("listenerCount = %d for %+v", got.Status.ApplicationGateway.ListenerCount, got.Status.ApplicationGateway.Listeners)
+		}
+	}
+}
+
 func samePlanned(a, b v1alpha1.PlannedCertificate) bool {
 	return a.Name == b.Name && slices.Equal(a.DNSNames, b.DNSNames) && slices.Equal(a.KeptNames, b.KeptNames)
 }

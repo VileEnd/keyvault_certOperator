@@ -115,6 +115,48 @@ func TestBuildPlanKeepsARoutedNameWhereItWas(t *testing.T) {
 	}
 }
 
+// A name that moved to another certificate stays on the old one as well, and so does
+// one that a doubtful pass did not see. If the CA refuses it, it must not take all the
+// other names down with it.
+func TestBuildPlanGivesUpKeptNamesBeforeTheCertificateExpires(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		change func(*domain.ExistingCertificate)
+		kept   bool
+	}{
+		{"renewals failed for half of the time that was left", func(c *domain.ExistingCertificate) { c.RenewalFailed = true }, false},
+		{"a renewal is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false},
+		{"there is still time", func(c *domain.ExistingCertificate) {
+			c.RenewalFailed, c.RenewalTime, c.NotAfter = true, now.AddDate(0, 0, -14), now.AddDate(0, 0, 16)
+		}, true},
+		// The cluster was switched off, or cert-manager was.
+		{"nobody has tried yet", func(*domain.ExistingCertificate) {}, true},
+		{"a renewal has just begun", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-time.Minute) }, true},
+		{"the expiry is not known", func(c *domain.ExistingCertificate) { c.RenewalFailed, c.NotAfter = true, time.Time{} }, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			have := served("wildcard-x-com", "*.b.x.com", "*.unseen.x.com", "*.x.com")
+			have.RenewalTime, have.NotAfter = now.AddDate(0, 0, -16), now.AddDate(0, 0, 14)
+			tc.change(&have)
+
+			certs := plan(t, domain.PlanInput{
+				Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com", "b.x.com"},
+				Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: false,
+			}).Certificates
+			var want []string
+			if tc.kept {
+				want = []string{"*.b.x.com", "*.unseen.x.com"}
+			}
+			if got := certs[1].KeptNames; certs[1].Name != "wildcard-x-com" || !slices.Equal(got, want) {
+				t.Errorf("%s keeps %v, want %v", certs[1].Name, got, want)
+			}
+		})
+	}
+}
+
 // The zones are what the policy may ask a CA for, so a name outside them goes
 // at once.
 func TestBuildPlanKeepsNothingOutsideTheZones(t *testing.T) {

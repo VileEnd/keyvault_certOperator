@@ -16,7 +16,8 @@ One bad entry no longer harms the others.
   was taken off the certificate at once, so the certificate was issued again, and the
   listener that served the name got one without it. A name now stays until the next
   renewal, and longer if something still routes it. The new status field `keptNames`
-  shows such names.
+  shows such names. They never cost you the certificate: if it cannot be renewed, they
+  leave it in time.
 - **A hostname that the CA refuses no longer blocks its zone.** The zone's
   certificate could not be renewed any more, and the policy still said Ready. Names
   that every public CA refuses are now skipped and listed in `status.skippedHosts`.
@@ -77,8 +78,12 @@ One bad entry no longer harms the others.
 
 **Before you go back to 0.1.x**
 
-Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
-stops when it reads one.
+- Correct every `resyncInterval` that a Warning event complains about. Version 0.1.x
+  stops when it reads one.
+- Set `keyVault.certificateName` in every sync that has none, to the name in its
+  `status.certificateName`. Version 0.1.x takes the first hostname of the certificate
+  instead. If that has changed since, it imports under another name, and the listener
+  no longer gets renewals.
 
 ## 0.1.4
 

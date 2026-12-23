@@ -416,18 +416,7 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 	policy.Status.RequiredCertificateCount = int32(len(required))
 	policy.Status.RequiredCertificates = truncate(required, maxReportedCertificates)
 
-	// A certificate may carry more names than one listener can serve, so they are
-	// split here into sets that can actually be configured.
-	var listeners []v1alpha1.ListenerGuidance
-	for _, cert := range required {
-		for _, group := range domain.SplitListenerHostnames(cert.DNSNames) {
-			listeners = append(listeners, v1alpha1.ListenerGuidance{
-				Hostnames:        group,
-				KeyVaultSecretID: cert.SecretIdentifier,
-			})
-		}
-	}
-
+	listeners := listenersFor(required, policy.Status.ApplicationGateway)
 	// Emitted as data for Terraform or the CLI to apply. The operator holds no
 	// ARM permissions and never writes gateway configuration itself.
 	policy.Status.ApplicationGateway = &v1alpha1.ApplicationGatewayGuidance{
@@ -490,6 +479,49 @@ func requiredCertificates(
 		slices.SortStableFunc(required, func(a, b v1alpha1.PlannedCertificate) int { return strings.Compare(a.Name, b.Name) })
 	}
 	return required
+}
+
+// listenersFor says which listeners serve the certificates. before is what the last
+// pass said.
+//
+// Application Gateway takes each hostname once. While discovery is in doubt, two
+// certificates can have the same one: the old certificate stays in the list, and a new
+// one is planned. Then the listener stays where it is.
+func listenersFor(
+	required []v1alpha1.PlannedCertificate, before *v1alpha1.ApplicationGatewayGuidance,
+) []v1alpha1.ListenerGuidance {
+	inUse := map[string]string{}
+	if before != nil {
+		for _, listener := range before.Listeners {
+			for _, name := range listener.Hostnames {
+				inUse[name] = listener.KeyVaultSecretID
+			}
+		}
+	}
+	serves := map[string]string{}
+	for _, cert := range required {
+		for _, name := range cert.DNSNames {
+			if _, taken := serves[name]; !taken || inUse[name] == cert.SecretIdentifier {
+				serves[name] = cert.SecretIdentifier
+			}
+		}
+	}
+
+	var listeners []v1alpha1.ListenerGuidance
+	for _, cert := range required {
+		var names []string
+		for _, name := range cert.DNSNames {
+			if serves[name] == cert.SecretIdentifier {
+				names = append(names, name)
+			}
+		}
+		// A certificate may carry more names than one listener can serve, so they are
+		// split here into sets that can actually be configured.
+		for _, group := range domain.SplitListenerHostnames(names) {
+			listeners = append(listeners, v1alpha1.ListenerGuidance{Hostnames: group, KeyVaultSecretID: cert.SecretIdentifier})
+		}
+	}
+	return listeners
 }
 
 func (r *WildcardCertificatePolicyReconciler) updateStatus(

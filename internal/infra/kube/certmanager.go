@@ -70,12 +70,16 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		if cert.Status.RenewalTime != nil {
 			have.RenewalTime = cert.Status.RenewalTime.Time
 		}
+		if cert.Status.NotAfter != nil {
+			have.NotAfter = cert.Status.NotAfter.Time
+		}
 		if issuing := trueCondition(cert, cmapi.CertificateConditionIssuing); issuing != nil && issuing.LastTransitionTime != nil {
 			have.IssuingSince = issuing.LastTransitionTime.Time
 		}
 		// After a failed renewal the certificate is still Ready, because the one
 		// it has is good. It is not when its names changed.
-		have.Failed = cert.Status.LastFailureTime != nil && trueCondition(cert, cmapi.CertificateConditionReady) == nil
+		have.RenewalFailed = cert.Status.LastFailureTime != nil
+		have.Failed = have.RenewalFailed && trueCondition(cert, cmapi.CertificateConditionReady) == nil
 		found[cert.Name] = have
 	}
 	return slices.SortedFunc(maps.Values(found), func(a, b domain.ExistingCertificate) int {
