@@ -483,10 +483,15 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 make test          # unit suites + envtest controller suite
 make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
+make test-oldest   # the controllers, on the oldest Kubernetes that the CRDs support
 make lint
 make check-manifests   # fail if generated files drift
+make check-helm-manifests   # the same for those in the chart
+make check-version # one version everywhere
 make helm-lint     # the chart, with Helm 4 and Helm 3
 make check-alerts  # each alert fires when it should, and only then
+make tf-fmt tf-validate   # the Terraform module
+make vulncheck     # known vulnerabilities that this code can reach
 make run           # against a local cluster, using az-CLI credentials
 ```
 

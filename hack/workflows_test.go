@@ -299,6 +299,25 @@ func TestReleasePublishesWhatCITested(t *testing.T) {
 	}
 }
 
+// Whoever has run all that the README lists should not be surprised by CI.
+func TestReadmeListsTheChecksOfCI(t *testing.T) {
+	t.Parallel()
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ci workflow
+	readYAML(t, "../.github/workflows/ci.yaml", &ci)
+	for _, job := range ci.Jobs {
+		for _, step := range job.Steps {
+			check, ok := strings.CutPrefix(step.Run, "make ")
+			if ok && !regexp.MustCompile(`(?m)^make (\S+ )*`+check+`( |$)`).Match(readme) {
+				t.Errorf("CI runs make %s, and the README does not list it", check)
+			}
+		}
+	}
+}
+
 // Dependabot only looks where it is told to, and what it does not look at grows
 // old without anybody noticing.
 func TestDependabotLooksEverywhere(t *testing.T) {
