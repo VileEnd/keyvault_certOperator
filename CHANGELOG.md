@@ -6,6 +6,51 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.3.0
+
+It tells you when something is wrong.
+
+**Fixed**
+
+- **A vault with a private endpoint works with every address of it.** A `vaultURL` with
+  `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
+  never log in there. It now means the same vault as the plain name, and so does an
+  entry in `allowedVaults`. A private endpoint only changes DNS, so the name is enough.
+- **An import is sent again only when Key Vault is throttling.** After a server error or
+  a lost connection it was sent up to three more times, although Key Vault may have
+  stored it already. Each of them could add a version, and a version stays for good.
+- **A renewal over a disabled version is Ready.** The new version is enabled, but the
+  resource said for an hour that Application Gateway cannot serve it.
+- **cert-manager's temporary certificate is not imported.** With the annotation
+  `cert-manager.io/issue-temporary-certificate`, the Secret first holds a certificate
+  that no client trusts. The operator now waits for the real one.
+- **A Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong type,
+  or with a missing or broken `tls.crt` or `tls.key`, was `VaultError` and tried again
+  and again. Ed25519 keys belong to this group too, because Key Vault does not take them.
+- **Without a client ID the operator does not start.** With an empty one, or with the
+  zeros that `install.yaml` comes with, it said that it is ready and failed at every
+  sync. The message names what to check.
+- **`VaultConflict` names all three causes.** A soft-deleted certificate is one. A key or
+  a secret can have the name as well, or another operation on it is still running.
+
+**New**
+
+- **Warnings about a certificate that is synced and still needs a look.** Each one is a
+  Warning event, and the message of `Ready` names all of them.
+  The [guide](https://github.com/VileEnd/keyvault_certOperator/blob/main/docs/azure-setup.md#a-sync-works-and-still-warns)
+  says what to do.
+  - `ReplacedInVault`: somebody else replaced the certificate, most likely a second
+    cluster. Only one active cluster may write a certificate name in a vault.
+  - `OwnedByAnotherSource`: the certificate matches, but it belongs to another Secret, so
+    the next renewal will be refused.
+  - `IncompleteChain`: the issuer of the certificate is not in the Secret.
+  - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
+
+**Changed**
+
+- A `vaultURL` that no vault can have is `ConfigInvalid` at once. Before, the operator
+  tried it again and again. A user name in the URL is refused as well.
+
 ## 0.2.0
 
 One bad entry no longer harms the others.

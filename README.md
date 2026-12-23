@@ -259,6 +259,14 @@ manage certificates yourself.
 > design. Generated certificates get the label automatically via cert-manager's
 > `secretTemplate`.
 
+**Only one active cluster may write a certificate name in a vault.** Two of them
+replace each other's certificate at every resync. Give each cluster
+[a vault or a name of its own](docs/azure-setup.md#one-cluster-for-each-certificate-name).
+
+A sync can work and still warn, for example that the intermediate is missing or that
+somebody else replaced the certificate in Key Vault. The message of `Ready` says so,
+and [this table](docs/azure-setup.md#a-sync-works-and-still-warns) says what to do.
+
 ## Monitoring
 
 Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
