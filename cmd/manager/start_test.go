@@ -1,0 +1,243 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+
+	"github.com/VileEnd/keyvault_certOperator/internal/domain"
+	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
+)
+
+// An upgrade as Kubernetes does it: the old pod leads until a new one is ready.
+// A new pod that may not read something it needs must not get that far. One with
+// the roles that ship with the operator does, and takes over once the old one
+// leaves.
+func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
+	assets, err := testutil.EnvtestAssets()
+	if err != nil {
+		t.Skipf("run 'make setup-envtest' to enable this test: %v", err)
+	}
+	gatewayAPI, err := testutil.ModuleDir("sigs.k8s.io/gateway-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../config/crd/bases", filepath.Join(gatewayAPI, "config", "crd", "standard")},
+		ErrorIfCRDPathMissing: true,
+		BinaryAssetsDirectory: assets,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("starting envtest: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stopping envtest: %v", err)
+		}
+	})
+	admin, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(obj client.Object) {
+		t.Helper()
+		if err := admin.Create(t.Context(), obj); err != nil {
+			t.Fatalf("creating %T %s: %v", obj, obj.GetName(), err)
+		}
+	}
+
+	const namespace = "default"
+	var (
+		work  rbacv1.ClusterRole
+		leads rbacv1.Role
+	)
+	readManifest(t, "../../config/rbac/role.yaml", &work)
+	readManifest(t, "../../config/rbac/leader_election_role.yaml", &leads)
+	leads.Namespace = namespace
+	create(&leads)
+
+	now := metav1.NowMicro()
+	oldPod, lifetime := "the-old-pod", int32(3600)
+	lease := &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: managerOptions(options{}).LeaderElectionID},
+		Spec: coordinationv1.LeaseSpec{
+			HolderIdentity: &oldPod, LeaseDurationSeconds: &lifetime, AcquireTime: &now, RenewTime: &now,
+		},
+	}
+	create(lease)
+
+	t.Setenv("AZURE_CLIENT_ID", "11111111-1111-1111-1111-111111111111")
+	t.Setenv("AZURE_TENANT_ID", "22222222-2222-2222-2222-222222222222")
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
+
+	// newPod starts an operator that has every permission but the one on without.
+	newPod := func(without string) pod {
+		t.Helper()
+		user := "without-" + without
+		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}}
+		for _, rule := range work.Rules {
+			rule.Resources = slices.DeleteFunc(slices.Clone(rule.Resources), func(r string) bool { return r == without })
+			if len(rule.Resources) > 0 {
+				role.Rules = append(role.Rules, rule)
+			}
+		}
+		subjects := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}
+		create(role)
+		create(&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user}, Subjects: subjects,
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
+		})
+		create(&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: user}, Subjects: subjects,
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: leads.Name},
+		})
+		// Every signed-in user is in this group, a ServiceAccount too.
+		identity, err := env.AddUser(envtest.User{Name: user, Groups: []string{"system:authenticated"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		opts := options{
+			metricsAddr: "0", probeAddr: freeAddress(t), leaderElection: true,
+			credentialMode: string(azure.CredentialWorkloadIdentity),
+			vaultOwnership: string(domain.OwnershipAdoptUntagged),
+			azureCloud:     string(azure.CloudPublic),
+		}
+		managerOpts := managerOptions(opts)
+		managerOpts.LeaderElectionNamespace = namespace
+		managerOpts.Controller.SkipNameValidation = new(true) // several operators in one process
+		mgr, err := newManager(identity.Config(), managerOpts, opts, func() { t.Errorf("%s: wants to restart", user) })
+		if err != nil {
+			t.Fatalf("%s: putting the operator together: %v", user, err)
+		}
+
+		ctx, stop := context.WithCancel(context.Background())
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			if err := mgr.Start(ctx); err != nil {
+				t.Errorf("%s: the operator ended with an error: %v", user, err)
+			}
+		}()
+		p := pod{Manager: mgr, address: opts.probeAddr, stop: func() { stop(); <-ended }}
+		t.Cleanup(p.stop)
+		return p
+	}
+
+	// The complete one starts last, so the others had more time than it needed.
+	// Syncs are not in the list: an index needs them, so without them the start
+	// never ends, and such an operator cannot be stopped inside a test.
+	incomplete := map[string]pod{}
+	for _, kind := range []string{"secrets", "wildcardcertificatepolicies", "ingresses", "gateways", "httproutes"} {
+		incomplete[kind] = newPod(kind)
+	}
+	complete := newPod("nothing")
+	eventually(t, func() error { return complete.ready() })
+	for kind, p := range incomplete {
+		if p.ready() == nil {
+			t.Errorf("ready although it may not read %s", kind)
+		}
+		p.stop()
+	}
+
+	select {
+	case <-complete.Elected():
+		t.Fatal("took over while the old pod still led")
+	default:
+	}
+	holder := func() string {
+		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(lease), lease); err != nil {
+			t.Fatal(err)
+		}
+		return *lease.Spec.HolderIdentity
+	}
+	holder()
+	lease.Spec.HolderIdentity = new("")
+	if err := admin.Update(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-complete.Elected():
+	case <-time.After(30 * time.Second):
+		t.Fatal("did not take over after the old pod had left")
+	}
+	complete.stop()
+	if name := holder(); name != "" {
+		t.Errorf("the lease is still held by %q, so the next pod has to wait until it runs out", name)
+	}
+}
+
+// pod is an operator that runs inside this test.
+type pod struct {
+	ctrl.Manager
+	address string
+	stop    func()
+}
+
+// ready asks the way the kubelet does.
+func (p pod) ready() error {
+	response, err := http.Get("http://" + p.address + "/readyz")
+	if err != nil {
+		return err
+	}
+	if err := response.Body.Close(); err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("not ready: %s", response.Status)
+	}
+	return nil
+}
+
+// readManifest reads the first object of a file.
+func readManifest(t *testing.T, path string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.UnmarshalStrict(raw, into); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+}
+
+func eventually(t *testing.T, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().String()
+}

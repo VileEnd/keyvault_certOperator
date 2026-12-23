@@ -26,6 +26,7 @@ import (
 	"github.com/VileEnd/keyvault_certOperator/internal/controller"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 var (
@@ -113,7 +114,7 @@ func TestMain(m *testing.M) {
 var envtestReady bool
 
 func runSuite(m *testing.M) int {
-	assets, err := envTestAssets()
+	assets, err := testutil.EnvtestAssets()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "envtest binaries unavailable, running unit tests only: %v\n", err)
 		return m.Run()
@@ -237,24 +238,6 @@ func thumbprintOf(req app.ImportRequest) (string, error) {
 	}
 	bundle := &domain.Bundle{Leaf: leaf, Chain: chain}
 	return string(bundle.Thumbprint()), nil
-}
-
-func envTestAssets() (string, error) {
-	if assets := os.Getenv("KUBEBUILDER_ASSETS"); assets != "" {
-		return assets, nil
-	}
-	// Mirror the kubebuilder scaffold's fallback so the suite runs from an IDE.
-	base := filepath.Join("..", "..", "bin", "k8s")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return "", fmt.Errorf("KUBEBUILDER_ASSETS is unset and %s is unreadable: %w", base, err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			return filepath.Join(base, entry.Name()), nil
-		}
-	}
-	return "", fmt.Errorf("no envtest binaries found under %s", base)
 }
 
 func utilMust(err error) {

@@ -8,9 +8,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -111,26 +115,40 @@ func run() error {
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
 	defer stop()
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), managerOptions(opts))
+	mgr, err := newManager(ctrl.GetConfigOrDie(), managerOptions(opts), opts, stop)
 	if err != nil {
-		return fmt.Errorf("creating the manager: %w", err)
+		return err
+	}
+	setup.Info("starting manager")
+	if err := mgr.Start(ctx); err != nil {
+		return fmt.Errorf("running the manager: %w", err)
+	}
+	return nil
+}
+
+// newManager puts the operator together. restart ends the process, which the
+// Deployment then starts again.
+func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restart func()) (ctrl.Manager, error) {
+	mgr, err := ctrl.NewManager(cfg, managerOpts)
+	if err != nil {
+		return nil, fmt.Errorf("creating the manager: %w", err)
 	}
 
 	cloud, err := azure.ParseCloud(opts.azureCloud)
 	if err != nil {
-		return fmt.Errorf("parsing --azure-cloud: %w", err)
+		return nil, fmt.Errorf("parsing --azure-cloud: %w", err)
 	}
 
 	credential, err := azure.NewCredential(azure.CredentialMode(opts.credentialMode))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	vault := azure.NewRepository(azure.NewClientFactory(credential, nil))
 	clock := app.RealClock{}
 
 	allowedVaults, err := parseAllowedVaults(opts.allowedVaults, cloud)
 	if err != nil {
-		return fmt.Errorf("parsing --allowed-vaults: %w", err)
+		return nil, fmt.Errorf("parsing --allowed-vaults: %w", err)
 	}
 	if allowedVaults.Enforced() {
 		setup.Info("Key Vault writes are restricted", "allowedVaults", allowedVaults.String())
@@ -140,7 +158,7 @@ func run() error {
 
 	ownership, err := domain.ParseOwnershipMode(opts.vaultOwnership)
 	if err != nil {
-		return fmt.Errorf("parsing --vault-ownership: %w", err)
+		return nil, fmt.Errorf("parsing --vault-ownership: %w", err)
 	}
 
 	if err := (&controller.KeyVaultCertificateSyncReconciler{
@@ -155,29 +173,39 @@ func run() error {
 		AllowedVaults: allowedVaults,
 		Ownership:     ownership,
 	}).SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("setting up the certificate sync controller: %w", err)
+		return nil, fmt.Errorf("setting up the certificate sync controller: %w", err)
 	}
 
-	// The HTTPRoute watch has to be decided here, before the manager starts:
-	// controller-runtime cannot open an informer for a type the API server does
-	// not serve. Installing Gateway API later therefore needs a restart, which
-	// the watcher below performs. cert-manager, by contrast, is probed on every
-	// reconcile.
+	// The watches on Gateway API have to be decided here, before the manager
+	// starts: controller-runtime cannot open an informer for a type the API server
+	// does not serve. cert-manager, by contrast, is probed on every reconcile.
+	//
+	// The two kinds are probed separately. They are normally installed together,
+	// but the listener hostnames are the only source that sees a route which
+	// inherits its hostname instead of stating one, so losing them silently would
+	// be the difference between discovering a wildcard and discovering nothing.
 	watches := []client.Object{&networkingv1.Ingress{}}
-	httpRoutes := crdInstalled(mgr.GetRESTMapper(),
-		schema.GroupKind{Group: gatewayv1.GroupName, Kind: "HTTPRoute"}, gatewayv1.GroupVersion.Version)
-	if httpRoutes {
-		watches = append(watches, &gatewayv1.HTTPRoute{})
+	var missing []schema.GroupKind
+	discover := func(kind string, obj client.Object) (bool, error) {
+		gk := schema.GroupKind{Group: gatewayv1.GroupName, Kind: kind}
+		served, err := kube.Served(mgr.GetRESTMapper(), gk, gatewayv1.GroupVersion.Version)
+		switch {
+		case err != nil:
+			return false, err
+		case served:
+			watches = append(watches, obj)
+		default:
+			missing = append(missing, gk)
+		}
+		return served, nil
 	}
-	// Gateways are probed separately from HTTPRoutes. They are normally
-	// installed together, but the listener hostnames are the only source that
-	// sees a route which inherits its hostname instead of stating one, so
-	// losing them silently would be the difference between discovering a
-	// wildcard and discovering nothing.
-	gateways := crdInstalled(mgr.GetRESTMapper(),
-		schema.GroupKind{Group: gatewayv1.GroupName, Kind: "Gateway"}, gatewayv1.GroupVersion.Version)
-	if gateways {
-		watches = append(watches, &gatewayv1.Gateway{})
+	httpRoutes, err := discover("HTTPRoute", &gatewayv1.HTTPRoute{})
+	if err != nil {
+		return nil, err
+	}
+	gateways, err := discover("Gateway", &gatewayv1.Gateway{})
+	if err != nil {
+		return nil, err
 	}
 	switch {
 	case httpRoutes && gateways:
@@ -194,22 +222,15 @@ func run() error {
 	// stays unwatched for the life of the process. Rather than leave that to
 	// someone remembering to restart the pod, the operator notices the kind
 	// being served and exits; the Deployment brings it back with the watch.
-	var missing []schema.GroupKind
-	if !httpRoutes {
-		missing = append(missing, schema.GroupKind{Group: gatewayv1.GroupName, Kind: "HTTPRoute"})
-	}
-	if !gateways {
-		missing = append(missing, schema.GroupKind{Group: gatewayv1.GroupName, Kind: "Gateway"})
-	}
 	if len(missing) > 0 {
 		if err := mgr.Add(&crdWatcher{
 			mapper:   mgr.GetRESTMapper(),
 			kinds:    missing,
 			version:  gatewayv1.GroupVersion.Version,
 			interval: crdPollInterval,
-			restart:  stop,
+			restart:  restart,
 		}); err != nil {
-			return fmt.Errorf("adding the Gateway API watcher: %w", err)
+			return nil, fmt.Errorf("adding the Gateway API watcher: %w", err)
 		}
 	}
 
@@ -224,24 +245,47 @@ func run() error {
 		Cloud:               cloud,
 		AllowedVaults:       allowedVaults,
 	}).SetupWithManager(mgr, watches); err != nil {
-		return fmt.Errorf("setting up the wildcard policy controller: %w", err)
+		return nil, fmt.Errorf("setting up the wildcard policy controller: %w", err)
 	}
 
 	// Neither probe reaches out to Azure. Making liveness depend on Key Vault
 	// would turn an Azure outage into a CrashLoopBackOff, losing leader election
 	// for a dependency the operator cannot influence.
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		return fmt.Errorf("adding the health check: %w", err)
+		return nil, fmt.Errorf("adding the health check: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		return fmt.Errorf("adding the readiness check: %w", err)
+	watched := append(slices.Clone(watches),
+		&corev1.Secret{}, &v1alpha1.KeyVaultCertificateSync{}, &v1alpha1.WildcardCertificatePolicy{})
+	if err := mgr.AddReadyzCheck("readyz", watching(mgr.GetCache(), watched)); err != nil {
+		return nil, fmt.Errorf("adding the readiness check: %w", err)
 	}
+	return mgr, nil
+}
 
-	setup.Info("starting manager")
-	if err := mgr.Start(ctx); err != nil {
-		return fmt.Errorf("running the manager: %w", err)
+// watching is ready once the operator sees every kind it works on. Kubernetes
+// keeps the old pod until then, so a pod that lacks a permission does not replace
+// one that works.
+//
+// It opens the watches itself, because the controllers do so only on the leader,
+// and that is the old pod. It waits for the start first: the manager waits without
+// a limit for every watch it knows by then, while a controller gives up after two
+// minutes and ends the process.
+func watching(c cache.Cache, kinds []client.Object) healthz.Checker {
+	return func(req *http.Request) error {
+		// Kubernetes gives a probe one second.
+		ctx, cancel := context.WithTimeout(req.Context(), 500*time.Millisecond)
+		defer cancel()
+
+		if !c.WaitForCacheSync(ctx) {
+			return errors.New("the caches are not filled yet")
+		}
+		for _, kind := range kinds {
+			if _, err := c.GetInformer(ctx, kind); err != nil {
+				return fmt.Errorf("watching %T: %w", kind, err)
+			}
+		}
+		return nil
 	}
-	return nil
 }
 
 func managerOptions(opts options) ctrl.Options {
@@ -265,7 +309,10 @@ func managerOptions(opts options) ctrl.Options {
 		HealthProbeBindAddress: opts.probeAddr,
 		LeaderElection:         opts.leaderElection,
 		LeaderElectionID:       "keyvault-certoperator.certsync.vileend.io",
-		Cache:                  cacheOptions(opts),
+		// The process ends when the manager does, so the lease can be handed over at
+		// once instead of running out.
+		LeaderElectionReleaseOnCancel: true,
+		Cache:                         cacheOptions(opts),
 	}
 }
 
@@ -322,12 +369,6 @@ func parseAllowedVaults(value string, cloud azure.Cloud) (domain.VaultAllowlist,
 	return allowed, nil
 }
 
-// crdInstalled reports whether the API server serves a given kind.
-func crdInstalled(mapper meta.RESTMapper, gk schema.GroupKind, version string) bool {
-	_, err := mapper.RESTMapping(gk, version)
-	return err == nil
-}
-
 // crdPollInterval is how often the operator looks for kinds that were not
 // served when it started.
 const crdPollInterval = time.Minute
@@ -361,7 +402,8 @@ func (w *crdWatcher) Start(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			for _, kind := range w.kinds {
-				if crdInstalled(w.mapper, kind, w.version) {
+				// An API server that does not answer says nothing about the kind.
+				if served, err := kube.Served(w.mapper, kind, w.version); err == nil && served {
 					setup.Info("a kind that was absent at startup is now served; restarting to watch it",
 						"kind", kind.String())
 					w.restart()
