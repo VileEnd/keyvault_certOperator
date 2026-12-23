@@ -348,6 +348,14 @@ func TestBuildPlanContinuesTheClosestCertificate(t *testing.T) {
 		{"planned last time", []domain.ExistingCertificate{
 			older(served("wildcard-one", "*.a.x.com", "*.b.x.com")), required(served("wildcard-two", "*.b.x.com", "*.c.x.com")),
 		}, "wildcard-two"},
+		// An older version renamed it, after this one had written down what the first is for.
+		{"planned last time, by an older version", []domain.ExistingCertificate{
+			covering("zone:x.com", older(served("wildcard-one", "*.a.x.com", "*.b.x.com"))), required(served("wildcard-two", "*.b.x.com")),
+		}, "wildcard-two"},
+		// If the status is lost, the name an older version would give now is the best guess.
+		{"with the name that a new one would get", []domain.ExistingCertificate{
+			older(served("wildcard-one", "*.a.x.com", "*.b.x.com")), served("wildcard-a", "*.a.x.com"),
+		}, "wildcard-a"},
 		{"more names in common", []domain.ExistingCertificate{
 			older(served("wildcard-one", "*.a.x.com")), served("wildcard-two", "*.a.x.com", "*.b.x.com", "*.c.x.com"),
 		}, "wildcard-two"},

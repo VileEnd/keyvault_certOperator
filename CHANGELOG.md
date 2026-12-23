@@ -46,15 +46,16 @@ A certificate keeps its name in Key Vault.
   one was gone for a moment, they could swap, and a listener got a certificate for
   other hostnames.
 - **Both also hold with `orphanPolicy: Prune`.** A pruned certificate gets its name back
-  when one of its hostnames is back. Until then no other certificate gets it. This works
-  as long as its Secret is there.
+  when one of its hostnames is back. Until then no other certificate of this policy gets
+  it. This works as long as its Secret is there.
 - **A certificate that somebody deletes comes back with all of its names.** The new one
   lacked those that no route needs there any more, but that a listener may still use. The
   same happened when only the sync resource was deleted.
 - **Another `grouping` or a wider zone continues the certificates you have**, as far as
   they still cover something that is needed.
 - When there are more certificates than `maxCertificates` allows, those that are in use
-  come before old ones that are needed again.
+  come before old ones that are needed again. The same goes for the names in a zone that
+  has more than 100 of them.
 
 **Changed**
 

@@ -120,23 +120,28 @@ func TestPlanKeepsNamesUntilTheRenewal(t *testing.T) {
 // that is needed again has to wait.
 func TestPlanPutsTheCertificatesOfTheLastPassFirst(t *testing.T) {
 	t.Parallel()
-	existing := func(site string) domain.ExistingCertificate {
-		names := []string{"*." + site + ".com"}
-		return domain.ExistingCertificate{Name: "wildcard-" + site + "-com", DNSNames: names, Issued: names}
-	}
-	planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.a.com", "app.b.com"}},
-		fakeInventory{"certs/public": {existing("a"), existing("b")}}, fixedClock{planTime})
+	a := domain.ExistingCertificate{Name: "wildcard-a-com", DNSNames: []string{"*.a.com"}, Issued: []string{"*.a.com"}}
+	b := domain.ExistingCertificate{Name: "wildcard-b-com", DNSNames: []string{"*.b.com"}, Issued: []string{"*.b.com"}}
+	deleted := domain.ExistingCertificate{Name: b.Name, InSecret: b.Issued, Gone: true}
 
-	for required, want := range map[string]string{"wildcard-a-com": "wildcard-a-com", "wildcard-b-com": "wildcard-b-com"} {
+	for _, tc := range []struct {
+		existing []domain.ExistingCertificate
+		required string
+	}{
+		{[]domain.ExistingCertificate{a, b}, a.Name},
+		{[]domain.ExistingCertificate{a, b}, b.Name},
+		{[]domain.ExistingCertificate{a, deleted}, b.Name},
+	} {
+		planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.a.com", "app.b.com"}}, fakeInventory{"certs/public": tc.existing}, fixedClock{planTime})
 		state, err := planner.Plan(t.Context(), app.PolicySpec{
 			Name: "public", CertificateNamespace: "certs", Zones: []string{"a.com", "b.com"}, MaxCertificates: 1,
-			Required: []string{required}, VaultURL: "https://my-vault.vault.azure.net",
+			Required: []string{tc.required}, VaultURL: "https://my-vault.vault.azure.net",
 		})
 		if err != nil {
 			t.Fatalf("Plan: %v", err)
 		}
-		if len(state.Certificates) != 1 || state.Certificates[0].Name != want {
-			t.Errorf("certificates = %+v, want only %s", state.Certificates, want)
+		if len(state.Certificates) != 1 || state.Certificates[0].Name != tc.required {
+			t.Errorf("certificates = %+v, want only %s", state.Certificates, tc.required)
 		}
 	}
 }

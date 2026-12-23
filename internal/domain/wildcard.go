@@ -198,11 +198,13 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	routed := map[string]struct{}{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
-	requested, issued := map[string]struct{}{}, map[string]struct{}{}
+	requested, issued := map[string]int{}, map[string]struct{}{}
 	for _, cert := range in.Existing {
 		existing[cert.Name] = cert
 		for _, name := range cert.names() {
-			requested[name] = struct{}{}
+			if best, ok := requested[name]; !ok || standing(cert) < best {
+				requested[name] = standing(cert)
+			}
 		}
 		for _, name := range cert.inUse() {
 			issued[name] = struct{}{}
@@ -297,10 +299,10 @@ func BuildPlan(in PlanInput) (Plan, error) {
 // capDNSNames bounds one zone's names to MaxDNSNamesPerCertificate.
 //
 // The zone's own wildcard and apex come first, then names an existing
-// certificate already carries, then the rest in sort order. The cap applies to
-// the zone as a whole under either grouping: it is what bounds how much
-// issuance one zone can be made to ask for.
-func capDNSNames(zone string, names, existing map[string]struct{}) (kept map[string]struct{}, dropped []string) {
+// certificate already carries, the one most likely in use before the others, then
+// the rest in sort order. The cap applies to the zone as a whole under either
+// grouping: it is what bounds how much issuance one zone can be made to ask for.
+func capDNSNames(zone string, names map[string]struct{}, existing map[string]int) (kept map[string]struct{}, dropped []string) {
 	if len(names) <= MaxDNSNamesPerCertificate {
 		return names, nil
 	}
@@ -308,12 +310,12 @@ func capDNSNames(zone string, names, existing map[string]struct{}) (kept map[str
 	sorted := sortedKeys(names)
 	rank := func(name string) int {
 		if name == "*."+zone || name == zone {
-			return 0
+			return -1
 		}
-		if _, ok := existing[name]; ok {
-			return 1
+		if best, ok := existing[name]; ok {
+			return best
 		}
-		return 2
+		return standing(ExistingCertificate{})
 	}
 	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
 

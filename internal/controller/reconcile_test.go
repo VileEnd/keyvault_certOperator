@@ -795,7 +795,7 @@ func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
 		}
 		return cert, sync
 	}
-	annotated := map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}
+	annotated := map[string]string{"certsync.vileend.io/covers": "zone:x.com"}
 	cert, sync := objects()
 	if !maps.Equal(cert.Annotations, annotated) || !maps.Equal(sync.Annotations, annotated) {
 		t.Fatalf("annotations = %v and %v, want %v", cert.Annotations, sync.Annotations, annotated)
