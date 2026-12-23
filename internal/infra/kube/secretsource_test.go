@@ -104,6 +104,14 @@ func TestSecretSourceRejectsUnusableSecrets(t *testing.T) {
 			wantMsg: "has no tls.crt",
 		},
 		{
+			name: "empty tls.key",
+			secret: newSecret(corev1.SecretTypeTLS, map[string][]byte{
+				corev1.TLSCertKey:       leaf.CertPEM(t),
+				corev1.TLSPrivateKeyKey: {},
+			}),
+			wantMsg: "has no tls.key",
+		},
+		{
 			name: "unparsable certificate",
 			secret: newSecret(corev1.SecretTypeTLS, map[string][]byte{
 				corev1.TLSCertKey:       []byte("not a pem"),
@@ -119,8 +127,8 @@ func TestSecretSourceRejectsUnusableSecrets(t *testing.T) {
 			client := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(tc.secret).Build()
 
 			_, err := kube.NewSecretSource(client).Load(t.Context(), secretRef())
-			if err == nil {
-				t.Fatal("expected an error")
+			if !errors.Is(err, domain.ErrInvalidSource) {
+				t.Fatalf("err = %v, want ErrInvalidSource: only a change to the Secret helps", err)
 			}
 			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
 				t.Errorf("err = %v, want it to wrap %v", err, tc.wantErr)

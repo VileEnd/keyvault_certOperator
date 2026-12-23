@@ -46,11 +46,14 @@ func (f *fakeVault) Import(_ context.Context, ref app.VaultRef, req app.ImportRe
 	return app.ImportResult{Version: "v1"}, nil
 }
 
-type fakeEncoder struct{ calls int }
+type fakeEncoder struct {
+	calls int
+	err   error
+}
 
 func (f *fakeEncoder) Encode(*domain.Bundle) ([]byte, string, error) {
 	f.calls++
-	return []byte("pfx"), "changeit", nil
+	return []byte("pfx"), "changeit", f.err
 }
 
 func (f *fakeEncoder) ContentType() string { return app.ContentTypePKCS12 }
@@ -451,6 +454,21 @@ func TestSyncPropagatesVaultErrors(t *testing.T) {
 
 	if !errors.Is(err, sentinel) {
 		t.Errorf("Sync() = %v, want it to wrap %v", err, sentinel)
+	}
+}
+
+func TestSyncBlamesTheSecretForAnEncodingError(t *testing.T) {
+	t.Parallel()
+	vault := &fakeVault{}
+	broken := errors.New("this key has no PKCS#8 form")
+
+	_, err := newSyncer(&fakeSource{bundle: newBundle(t, "*.x.com")}, vault, &fakeEncoder{err: broken}).Sync(t.Context(), request())
+
+	if !errors.Is(err, domain.ErrInvalidSource) || !errors.Is(err, broken) {
+		t.Errorf("err = %v, want ErrInvalidSource with the reason in it", err)
+	}
+	if len(vault.imports) != 0 {
+		t.Errorf("performed %d imports, want 0", len(vault.imports))
 	}
 }
 

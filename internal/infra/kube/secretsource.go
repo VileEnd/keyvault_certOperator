@@ -51,16 +51,17 @@ func (s *SecretSource) Load(ctx context.Context, ref app.SecretRef) (*domain.Bun
 	}
 
 	if secret.Type != corev1.SecretTypeTLS {
-		return nil, fmt.Errorf("secret %s has type %q, want %q", ref, secret.Type, corev1.SecretTypeTLS)
+		return nil, fmt.Errorf("%w: secret %s has type %q, want %q",
+			domain.ErrInvalidSource, ref, secret.Type, corev1.SecretTypeTLS)
 	}
 
 	certPEM, ok := secret.Data[corev1.TLSCertKey]
 	if !ok || len(certPEM) == 0 {
-		return nil, fmt.Errorf("secret %s has no %s", ref, corev1.TLSCertKey)
+		return nil, fmt.Errorf("%w: secret %s has no %s", domain.ErrInvalidSource, ref, corev1.TLSCertKey)
 	}
 	keyPEM, ok := secret.Data[corev1.TLSPrivateKeyKey]
 	if !ok || len(keyPEM) == 0 {
-		return nil, fmt.Errorf("secret %s has no %s", ref, corev1.TLSPrivateKeyKey)
+		return nil, fmt.Errorf("%w: secret %s has no %s", domain.ErrInvalidSource, ref, corev1.TLSPrivateKeyKey)
 	}
 
 	bundle, err := domain.ParseBundle(certPEM, keyPEM)

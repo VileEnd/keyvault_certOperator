@@ -147,7 +147,7 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 
 	blob, password, err := s.Encode.Encode(bundle)
 	if err != nil {
-		return SyncOutcome{}, fmt.Errorf("encoding certificate: %w", err)
+		return SyncOutcome{}, fmt.Errorf("%w: encoding certificate: %w", domain.ErrInvalidSource, err)
 	}
 
 	result, err := s.Vault.Import(ctx, req.Vault, ImportRequest{

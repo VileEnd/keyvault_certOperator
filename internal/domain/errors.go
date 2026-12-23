@@ -5,24 +5,30 @@
 // here is deterministic and unit-testable without a cluster or a cloud account.
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
+	// ErrInvalidSource means the Secret cannot be synced as it is. It is terminal:
+	// only a change to the Secret helps, and that starts the next attempt.
+	ErrInvalidSource = errors.New("invalid source Secret")
 	// ErrNoCertificates means the certificate PEM contained no CERTIFICATE blocks.
-	ErrNoCertificates = errors.New("no certificates found in PEM data")
+	ErrNoCertificates = fmt.Errorf("%w: no certificates found in PEM data", ErrInvalidSource)
 	// ErrNoPrivateKey means the key PEM contained no parsable private key.
-	ErrNoPrivateKey = errors.New("no private key found in PEM data")
-	// ErrUnsupportedKey means the private key is of a type we cannot use.
-	ErrUnsupportedKey = errors.New("unsupported private key type")
+	ErrNoPrivateKey = fmt.Errorf("%w: no private key found in PEM data", ErrInvalidSource)
+	// ErrUnsupportedKey means the private key is of a type Key Vault does not take.
+	ErrUnsupportedKey = fmt.Errorf("%w: unsupported private key type", ErrInvalidSource)
 	// ErrKeyMismatch means no supplied certificate matches the private key.
-	ErrKeyMismatch = errors.New("private key does not match any supplied certificate")
+	ErrKeyMismatch = fmt.Errorf("%w: private key does not match any supplied certificate", ErrInvalidSource)
 	// ErrExpired means the leaf certificate is past its NotAfter. Key Vault
 	// rejects expired certificates on import, so we fail early with a clear error.
 	ErrExpired = errors.New("certificate has expired")
 	// ErrNotYetValid means the leaf certificate's NotBefore is in the future.
 	ErrNotYetValid = errors.New("certificate is not yet valid")
 	// ErrNoDNSNames means the leaf carries no DNS subject alternative names.
-	ErrNoDNSNames = errors.New("certificate has no DNS subject alternative names")
+	ErrNoDNSNames = fmt.Errorf("%w: certificate has no DNS subject alternative names", ErrInvalidSource)
 	// ErrInvalidVaultName means a Key Vault object name is not acceptable to Azure.
 	ErrInvalidVaultName = errors.New("invalid Key Vault certificate name")
 	// ErrInvalidHost means a hostname could not be parsed.

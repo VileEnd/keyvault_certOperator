@@ -119,11 +119,7 @@ func classify(err error, fallback string) (reason string, retryable bool) {
 		return ReasonSourceNotFound, false
 	case errors.Is(err, domain.ErrExpired), errors.Is(err, domain.ErrNotYetValid):
 		return ReasonCertificateExpired, false
-	case errors.Is(err, domain.ErrNoCertificates),
-		errors.Is(err, domain.ErrNoPrivateKey),
-		errors.Is(err, domain.ErrKeyMismatch),
-		errors.Is(err, domain.ErrUnsupportedKey),
-		errors.Is(err, domain.ErrNoDNSNames):
+	case errors.Is(err, domain.ErrInvalidSource):
 		return ReasonSourceInvalid, false
 	case errors.Is(err, domain.ErrInvalidVaultName),
 		errors.Is(err, domain.ErrInvalidPKCS12Profile),

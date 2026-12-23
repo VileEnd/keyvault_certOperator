@@ -56,6 +56,7 @@ func TestClassify(t *testing.T) {
 		{"no private key", domain.ErrNoPrivateKey, ReasonSourceInvalid, false},
 		{"unsupported key", domain.ErrUnsupportedKey, ReasonSourceInvalid, false},
 		{"no dns names", domain.ErrNoDNSNames, ReasonSourceInvalid, false},
+		{"unusable secret", fmt.Errorf("x: %w", domain.ErrInvalidSource), ReasonSourceInvalid, false},
 		{"invalid vault name", domain.ErrInvalidVaultName, ReasonConfigInvalid, false},
 		{"invalid zone", domain.ErrInvalidZone, ReasonConfigInvalid, false},
 		{"invalid host", domain.ErrInvalidHost, ReasonConfigInvalid, false},

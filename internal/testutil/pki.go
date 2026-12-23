@@ -8,6 +8,7 @@ package testutil
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,8 @@ const (
 	RSA2048 KeyType = iota
 	// ECDSAP256 mirrors Certbot's default since 2.0.
 	ECDSAP256
+	// Ed25519 is one that cert-manager can create and Key Vault does not take.
+	Ed25519
 )
 
 // KeyEncoding selects how a private key is marshalled to PEM.
@@ -214,18 +217,26 @@ func EncodeKeyPEM(t *testing.T, key crypto.Signer, enc KeyEncoding) []byte {
 
 func newKey(t *testing.T, kt KeyType) crypto.Signer {
 	t.Helper()
-	if kt == RSA2048 {
+	switch kt {
+	case RSA2048:
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			t.Fatalf("generating RSA key: %v", err)
 		}
 		return key
+	case Ed25519:
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generating Ed25519 key: %v", err)
+		}
+		return key
+	default:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generating ECDSA key: %v", err)
+		}
+		return key
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generating ECDSA key: %v", err)
-	}
-	return key
 }
 
 func signCert(t *testing.T, tmpl, parent *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) *x509.Certificate {
