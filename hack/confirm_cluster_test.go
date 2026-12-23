@@ -135,7 +135,7 @@ func TestMakeRunChecksTheClusterItUses(t *testing.T) {
 	}
 
 	const sameFile = `KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" `
-	for _, command := range []string{"hack/confirm-cluster.sh", "./cmd/manager --azure-credential"} {
+	for _, command := range []string{"hack/confirm-cluster.sh", "bin/manager --azure-credential"} {
 		calls := 0
 		for line := range strings.Lines(string(out)) {
 			if !strings.Contains(line, command) {

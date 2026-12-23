@@ -131,9 +131,9 @@ build: manifests generate fmt vet ## Build the manager binary.
 	go build -o bin/manager ./cmd/manager
 
 .PHONY: run
-run: manifests generate fmt vet ## Run the manager against a local cluster, or the one CLUSTER names.
+run: build ## Run the manager against a local cluster, or the one CLUSTER names.
 	$(MANAGER_KUBECONFIG) $(CONFIRM_CLUSTER) "make run"
-	$(MANAGER_KUBECONFIG) go run ./cmd/manager --azure-credential=default
+	$(MANAGER_KUBECONFIG) bin/manager --azure-credential=default
 
 .PHONY: docker-build
 docker-build: ## Build the container image.
@@ -173,10 +173,10 @@ undeploy: kustomize ## Remove the operator and the CRDs, and with them every res
 # a bump. $(1) name, $(2) package, $(3) version.
 define go-install-tool
 @test -x $(LOCALBIN)/$(1)-$(3) || { \
-	mkdir -p $(LOCALBIN)/.$(1); \
-	GOBIN=$(LOCALBIN)/.$(1) go install $(2)@$(3); \
-	rm -f $(LOCALBIN)/$(1)-*; \
-	mv $(LOCALBIN)/.$(1)/* $(LOCALBIN)/$(1)-$(3); \
+	mkdir -p $(LOCALBIN)/.$(1) && \
+	GOBIN=$(LOCALBIN)/.$(1) go install $(2)@$(3) && \
+	rm -f $(LOCALBIN)/$(1)-* && \
+	mv $(LOCALBIN)/.$(1)/* $(LOCALBIN)/$(1)-$(3) && \
 	rmdir $(LOCALBIN)/.$(1); \
 }
 @ln -sf $(1)-$(3) $(LOCALBIN)/$(1)
@@ -270,12 +270,23 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 helm-lint: helm helm3 ## Lint the chart with and without its options, and compare Helm 4 with Helm 3.
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
-	diff -B <($(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)) \
-		<($(HELM3) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL))
+	# In a pipe, because bash ignores the exit code of a command in <( ).
+	$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL) | \
+		diff -B - <($(HELM3) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL))
 	@if $(HELM) template ci $(CHART) >/dev/null 2>&1; then \
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
+	# A tag that older charts needed must not keep the old program running. Any other
+	# one counts, and older values may say that there is no prometheusRule.
+	@runs() { \
+		$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) --set metrics.enabled=true \
+			--set metrics.prometheusRule=null --set "image.tag=$$1" | \
+			grep -F 'image: "$(IMAGE):'"$$2"'"' >/dev/null || \
+			{ echo "with image.tag=$$1 the chart does not run $$2"; exit 1; }; \
+	}; \
+	for tag in v0.1.1 v0.1.2 v0.1.3 latest; do runs "$$tag" "$(VERSION)"; done; \
+	runs v0.0.9 v0.0.9
 
 ##@ Release
 
@@ -314,7 +325,7 @@ e2e-fullstack: manifests generate ## Run the end-to-end suite with cert-manager 
 .PHONY: test-install
 test-install: package docker-build helm3 ## Install the chart and upgrade released versions, each in a cluster of its own in Docker.
 	releases="$$(hack/version.sh upgrade-from)"; \
-	$(MAKE) --jobs --output-sync=target --no-print-directory test-install/new \
+	$(MAKE) --jobs $(if $(filter output-sync,$(.FEATURES)),--output-sync=target) --no-print-directory test-install/new \
 		$$(sed -E 's|.*|test-install/chart/& test-install/installer/&|' <<<"$$releases")
 
 test-install/%:

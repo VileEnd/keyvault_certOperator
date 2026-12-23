@@ -161,15 +161,29 @@ func TestSyncRefusesToReplaceACertificateItDoesNotOwn(t *testing.T) {
 	}
 }
 
-func TestHandOverCommandQuotesWhatAShellWouldRun(t *testing.T) {
+func TestNoCommandToRunWithTextFromTheResource(t *testing.T) {
 	t.Parallel()
 	// A vault URL is free text on the resource, and the person who pastes the
-	// command holds more rights in Azure than the person who wrote it.
-	ref := app.VaultRef{VaultURL: "https://my-vault.vault.azure.net/;id'$(id)", CertificateName: "x"}
+	// command holds more rights in Azure than the person who wrote it. Quotes do
+	// not help: "kubectl get -o yaml" doubles them, and PowerShell reads them
+	// differently.
+	for _, host := range []string{"v';whoami;'.vault.azure.net", "v$(whoami).vault.azure.net", "v .vault.azure.net", "v\nwhoami.vault.azure.net"} {
+		vault := &fakeVault{snapshot: domain.VaultSnapshot{
+			Exists: true, Enabled: true, Thumbprint: []byte("someone else's leaf"), ManagedSource: "team-b/their-tls",
+		}}
+		req := request()
+		req.Vault.VaultURL = "https://" + host
 
-	const want = `--id 'https://my-vault.vault.azure.net/;id'\''$(id)/certificates/x' --tags `
-	if got := ref.HandOverCommand(request().Source); !strings.Contains(got, want) {
-		t.Errorf("command = %s\nwant it to contain %s", got, want)
+		_, err := newSyncer(&fakeSource{bundle: newBundle(t, "*.x.com", "x.com")}, vault, &fakeEncoder{}).Sync(t.Context(), req)
+		if !errors.Is(err, domain.ErrVaultCertificateNotOwned) {
+			t.Fatalf("Sync error = %v, want ErrVaultCertificateNotOwned", err)
+		}
+		if strings.Contains(err.Error(), "whoami") || strings.Contains(err.Error(), "az keyvault") {
+			t.Errorf("the message for %q has a command in it: %s", host, err)
+		}
+		if !strings.HasSuffix(err.Error(), "choose another certificateName") {
+			t.Errorf("the message for %q does not say what to do: %s", host, err)
+		}
 	}
 }
 
