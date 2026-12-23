@@ -284,13 +284,13 @@ spec:
                   OrphanPolicy decides what happens to no-longer-required certificates.
 
                   Prune is guarded: pruning is judged against the current discovery pass, so
-                  the operator withholds it when that pass planned nothing at all, or when a
-                  source the policy explicitly enabled was unavailable at startup. Either
-                  case is reported as PruneWithheld rather than acted on, because a pruned
-                  certificate is no longer renewed or synced. cert-manager keeps the issued
-                  Secret, unless it runs with --enable-certificate-owner-ref. Setting
-                  IssueZoneWildcards removes the empty-pass case by making the plan
-                  independent of discovery.
+                  the operator withholds it when that pass found no hostnames or planned
+                  nothing at all, or when a source the policy explicitly enabled was
+                  unavailable at startup. Each case is reported as PruneWithheld rather than
+                  acted on, because a pruned certificate is no longer renewed or synced.
+                  cert-manager keeps the issued Secret, unless it runs with
+                  --enable-certificate-owner-ref. IssueZoneWildcards plans the wildcard of
+                  every zone without discovery, but all other names still depend on it.
 
                   Each certificate is judged on its own as well: it stays while a hostname on
                   it is routed and no other certificate in Key Vault serves that hostname.

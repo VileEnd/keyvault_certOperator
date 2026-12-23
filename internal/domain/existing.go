@@ -16,8 +16,8 @@ type ExistingCertificate struct {
 	// Issued are the names on the certificate in Key Vault. A listener may be
 	// serving any of them.
 	Issued []string
-	// RenewalTime is when the certificate is next issued on its own. Zero means
-	// that it is not known.
+	// RenewalTime is since when, or from when on, the certificate has to be issued
+	// again. Zero means that it is not known.
 	RenewalTime time.Time
 	// IssuingSince is when the running issuance began. Zero means none is running.
 	IssuingSince time.Time
@@ -38,6 +38,9 @@ type Orphan struct {
 	// routed is in Key Vault on the certificate now planned for that name. A
 	// certificate without any routed name is removable as well.
 	Removable bool
+	// ZoneGone means that the zones allow none of its names any more, so it is not
+	// for a lack of hostnames that it is no longer planned.
+	ZoneGone bool
 }
 
 // nameChangeWindow is how long before its renewal a certificate may lose a name,
@@ -120,7 +123,7 @@ func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones 
 }
 
 // findOrphans lists the existing certificates that are not planned any more.
-func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, routed map[string]struct{}) []Orphan {
+func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zones []string, routed map[string]struct{}) []Orphan {
 	planned := make(map[string][]string, len(certs))
 	for _, cert := range certs {
 		planned[cert.Name] = cert.DNSNames
@@ -142,11 +145,14 @@ func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, rou
 		if _, ok := planned[have.Name]; ok {
 			continue
 		}
-		orphan := Orphan{Name: have.Name, Removable: true}
+		orphan := Orphan{Name: have.Name, Removable: true, ZoneGone: true}
 		for _, name := range normalized(append(slices.Clone(have.DNSNames), have.Issued...)) {
 			_, isRouted := routed[name]
 			if _, isServed := served[name]; isRouted && !isServed {
 				orphan.Removable = false
+			}
+			if _, allowed := longestMatchingZone(name, zones); allowed {
+				orphan.ZoneGone = false
 			}
 		}
 		orphans = append(orphans, orphan)
