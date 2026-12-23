@@ -27,7 +27,6 @@ import (
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
-	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 // failingVault answers every read with the same error, after it called before.
@@ -45,18 +44,6 @@ func (v failingVault) Snapshot(ctx context.Context, _ app.VaultRef) (domain.Vaul
 		return domain.VaultSnapshot{}, ctx.Err()
 	}
 	return domain.VaultSnapshot{}, v.err
-}
-
-func bundleFor(t *testing.T, dnsNames ...string) *domain.Bundle {
-	t.Helper()
-	leaf := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{
-		DNSNames: dnsNames, NotBefore: fixedClock{}.Now().Add(-time.Hour), NotAfter: fixedClock{}.Now().Add(time.Hour),
-	})
-	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bundle
 }
 
 func testSync(name string) *v1alpha1.KeyVaultCertificateSync {

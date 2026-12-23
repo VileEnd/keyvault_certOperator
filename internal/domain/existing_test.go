@@ -197,6 +197,9 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 	t.Parallel()
 	notIssued := served("wildcard-x-com", "*.x.com", "x.com")
 	notIssued.Issued = nil
+	asksForMore, hasMore := served("wildcard-a-x-com", "*.a.x.com"), served("wildcard-a-x-com", "*.a.x.com")
+	asksForMore.DNSNames = []string{"*.a.x.com", "*.b.x.com"}
+	hasMore.Issued = []string{"*.a.x.com", "*.b.x.com"}
 
 	tests := []struct {
 		name string
@@ -219,6 +222,14 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
 		}, []domain.Orphan{{Name: "x-com"}}},
+		{"nothing replaces a name that it asks for", domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{asksForMore, served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-a-x-com"}}},
+		{"nothing replaces a name that it still has", domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{hasMore, served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-a-x-com"}}},
 		{"its replacement is in Key Vault", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), served("wildcard-x-com", "*.x.com", "x.com")},
@@ -257,6 +268,7 @@ func TestBuildPlanSkipsWhatNoPublicCAIssues(t *testing.T) {
 		{"hyphens elsewhere", "app.preview--42.x.com", "*.preview--42.x.com"},
 		{"an international name", "app.xn--mnchen-3ya.x.com", "*.xn--mnchen-3ya.x.com"},
 		{"a broken international name", "app.xn--a-\u200b.x.com", ""},
+		{"an international name that is not normalized", "app.xn--cafe-yvc.x.com", ""},
 		{"ten labels in the name", "h.8.7.6.5.4.3.2.1.x.com", "*.8.7.6.5.4.3.2.1.x.com"},
 		{"eleven labels in the name", "h.9.8.7.6.5.4.3.2.1.x.com", ""},
 		{"a label of 63 characters", "app." + label + ".x.com", "*." + label + ".x.com"},

@@ -397,8 +397,9 @@ reported in `status.skippedHosts` with a reason — never dropped silently.
 hostname disappears, the name stays on the certificate until the next renewal.
 Without it the certificate would be issued again at once, and a listener that still
 serves the name would break. `status.requiredCertificates[].keptNames` shows these
-names; the listener list leaves them out. If the certificate cannot be renewed any more,
-these names leave it before it expires, because one of them may be the reason.
+names; the listener list leaves them out. One of them may also be the reason why an
+issuance fails. So the unused ones leave after a failure, and if the certificate still
+cannot be renewed, all of them leave before it expires.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a
