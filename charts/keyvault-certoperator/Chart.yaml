@@ -2,8 +2,8 @@ apiVersion: v2
 name: keyvault-certoperator
 description: Syncs Kubernetes TLS certificates, including discovered wildcards, into Azure Key Vault for Application Gateway.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 keywords:
   - azure
   - key-vault

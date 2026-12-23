@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.2.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.3.0"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -339,7 +339,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml

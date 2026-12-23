@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.2.0
+    tag: 0.3.0
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.3.0 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.2.0/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.3.0/install.yaml
 patches:
 - patch: |
     apiVersion: v1
