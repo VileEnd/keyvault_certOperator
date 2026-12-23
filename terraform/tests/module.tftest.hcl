@@ -23,6 +23,14 @@ run "defaults" {
     condition     = length(azurerm_role_assignment.application_gateway) == 0
     error_message = "A role for the gateway, although nobody named the gateway."
   }
+  assert {
+    condition = (
+      azurerm_role_assignment.operator.scope == var.key_vault_id &&
+      azurerm_federated_identity_credential.operator.name == "keyvault-certoperator-keyvault-certoperator-system" &&
+      azurerm_federated_identity_credential.operator.subject == "system:serviceaccount:keyvault-certoperator-system:keyvault-certoperator"
+    )
+    error_message = "This replaces what everybody who upgrades already has."
+  }
 }
 
 run "gateway_named_by_its_id" {
@@ -59,6 +67,13 @@ run "import_only_role" {
   assert {
     condition     = azurerm_role_definition.importer[0].name == "Key Vault Certificate Importer (keyvault-certoperator)"
     error_message = "Another default name renames a role that is in use."
+  }
+  assert {
+    condition = toset(azurerm_role_definition.importer[0].permissions[0].data_actions) == toset([
+      "Microsoft.KeyVault/vaults/certificates/import/action",
+      "Microsoft.KeyVault/vaults/certificates/read",
+    ])
+    error_message = "The narrow role allows something else than reading and importing."
   }
 }
 
@@ -120,5 +135,19 @@ run "chart_values" {
       }
     }
     error_message = "The chart gets other values than intended."
+  }
+  assert {
+    condition = output.helm_values == {
+      "azure.clientId"         = output.client_id
+      "azure.tenantId"         = output.tenant_id
+      "azure.allowedVaults[0]" = "https://my-vault.vault.azure.net/"
+      "serviceAccount.create"  = "true"
+      "serviceAccount.name"    = "keyvault-certoperator"
+    }
+    error_message = "Configurations from before 0.2.0 feed these to the set blocks of the Helm provider 2.x."
+  }
+  assert {
+    condition     = azurerm_role_assignment.operator.principal_id == output.principal_id
+    error_message = "The role goes to somebody else than the operator."
   }
 }

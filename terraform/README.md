@@ -157,6 +157,16 @@ them over replaces the role assignment. Key Vault then refuses the operator unti
 the new role works, which can take ten minutes; the operator tries again until
 then, and nothing that is in the vault changes.
 
+Terraform removes the old assignment before it knows whether it can create the new
+role. So set `use_import_only_role = true`, and create the role by itself first. If
+that fails, for example because you may not create roles, the operator still has its
+old one:
+
+```bash
+terraform apply -target='module.certoperator_identity.azurerm_role_definition.importer'
+terraform apply
+```
+
 ## Both sides of the scoping
 
 The role assignment bounds what the identity *can* write to. It does not bound

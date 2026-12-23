@@ -24,6 +24,9 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
   identity, and for using the module more than once.
 - **The Terraform module needs `azurerm` 4.65.0 or newer.** It changes nothing that
   it already created.
+- **The example `terraform/examples/aks` uses the import-only role.** If you applied
+  an older copy of it, [create the role first](terraform/README.md#which-role), or
+  leave `use_import_only_role` out.
 
 **New**
 
