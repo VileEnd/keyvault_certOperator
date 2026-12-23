@@ -9,6 +9,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -394,6 +395,27 @@ func TestSyncControllerSurvivesAnIntervalItCannotRead(t *testing.T) {
 			}
 			return nil
 		})
+	}
+}
+
+// The API server takes "z" for "Z" in a time, and Go does not. One such time would stop
+// the informer as well.
+func TestATimeThatTheOperatorCannotReadIsRefused(t *testing.T) {
+	requireEnvtest(t)
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unreadable-time"}}
+	sync.Spec.Source.SecretRef.Name, sync.Spec.KeyVault.Name = "none", "my-vault"
+	if err := k8sClient.Create(t.Context(), sync); err != nil {
+		t.Fatalf("creating sync: %v", err)
+	}
+	for _, status := range []string{
+		`{"notAfter":"2026-12-23T10:00:00z"}`,
+		`{"lastSyncTime":"2026-12-23t10:00:00Z"}`,
+		`{"conditions":[{"type":"Ready","status":"True","reason":"A","message":"","lastTransitionTime":"2026-12-23T10:00:00z"}]}`,
+	} {
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"status":`+status+`}`))
+		if err := k8sClient.Status().Patch(t.Context(), sync.DeepCopy(), patch); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v, want it refused", status, err)
+		}
 	}
 }
 

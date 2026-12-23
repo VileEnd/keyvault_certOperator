@@ -195,16 +195,17 @@ One bad entry no longer harms the others.
 - **A hostname that disappears for a moment no longer breaks its listener.** Its name
   was taken off the certificate at once, so the certificate was issued again, and the
   listener that served the name got one without it. A name now stays until the next
-  renewal, and longer if something still routes it. The new status field `keptNames`
-  shows such names. They never cost you the certificate: if it cannot be renewed, they
-  leave it in time.
+  renewal or a failed issuance, and longer if something still routes it. The new status
+  field `keptNames` shows such names. They never cost you the certificate: if it cannot
+  be renewed, they leave it in time.
 - **A hostname that the CA refuses no longer blocks its zone.** The zone's
   certificate could not be renewed any more, and the policy still said Ready. Names
   that every public CA refuses are now skipped and listed in `status.skippedHosts`.
   With a private CA too, except for those that it has already issued.
 - **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
   single resource stopped the operator for all of them. It now counts as `1h` and
-  causes a Warning event. Between zero and one minute, it counts as one minute.
+  causes a Warning event. Between zero and one minute, it counts as one minute. A
+  malformed time in the status of a sync had the same effect, and is now refused.
 - **The listener list in `status` stays while discovery cannot be trusted.** It was
   overwritten, so a tool that applies it could remove listeners in use. The
   `Discovered` condition now says what is wrong.

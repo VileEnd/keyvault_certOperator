@@ -15,12 +15,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/infra/azure"
 )
 
@@ -201,5 +205,38 @@ func TestCacheOptionsLimitTheNamespaces(t *testing.T) {
 				t.Errorf("%+v: an empty list, which means every namespace", tc)
 			}
 		}
+	}
+}
+
+// SECURITY.md promises that the operator never asks for the other Secrets.
+func TestCacheOptionsAskForManagedSecretsOnly(t *testing.T) {
+	t.Parallel()
+	for kind, config := range cacheOptions(options{}).ByObject {
+		if _, ok := kind.(*corev1.Secret); ok && config.Label != nil && !config.Label.Matches(labels.Set{}) &&
+			config.Label.Matches(labels.Set{v1alpha1.LabelManaged: v1alpha1.LabelManagedValue}) {
+			return
+		}
+	}
+	t.Error("the operator asks the API server for every Secret in the cluster")
+}
+
+func TestMetricsNeedALogin(t *testing.T) {
+	t.Parallel()
+	if got := managerOptions(options{secureMetrics: true}).Metrics; got.FilterProvider == nil || !got.SecureServing {
+		t.Error("anybody who reaches the port can read the metrics")
+	}
+}
+
+// Before the start nobody has opened a watch, so nothing is known about permissions.
+func TestAPodIsNotReadyBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
+	c, err := cache.New(&rest.Config{}, cache.Options{Scheme: scheme, Mapper: mapper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if watching(c, []client.Object{&corev1.Secret{}})(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)) == nil {
+		t.Error("ready although it has not started yet")
 	}
 }

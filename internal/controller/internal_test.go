@@ -392,7 +392,7 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	// nothing at all, on every pass, until the plan shrinks. Verified against a
 	// real API server -- 101 listeners and 101 SANs are both refused.
 	const zones = 60
-	state := app.DesiredState{DiscoveredHosts: make([]string, 500)}
+	state := app.DesiredState{DiscoveredHosts: make([]string, 500), Skipped: make([]domain.SkippedHost, 80)}
 	for i := range zones {
 		// Six SANs is two listeners each, so this alone is past the 100 the
 		// field allows -- and past what one gateway can serve.
@@ -439,6 +439,9 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	}
 	if got, want := policy.Status.RequiredCertificateCount, int32(zones); got != want {
 		t.Errorf("requiredCertificateCount = %d, want %d", got, want)
+	}
+	if got := len(policy.Status.SkippedHosts); got > maxReportedSkippedHosts || policy.Status.SkippedHostCount != 80 {
+		t.Errorf("reported %d skipped hosts of %d, want at most %d of 80", got, policy.Status.SkippedHostCount, maxReportedSkippedHosts)
 	}
 }
 

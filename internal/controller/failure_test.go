@@ -47,18 +47,6 @@ func (v failingVault) Snapshot(ctx context.Context, _ app.VaultRef) (domain.Vaul
 	return domain.VaultSnapshot{}, v.err
 }
 
-func bundleFor(t *testing.T, dnsNames ...string) *domain.Bundle {
-	t.Helper()
-	leaf := testutil.NewRootCA(t, "test root").Issue(t, testutil.LeafOptions{
-		DNSNames: dnsNames, NotBefore: fixedClock{}.Now().Add(-time.Hour), NotAfter: fixedClock{}.Now().Add(time.Hour),
-	})
-	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bundle
-}
-
 func testSync(name string) *v1alpha1.KeyVaultCertificateSync {
 	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: name, Generation: 1}}
 	sync.Spec.KeyVault = v1alpha1.KeyVaultSpec{Name: "my-vault", CertificateName: name}

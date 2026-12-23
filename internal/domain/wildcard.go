@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Grouping selects how discovered hostnames are packed into certificates.
@@ -380,7 +381,7 @@ func whyNotIssuable(name string) string {
 		if label[:2] != "xn" {
 			return fmt.Sprintf(`has "--" as the third and fourth character of the label %q, which is reserved`, label)
 		}
-		if _, err := idna.ToUnicode(label); err != nil {
+		if decoded, err := idna.ToUnicode(label); err != nil || !norm.NFC.IsNormalString(decoded) {
 			return fmt.Sprintf("has the label %q, which is not a valid international name", label)
 		}
 	}
