@@ -31,7 +31,7 @@ It tells you when something is wrong, and where to look.
 - **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
   `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
   `CertSyncHostsNotCovered`. If something is broken already, they fire soon after the
-  upgrade. Every alert says which command shows the cause.
+  upgrade. Every alert says what to look at first, with the command for it.
   [All alerts](README.md#monitoring).
 - With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
   metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one

@@ -30,7 +30,7 @@ spec:
         severity: warning
       annotations:
         summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, the Certificate says what is wrong: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncCertificateExpiryImminent
       expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
       for: 15m
@@ -38,7 +38,7 @@ spec:
         severity: critical
       annotations:
         summary: {{ `Certificate {{ $labels.certificate }} expires in {{ $value | humanizeDuration }}` | quote }}
-        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, the Certificate says what is wrong: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
     - alert: CertSyncStale
       expr: time() - max without (pod, instance) (certsync_last_success_timestamp_seconds) > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
       for: 15m
@@ -67,7 +67,7 @@ spec:
         severity: warning
       annotations:
         summary: {{ printf "%s has not been ready for {{ $value | humanizeDuration }}" $sync | quote }}
-        description: {{ printf "Its certificate in Key Vault is missing or not kept up to date. The Ready condition says why: %s" $describeSync | quote }}
+        description: {{ printf "Its certificate in Key Vault is missing, disabled or not kept up to date. The Ready condition says why: %s" $describeSync | quote }}
     - alert: CertSyncPolicyNotReady
       expr: time() - max without (pod, instance) (certsync_not_ready_since_timestamp_seconds{kind="WildcardCertificatePolicy"}) > 1800
       for: 5m
@@ -84,7 +84,7 @@ spec:
         severity: warning
       annotations:
         summary: {{ `Certificate {{ $labels.certificate }} has been pending for {{ $value | humanizeDuration }}` | quote }}
-        description: {{ `Policy {{ $labels.policy }} needs it, but it is not issued or not in Key Vault. The CertificatesReady condition says why: kubectl describe wildcardcertificatepolicy {{ $labels.policy }}` | quote }}
+        description: {{ `Policy {{ $labels.policy }} needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady condition first: kubectl describe wildcardcertificatepolicy {{ $labels.policy }}` | quote }}
     - alert: CertSyncHostsNotCovered
       expr: max without (pod, instance) (certsync_hosts_uncovered) > 0
       for: 30m

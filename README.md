@@ -287,8 +287,8 @@ kubectl create clusterrolebinding certsync-metrics \
 | `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
 | `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not in Key Vault. Absent once it is. |
 
-`metrics.prometheusRule.enabled=true` installs these alerts. Each one says what is wrong,
-and which command shows why.
+`metrics.prometheusRule.enabled=true` installs these alerts. Each one says what is wrong
+and what to look at first, with the command for it.
 
 | Alert | Fires when |
 | --- | --- |

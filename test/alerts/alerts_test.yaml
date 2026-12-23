@@ -87,7 +87,7 @@ tests:
       exp_annotations:
         summary: certs/wildcard-x-com has not been ready for 1h 35m 30s
         description: >-
-          Its certificate in Key Vault is missing or not kept up to date. The Ready condition says why:
+          Its certificate in Key Vault is missing, disabled or not kept up to date. The Ready condition says why:
           kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
   promql_expr_test:
   - expr: count by (alertname) (count_over_time(ALERTS{alertstate="firing"}[4h]))
@@ -113,7 +113,7 @@ tests:
       exp_annotations:
         summary: certs/wildcard-x-com has not been ready for 1h 35m 30s
         description: >-
-          Its certificate in Key Vault is missing or not kept up to date. The Ready condition says why:
+          Its certificate in Key Vault is missing, disabled or not kept up to date. The Ready condition says why:
           kubectl describe keyvaultcertificatesync -n certs wildcard-x-com
 
 # The operator waits longer after each error, up to 17 minutes. When the resource is
@@ -187,8 +187,8 @@ tests:
       exp_annotations:
         summary: Certificate wildcard-x-com expires in 13d 22h 59m 0s
         description: >-
-          No renewed certificate from certs/wildcard-x-com has reached Key Vault. If cert-manager renews it, the
-          Certificate says what is wrong:
+          No renewed certificate from certs/wildcard-x-com has reached Key Vault. If cert-manager renews it, look
+          at the Certificate first, then at the sync:
           kubectl describe certificate -n certs wildcard-x-com
   - alertname: CertSyncCertificateExpiryImminent
     eval_time: 2h
@@ -214,7 +214,7 @@ tests:
         summary: Certificate wildcard-x-com expires in 2d 23h 44m 0s
         description: >-
           Application Gateway will serve an expired certificate for certs/wildcard-x-com unless it is renewed and
-          synced. If cert-manager renews it, the Certificate says what is wrong:
+          synced. If cert-manager renews it, look at the Certificate first, then at the sync:
           kubectl describe certificate -n certs wildcard-x-com
 
 # From 2028-02-16 on, Let's Encrypt issues for 45 days, and cert-manager renews when a
@@ -280,7 +280,8 @@ tests:
       exp_annotations:
         summary: Certificate wildcard-x-com has been pending for 1h 45m 30s
         description: >-
-          Policy public needs it, but it is not issued or not in Key Vault. The CertificatesReady condition says why:
+          Policy public needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady
+          condition first:
           kubectl describe wildcardcertificatepolicy public
 
 - name: a hostname without a certificate raises CertSyncHostsNotCovered for its reason
