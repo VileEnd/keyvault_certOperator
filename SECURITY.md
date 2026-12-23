@@ -25,7 +25,8 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
   those labelled `certsync.vileend.io/managed=true`, so it never receives the others.
   Somebody who steals its token could read all that the role allows.
 - It creates, changes and deletes cert-manager `Certificate` resources and its own
-  two kinds, and writes events.
+  sync resources. It changes policies, but cannot create or delete them. And it writes
+  events.
 - It reads namespaces, Ingresses, Gateways and HTTPRoutes.
 
 **In Azure**

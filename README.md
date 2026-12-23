@@ -459,7 +459,7 @@ Onion layering, dependencies pointing strictly inward:
 cmd/manager/          composition root — the only package that knows everything
 api/v1alpha1/         CRD types
 internal/domain/      pure core: parsing, chain ordering, wildcard planning, the
-                      import decision. Standard library only. No k8s, no Azure.
+                      import decision. No k8s, no Azure.
 internal/app/         use cases + the ports they depend on
 internal/infra/       adapters: Kubernetes, Azure Key Vault, PKCS#12
 internal/controller/  thin Kubernetes adapters over the use cases
