@@ -73,7 +73,9 @@ func TestUpgradeChangesNothing(t *testing.T) {
 func testUpgradeFrom(t *testing.T, released string) {
 	h := newHarness(t)
 	ctx := t.Context()
-	stopReleased := h.startOperator(t, released)
+	// By default, a program also takes over a certificate whose tags it does not know.
+	const strict = "--vault-ownership=strict"
+	stopReleased := h.startOperator(t, released, strict)
 	// Deferred, because a t.Cleanup from here would run after the new program has
 	// stopped, and only a running operator releases the finalizers.
 	defer h.removeUpgradeObjects(t)
@@ -110,16 +112,15 @@ func testUpgradeFrom(t *testing.T, released string) {
 	})
 	h.mustCreatePolicy(t, h.upgradePolicy("gateway"))
 
-	// The second one deletes what a program no longer plans.
-	prune := h.upgradePolicy("prune")
-	prune.Spec.IssueZoneWildcards = true
-	prune.Spec.OrphanPolicy = v1alpha1.OrphanPrune
-	h.mustCreatePolicy(t, prune)
+	zone := h.upgradePolicy("prune")
+	zone.Spec.IssueZoneWildcards = true
+	h.mustCreatePolicy(t, zone)
 
 	for _, name := range upgradeSyncs[1:] {
 		h.issue(t, ca, name)
 	}
 	eventually(t, 3*time.Minute, func() error { return h.lookedAt(ctx, time.Time{}) })
+	h.settle(t)
 
 	stopReleased()
 	before := h.snapshot(t)
@@ -128,7 +129,7 @@ func testUpgradeFrom(t *testing.T, released string) {
 	// so that its times cannot be mistaken for those of the released program.
 	restart := time.Now().Truncate(time.Second).Add(time.Second)
 	time.Sleep(time.Until(restart))
-	h.startOperator(t, operatorBinary(t))
+	h.startOperator(t, operatorBinary(t), strict)
 
 	// Without this, "nothing changed" could also mean that nothing happened yet.
 	// It does not end the test, because the comparison shows the reason.
@@ -170,7 +171,9 @@ func (h *harness) upgradePolicy(name string) *v1alpha1.WildcardCertificatePolicy
 			Grouping:             v1alpha1.GroupingPerZone,
 			IssuerRef:            v1alpha1.IssuerReference{Name: "e2e-ca-issuer", Kind: "ClusterIssuer", Group: "cert-manager.io"},
 			CertificateNamespace: certNamespace,
-			KeyVault:             v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL()},
+			// A certificate that a program no longer plans is gone, and that shows.
+			OrphanPolicy: v1alpha1.OrphanPrune,
+			KeyVault:     v1alpha1.KeyVaultSpec{VaultURL: h.vault.URL()},
 		},
 	}
 }
@@ -339,6 +342,23 @@ func (h *harness) snapshot(t *testing.T) snapshot {
 		}
 	}
 	return taken
+}
+
+// settle waits until nothing changes any more. cert-manager sometimes issues a new
+// certificate twice within a second, and the second import must not look like the
+// work of the new program.
+func (h *harness) settle(t *testing.T) {
+	t.Helper()
+	last := h.snapshot(t)
+	eventually(t, time.Minute, func() error {
+		time.Sleep(3 * time.Second)
+		before := last
+		last = h.snapshot(t)
+		if differences := before.diff(last); len(differences) > 0 {
+			return fmt.Errorf("still changing: %s", strings.Join(differences, "; "))
+		}
+		return nil
+	})
 }
 
 // flatten gives every single value a path, so that a difference names the field
