@@ -191,8 +191,19 @@ func testUpgradeFrom(t *testing.T, released string) {
 		return nil
 	})
 
-	// The way back. The released program may ask for certificates under names of its
-	// own, but this one has to be renewed as long as a listener may use it.
+	// The way back, with what the changelog says to do before it. The released program
+	// may ask for certificates under names of its own, but this one has to stay and be
+	// renewed as long as a listener may use it.
+	for _, name := range upgradePolicies {
+		mustRetry(t, func() error {
+			var policy v1alpha1.WildcardCertificatePolicy
+			if err := h.client.Get(ctx, client.ObjectKey{Name: name}, &policy); err != nil {
+				return err
+			}
+			policy.Spec.OrphanPolicy = v1alpha1.OrphanRetain
+			return h.client.Update(ctx, &policy)
+		})
+	}
 	stopNew()
 	restart = nextSecond()
 	h.startOperator(t, released, strict)
