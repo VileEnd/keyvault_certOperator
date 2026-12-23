@@ -612,12 +612,12 @@ people have installed. If that one fails, a new release is due.
 3. Merge both into `main`.
 4. In the Actions tab, run **Release** with the tag `vx.y.z`.
 
-The workflow runs the whole CI suite on that commit and builds the chart and the
-installer. Then it publishes: the image as `vx.y.z` and `x.y.z`, the chart, and
-last the tag and the GitHub release. At the end it checks all of it logged out,
-the way a user gets it.
+The workflow runs the whole CI suite on that commit and builds the chart, the
+installer and the image. It signs the image, and only then publishes: the image as
+`vx.y.z` and `x.y.z`, the chart, and last the tag and the GitHub release. At the end it
+checks all of it logged out, the way a user gets it.
 
-It also signs the image, from 0.2.0 on. That proves that this workflow built it, and
+The signature exists from 0.2.0 on. It proves that this workflow built the image, and
 from which commit. Anybody can check it:
 
 ```bash

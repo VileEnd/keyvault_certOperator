@@ -80,17 +80,59 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  publish:
-    name: Publish what is missing
+  # The image has no name yet, so nobody gets it before it is signed.
+  image:
+    name: Build the image
     needs: [plan, package]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write # the tag and the GitHub release
-      packages: write # the image and the chart
+      contents: read
+      packages: write
+      attestations: read
     outputs:
-      image: ${{ steps.publish.outputs.image }}
-      digest: ${{ steps.publish.outputs.digest }}
+      image: ${{ steps.build.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      unsigned: ${{ steps.build.outputs.unsigned }}
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - id: build
+        run: hack/release.sh build
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+
+  # Proves that this workflow built the image, and from which commit. In a job of
+  # its own, so that nothing which can publish is able to sign as well.
+  sign:
+    name: Sign the image
+    needs: image
+    if: needs.image.outputs.unsigned == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write # proves to the signing service which workflow this is
+      attestations: write
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.image.outputs.image }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+
+  publish:
+    name: Publish what is missing
+    needs: [plan, image, sign]
+    # Also if the image was signed by an earlier run.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the GitHub release
+      packages: write # the names of the image, and the chart
     cache-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,36 +145,17 @@ jobs:
         with:
           name: dist
           path: dist/
-      - id: publish
-        run: hack/release.sh publish
+      - run: hack/release.sh publish
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
+          DIGEST: ${{ needs.image.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
-
-  # Proves that this workflow built the image, and from which commit. In a job of
-  # its own, so that nothing which can publish is able to sign as well.
-  sign:
-    name: Sign the image
-    needs: [plan, publish]
-    # A signature names the commit of its run. For an older tag, a run on main would
-    # name the wrong one.
-    if: needs.plan.outputs.commit == github.sha
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      id-token: write # proves to the signing service which workflow this is
-      attestations: write
-    steps:
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ needs.publish.outputs.image }}
-          subject-digest: ${{ needs.publish.outputs.digest }}
 
   # A push that succeeded does not prove that anybody can install the result.
   verify:
     name: Compare what users get with what was tested
-    needs: [plan, publish, sign]
-    # Also if this run had nothing to sign.
+    needs: [plan, image, publish]
+    # A job that was skipped further up would skip this one as well.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -153,4 +176,5 @@ jobs:
       - run: hack/release.sh verify
         env:
           COMMIT: ${{ needs.plan.outputs.commit }}
+          DIGEST: ${{ needs.image.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
