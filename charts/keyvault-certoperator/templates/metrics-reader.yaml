@@ -1,0 +1,12 @@
+{{- if (.Values.metrics).enabled }}
+# What a scraper needs to read the metrics. The chart cannot know which one that is,
+# so it binds this role to nobody. The comment on "metrics" in values.yaml says how.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "keyvault-certoperator.fullname" . }}-metrics-reader
+  labels:
+    {{- include "keyvault-certoperator.labels" . | nindent 4 }}
+rules:
+{{- include "keyvault-certoperator.metricsReaderRules" . | nindent 0 }}
+{{- end }}

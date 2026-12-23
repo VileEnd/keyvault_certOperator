@@ -26,7 +26,7 @@ HELM_VERSION ?= $(call tool-version,helm.sh/helm/v4)
 # with it, and the upgrade test installs the previous release with it.
 HELM3_VERSION ?= $(call tool-version,helm.sh/helm/v3)
 
-# These three are raised by hand: Kubernetes here, Terraform and k3s below.
+# These four are raised by hand: Kubernetes here, Terraform, k3s and Prometheus below.
 ENVTEST_K8S_VERSION ?= 1.36
 
 # A placeholder client ID, so linting does not need a real Azure identity.
@@ -34,13 +34,17 @@ CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
 # Everything the chart renders only on request.
 CHART_LINT_ALL := --set metrics.enabled=true --set metrics.service.create=true \
 	--set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
-	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}'
+	--set leaderElection.enabled=true --set 'watchNamespaces={cert-system}' \
+	--set logging.level=debug
 # Terraform is no longer present on the GitHub runner image, so CI installs it
 # the same way a developer machine does.
 TERRAFORM_VERSION ?= 1.14.3
 # Pinned so CI and a developer machine run the same Kubernetes, and so the
 # download is reproducible rather than whatever get.k3s.io serves today.
 K3S_VERSION ?= v1.36.3+k3s1
+# For promtool, which tests the alert rules. It is not in tools/go.mod, because
+# building it takes minutes and gigabytes of cache. The release has it ready to run.
+PROMETHEUS_VERSION ?= 3.17.0
 
 LOCALBIN ?= $(shell pwd)/bin
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
@@ -49,6 +53,7 @@ GOLANGCI_LINT ?= $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
 HELM3 ?= $(LOCALBIN)/helm3
 TERRAFORM ?= $(LOCALBIN)/terraform
+PROMTOOL ?= $(LOCALBIN)/promtool
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
 
 SHELL = /usr/bin/env bash -o pipefail
@@ -182,6 +187,27 @@ define go-install-tool
 @ln -sf $(1)-$(3) $(LOCALBIN)/$(1)
 endef
 
+# Does the same with a program out of a release archive, which has to match its
+# published checksum. $(1) name, $(2) version, $(3) URL of the archive, $(4) URL of
+# the checksums, $(5) command that prints a file of an archive, $(6) that file.
+define download-tool
+@test -x $(LOCALBIN)/$(1)-$(2) || { \
+	mkdir -p $(LOCALBIN); \
+	tmp=$$(mktemp -d); \
+	archive="$$tmp/$(notdir $(3))"; \
+	curl -sSLf -o "$$archive" "$(3)"; \
+	curl -sSLf -o "$$tmp/sums" "$(4)"; \
+	(cd "$$tmp" && grep ' $(notdir $(3))$$' sums | sha256sum -c -); \
+	$(5) "$$archive" $(6) > "$$tmp/$(1)"; \
+	chmod +x "$$tmp/$(1)"; \
+	rm -f $(LOCALBIN)/$(1)-*; \
+	mv "$$tmp/$(1)" $(LOCALBIN)/$(1)-$(2); \
+	rm "$$archive" "$$tmp/sums"; \
+	rmdir "$$tmp"; \
+}
+@ln -sf $(1)-$(2) $(LOCALBIN)/$(1)
+endef
+
 .PHONY: controller-gen
 controller-gen:
 	$(call go-install-tool,controller-gen,sigs.k8s.io/controller-tools/cmd/controller-gen,$(CONTROLLER_TOOLS_VERSION))
@@ -216,21 +242,15 @@ vulncheck: govulncheck ## Report known vulnerabilities reachable from this code.
 	$(GOVULNCHECK) ./...
 
 .PHONY: terraform
+terraform: release = https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)
 terraform:
-	@test -x $(LOCALBIN)/terraform-$(TERRAFORM_VERSION) || { \
-		mkdir -p $(LOCALBIN); \
-		tmp=$$(mktemp -d); \
-		base="https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)"; \
-		zip="terraform_$(TERRAFORM_VERSION)_linux_amd64.zip"; \
-		curl -sSLf -o "$$tmp/$$zip" "$$base/$$zip"; \
-		curl -sSLf -o "$$tmp/sums" "$$base/terraform_$(TERRAFORM_VERSION)_SHA256SUMS"; \
-		(cd "$$tmp" && grep " $$zip$$" sums | sha256sum -c -); \
-		unzip -oq "$$tmp/$$zip" terraform -d "$$tmp"; \
-		rm -f $(LOCALBIN)/terraform-*; \
-		mv "$$tmp/terraform" $(LOCALBIN)/terraform-$(TERRAFORM_VERSION); \
-		rm -rf "$$tmp"; \
-	}
-	@ln -sf terraform-$(TERRAFORM_VERSION) $(LOCALBIN)/terraform
+	$(call download-tool,terraform,$(TERRAFORM_VERSION),$(release)_linux_amd64.zip,$(release)_SHA256SUMS,unzip -p,terraform)
+
+.PHONY: promtool
+promtool: release = https://github.com/prometheus/prometheus/releases/download/v$(PROMETHEUS_VERSION)
+promtool: archive = prometheus-$(PROMETHEUS_VERSION).linux-amd64
+promtool:
+	$(call download-tool,promtool,$(PROMETHEUS_VERSION),$(release)/$(archive).tar.gz,$(release)/sha256sums.txt,tar -xzOf,$(archive)/promtool)
 
 .PHONY: tf-fmt
 tf-fmt: terraform ## Fail if the Terraform sources are not formatted.
@@ -266,8 +286,10 @@ check-helm-manifests: helm-manifests ## Fail if anything generated in the chart 
 		exit 1; \
 	fi
 
+# The tests run with -count=1, because Go answers from its cache when only the chart
+# has changed.
 .PHONY: helm-lint
-helm-lint: helm helm3 ## Lint the chart with and without its options, and compare Helm 4 with Helm 3.
+helm-lint: helm helm3 ## Lint and test the chart with and without its options, with Helm 4 and Helm 3.
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS)
 	$(HELM) lint $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL)
 	# In a pipe, because bash ignores the exit code of a command in <( ).
@@ -277,16 +299,16 @@ helm-lint: helm helm3 ## Lint the chart with and without its options, and compar
 		echo "the chart rendered without azure.clientId; the guard is broken"; \
 		exit 1; \
 	fi
-	# A tag that older charts needed must not keep the old program running. Any other
-	# one counts, and older values may say that there is no prometheusRule.
-	@runs() { \
-		$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) --set metrics.enabled=true \
-			--set metrics.prometheusRule=null --set "image.tag=$$1" | \
-			grep -F 'image: "$(IMAGE):'"$$2"'"' >/dev/null || \
-			{ echo "with image.tag=$$1 the chart does not run $$2"; exit 1; }; \
-	}; \
-	for tag in v0.1.1 v0.1.2 v0.1.3 latest; do runs "$$tag" "$(VERSION)"; done; \
-	runs v0.0.9 v0.0.9
+	HELM=$(HELM) HELM3=$(HELM3) go test -count=1 -run '^TestChart' ./hack
+
+# "spec" is the last part of a PrometheusRule, and all that Prometheus gets to read.
+.PHONY: check-alerts
+check-alerts: helm promtool ## Check that each alert of the chart fires when it should, and only then.
+	mkdir -p dist
+	$(HELM) template ci $(CHART) $(CHART_LINT_FLAGS) $(CHART_LINT_ALL) \
+		--show-only templates/prometheusrule.yaml | sed '1,/^spec:$$/d; s/^  //' > dist/alerts.yaml
+	$(PROMTOOL) check rules dist/alerts.yaml
+	$(PROMTOOL) test rules test/alerts/alerts_test.yaml
 
 ##@ Release
 

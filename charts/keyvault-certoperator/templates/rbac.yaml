@@ -16,7 +16,7 @@ metadata:
 # resources are writable.
 rules:
 {{- include "keyvault-certoperator.managerRules" . | nindent 0 }}
-{{- if .Values.metrics.enabled }}
+{{- if (.Values.metrics).enabled }}
 {{- include "keyvault-certoperator.metricsAuthRules" . | nindent 0 }}
 {{- end }}
 ---

@@ -8,7 +8,10 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 ## 0.3.0
 
-It tells you when something is wrong.
+It tells you when something is wrong, and where to look.
+
+**Do you use the chart's alerts?** If something is broken already, they fire about six
+minutes after the upgrade.
 
 **New**
 
@@ -21,8 +24,6 @@ It tells you when something is wrong.
   issuer of one was removed and it was about to expire.
 - **`kubectl get` shows more:** the reason if something is not ready, and for a policy
   also whether its certificates are ready and how many hostnames it skipped.
-- **Three new metrics** say since when something is not ready, since when a certificate
-  is missing, and how many hostnames in your zones have none.
 - **Warnings about a certificate that is synced and still needs a look.** Each one is a
   Warning event, and the message of `Ready` names all of them.
   The [guide](docs/azure-setup.md#a-sync-works-and-still-warns)
@@ -33,19 +34,59 @@ It tells you when something is wrong.
     the next renewal will be refused.
   - `IncompleteChain`: the issuer of the certificate is not in the Secret.
   - `ReplacedDisabledVersion`: an import replaced a disabled version with an enabled one.
+- **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
+  `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
+  `CertSyncHostsNotCovered`. Every alert says what to look at first, with the command
+  for it. [All alerts](README.md#monitoring).
+- **Three new metrics** for them: since when something is not ready, since when a
+  certificate is missing, and how many hostnames in your zones have none.
+- With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
+  metrics. If your scraper gets a 403, [bind it](README.md#monitoring). If you made one
+  with the same name yourself, `keyvault-certoperator-metrics-reader`, Helm stops before
+  it changes anything: run the upgrade once with `--take-ownership`. Flux does that by
+  itself.
+- Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
+  Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
+  its token from a file, and `logging.level`.
 
-**Fixed**
+**Fixed: status**
 
 - **Ready no longer stays True while Key Vault cannot be reached.** A pass that ran out
   of time could not write its result either.
 - **"Not After" is a date.** `kubectl get` showed `<invalid>` for every valid
   certificate.
-- **The expiry metrics survive a restart.** They came back only with the next good
-  sync, so they were missing while Key Vault could not be reached.
+- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
+  type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
+  the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
+  does not take.
+- **Without a client ID the operator does not start.** With an empty one, or with the
+  zeros that `install.yaml` comes with, it said that it is ready and failed at every
+  sync. The message names what to check.
 - A policy says so if its `certificateNamespace` is not one of the `watchNamespaces`.
 - A sync of a certificate with more than 100 names reports its result.
 - Somebody who changes a generated resource at the same moment no longer makes the
   policy say Ready=False.
+
+**Fixed: alerts and metrics**
+
+- **An error that comes back every hour raises an alert within two hours.** The operator
+  tries some errors again only once an hour, for example a Secret without a usable
+  certificate. `CertSyncFailing` cannot see those. The new `CertSyncNotReady` can.
+- **The alerts name the right resource.** They printed the namespace of the operator
+  instead of the one the resource is in.
+- **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
+  it under another job name than the chart's, this critical alert never went away. It
+  looks at `controller_runtime_max_concurrent_reconciles`, so let that metric through if
+  your scraper filters.
+- **A new pod no longer turns an alert about expiry or a stale sync into two,** and does
+  not make it wait from the beginning again. These alerts lose the labels `pod` and
+  `instance`.
+- **The expiry metrics survive a restart.** They came back only with the next good
+  sync, so they were missing while Key Vault could not be reached.
+- `CertSyncFailing` ends when you delete the resource. It went on for several minutes.
+
+**Fixed: Key Vault**
+
 - **A vault with a private endpoint works with every address of it.** A `vaultURL` with
   `vaultcore` or `privatelink.vaultcore` in it was accepted, and the operator could
   never log in there. It now means the same vault as the plain name, and so does an
@@ -58,13 +99,6 @@ It tells you when something is wrong.
 - **cert-manager's temporary certificate is not imported.** With the annotation
   `cert-manager.io/issue-temporary-certificate`, the Secret first holds a certificate
   that no client trusts. The operator now waits for the real one.
-- **Every Secret that cannot be used is reported as `SourceInvalid`.** One of the wrong
-  type, without `tls.crt` or `tls.key`, or with a broken certificate was `VaultError`, and
-  the operator tried it again and again. So was one with an Ed25519 key, which Key Vault
-  does not take.
-- **Without a client ID the operator does not start.** With an empty one, or with the
-  zeros that `install.yaml` comes with, it said that it is ready and failed at every
-  sync. The message names what to check.
 - **`VaultConflict` names all three causes.** A soft-deleted certificate is one. A key or
   a secret can have the name as well, or another operation on it is still running.
 
@@ -72,6 +106,8 @@ It tells you when something is wrong.
 
 - A `vaultURL` that no vault can have is `ConfigInvalid` at once. Before, the operator
   tried it again and again. A user name in the URL is refused as well.
+- The event about a mistake in a policy has the reason `ConfigInvalid`, like its
+  condition. It was `DiscoveryFailed`.
 
 ## 0.2.0
 

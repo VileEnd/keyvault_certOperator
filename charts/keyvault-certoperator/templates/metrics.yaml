@@ -1,4 +1,4 @@
-{{- if and .Values.metrics.enabled .Values.metrics.service.create }}
+{{- if and (.Values.metrics).enabled (.Values.metrics.service).create }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,9 +15,9 @@ spec:
   selector:
     {{- include "keyvault-certoperator.selectorLabels" . | nindent 4 }}
 {{- end }}
-{{- if and .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+{{- if and (.Values.metrics).enabled (.Values.metrics.serviceMonitor).enabled }}
 ---
-apiVersion: monitoring.coreos.com/v1
+apiVersion: {{ .Values.metrics.serviceMonitor.apiVersion | default "monitoring.coreos.com/v1" }}
 kind: ServiceMonitor
 metadata:
   name: {{ include "keyvault-certoperator.fullname" . }}
@@ -35,7 +35,12 @@ spec:
   - port: metrics
     scheme: https
     interval: {{ .Values.metrics.serviceMonitor.interval }}
+    {{- with .Values.metrics.serviceMonitor.authorization }}
+    authorization:
+      {{- toYaml . | nindent 6 }}
+    {{- else }}
     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    {{- end }}
     tlsConfig:
       insecureSkipVerify: true
 {{- end }}
