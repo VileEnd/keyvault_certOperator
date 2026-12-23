@@ -1,16 +1,25 @@
 package controller
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
+	"github.com/VileEnd/keyvault_certOperator/internal/infra/kube"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 // One warning must not hide another, and only a disabled certificate is one that
@@ -62,5 +71,105 @@ func TestApplyOutcomeReportsEveryWarning(t *testing.T) {
 				t.Errorf("events = %q, want %q", got, tc.events)
 			}
 		})
+	}
+}
+
+// oneVault is a Key Vault with one certificate in it. A test says what it holds.
+type oneVault struct {
+	holds   domain.VaultSnapshot
+	imports int
+}
+
+func (v *oneVault) Snapshot(context.Context, app.VaultRef) (domain.VaultSnapshot, error) {
+	return v.holds, nil
+}
+
+func (v *oneVault) Import(context.Context, app.VaultRef, app.ImportRequest) (app.ImportResult, error) {
+	v.imports++
+	return app.ImportResult{Version: "v1"}, nil
+}
+
+// put has the vault hold this leaf, tagged as synced from the Secret certs/tls.
+func (v *oneVault) put(t *testing.T, leaf *testutil.Leaf, enabled bool) {
+	t.Helper()
+	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.holds = domain.VaultSnapshot{
+		Exists: true, Enabled: enabled, Thumbprint: bundle.Thumbprint(), ChainDigest: bundle.ChainDigest(),
+		NotAfter: bundle.NotAfter(), ManagedSource: certsNS + "/tls",
+	}
+}
+
+func tlsSecret(t *testing.T, leaf *testutil.Leaf) *corev1.Secret {
+	t.Helper()
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: "tls"},
+		Type:       corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			corev1.TLSCertKey: leaf.CertPEM(t), corev1.TLSPrivateKeyKey: leaf.KeyPEM(t, testutil.PKCS8),
+		},
+	}
+}
+
+// What one pass writes to status is what the next one compares Key Vault with.
+func TestASyncTellsWhatHappenedInKeyVaultSinceTheLastPass(t *testing.T) {
+	t.Parallel()
+	ca := testutil.NewRootCA(t, "test root")
+	options := testutil.LeafOptions{DNSNames: []string{"*.x.com"}, NotAfter: time.Now().Add(90 * 24 * time.Hour)}
+	ours, theirs, renewed := ca.Issue(t, options), ca.Issue(t, options), ca.Issue(t, options)
+
+	sync := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: "sync"}}
+	sync.Spec.Source.SecretRef.Name = "tls"
+	sync.Spec.KeyVault.Name = "my-vault"
+	c := newCluster(t, interceptor.Funcs{}, sync, tlsSecret(t, ours))
+	vault := &oneVault{}
+	syncs := &KeyVaultCertificateSyncReconciler{
+		Client: c, Recorder: c.recorder, Source: kube.NewSecretSource(c), Vault: vault, Clock: app.RealClock{},
+	}
+
+	steps := []struct {
+		name    string
+		change  func()
+		imports int
+		ready   metav1.ConditionStatus
+		event   string
+	}{
+		{"first sync", func() {}, 1, metav1.ConditionTrue, ""},
+		{"a second cluster writes", func() { vault.put(t, theirs, true) }, 2, metav1.ConditionTrue, domain.ReasonReplacedInVault},
+		{"renewal over a disabled version", func() {
+			vault.put(t, ours, false)
+			if err := c.Update(t.Context(), tlsSecret(t, renewed)); err != nil {
+				t.Fatal(err)
+			}
+		}, 3, metav1.ConditionTrue, domain.ReasonReplacedDisabledVersion},
+		{"disabled again", func() { vault.put(t, renewed, false) }, 3, metav1.ConditionFalse, domain.ReasonDisabledInVault},
+	}
+	for _, step := range steps {
+		step.change()
+		key := client.ObjectKeyFromObject(sync)
+		if _, err := syncs.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if vault.imports != step.imports {
+			t.Errorf("%s: %d imports so far, want %d", step.name, vault.imports, step.imports)
+		}
+		if err := c.Get(t.Context(), key, sync); err != nil {
+			t.Fatal(err)
+		}
+		if ready := meta.FindStatusCondition(sync.Status.Conditions, v1alpha1.ConditionReady); ready == nil || ready.Status != step.ready {
+			t.Errorf("%s: Ready = %+v, want %s", step.name, ready, step.ready)
+		}
+		var warned []string
+		for _, event := range c.recorded() {
+			if rest, ok := strings.CutPrefix(event, "Warning "); ok {
+				reason, _, _ := strings.Cut(rest, " ")
+				warned = append(warned, reason)
+			}
+		}
+		if got := strings.Join(warned, " "); got != step.event {
+			t.Errorf("%s: warned about %q, want %q", step.name, got, step.event)
+		}
 	}
 }

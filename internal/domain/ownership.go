@@ -43,8 +43,8 @@ func ParseOwnershipMode(value string) (OwnershipMode, error) {
 // CheckOwnership reports whether a sync reading from source may import over
 // what the vault currently holds. source is "namespace/name" of the Secret.
 //
-// It is only meaningful ahead of an import. A certificate that already matches
-// is left alone whoever owns it, since nothing is written.
+// A certificate that already matches is left alone whoever owns it, since
+// nothing is written. The answer then says what will happen to the next renewal.
 func CheckOwnership(snap VaultSnapshot, source string, mode OwnershipMode) error {
 	if !snap.Exists || mode == OwnershipOff {
 		return nil

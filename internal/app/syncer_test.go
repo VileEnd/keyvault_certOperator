@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,12 @@ func TestSyncDoesNotReimportAnUnchangedCertificate(t *testing.T) {
 	}
 }
 
+// handOver is what to run for the certificate in request. It has to be complete
+// and the last thing in a message, so that it can be copied out as it is.
+const handOver = "az keyvault certificate set-attributes " +
+	"--id https://my-vault.vault.azure.net/certificates/wildcard-x-com " +
+	"--tags managed-by=keyvault-certoperator source-namespace=certs source-secret=wildcard-x-com-tls"
+
 func TestSyncRefusesToReplaceACertificateItDoesNotOwn(t *testing.T) {
 	t.Parallel()
 	// The certificate name is free text on the resource. Without this, naming
@@ -127,11 +134,6 @@ func TestSyncRefusesToReplaceACertificateItDoesNotOwn(t *testing.T) {
 		{"synced from another Secret", "team-b/their-tls", domain.OwnershipAdoptUntagged},
 		{"never touched by this operator, strict", "", domain.OwnershipStrict},
 	}
-
-	// Complete and last, so that it can be copied out of the condition as is.
-	const handOver = "az keyvault certificate set-attributes " +
-		"--id https://my-vault.vault.azure.net/certificates/wildcard-x-com " +
-		"--tags managed-by=keyvault-certoperator source-namespace=certs source-secret=wildcard-x-com-tls"
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,6 +161,124 @@ func TestSyncRefusesToReplaceACertificateItDoesNotOwn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSyncWarnsAboutARenewalThatWillBeRefused(t *testing.T) {
+	t.Parallel()
+	// The bytes match, so there is nothing to refuse yet. Without a word now,
+	// the first anybody hears of it is a certificate that is not renewed.
+	const theirs = "team-b/their-tls"
+	tests := []struct {
+		name      string
+		owner     string
+		ownership domain.OwnershipMode
+		enabled   bool
+		want      []string
+	}{
+		{"synced from another Secret", theirs, domain.OwnershipAdoptUntagged, true, []string{domain.ReasonOwnedByAnotherSource}},
+		{"never touched by this operator, strict", "", domain.OwnershipStrict, true, []string{domain.ReasonOwnedByAnotherSource}},
+		{"disabled as well", theirs, domain.OwnershipAdoptUntagged, false,
+			[]string{domain.ReasonDisabledInVault, domain.ReasonOwnedByAnotherSource}},
+		{"its own", request().Source.String(), domain.OwnershipStrict, true, nil},
+		{"ownership is not checked", theirs, domain.OwnershipOff, true, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bundle := newBundle(t, "*.x.com", "x.com")
+			vault := &fakeVault{snapshot: domain.VaultSnapshot{
+				Exists: true, Enabled: tc.enabled, Thumbprint: bundle.Thumbprint(), ChainDigest: bundle.ChainDigest(),
+				ManagedSource: tc.owner,
+			}}
+			syncer := newSyncer(&fakeSource{bundle: bundle}, vault, &fakeEncoder{})
+			syncer.Ownership = tc.ownership
+
+			outcome, err := syncer.Sync(t.Context(), request())
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if outcome.Action != domain.ActionNone || len(vault.imports) != 0 {
+				t.Errorf("action = %q, %d imports; want nothing to happen", outcome.Action, len(vault.imports))
+			}
+			if got := reasons(outcome.Warnings); !slices.Equal(got, tc.want) {
+				t.Fatalf("warnings = %+v, want %v", outcome.Warnings, tc.want)
+			}
+			if i := slices.Index(tc.want, domain.ReasonOwnedByAnotherSource); i >= 0 {
+				message := outcome.Warnings[i].Message
+				testutil.NoDestructiveAdvice(t, message)
+				if !strings.Contains(message, "the next renewal will be refused") || !strings.HasSuffix(message, handOver) {
+					t.Errorf("the warning does not say what will happen, or not end in what to run: %s", message)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncWarnsWhenSomebodyElseReplacedTheCertificate(t *testing.T) {
+	t.Parallel()
+	bundle := newBundle(t, "*.x.com")
+	tests := []struct {
+		name   string
+		change func(*app.SyncRequest, *domain.VaultSnapshot)
+		want   []string
+	}{
+		{"another leaf where this one was", func(*app.SyncRequest, *domain.VaultSnapshot) {},
+			[]string{domain.ReasonReplacedInVault}},
+		{"a renewal", func(req *app.SyncRequest, _ *domain.VaultSnapshot) {
+			req.LastThumbprint = "the leaf before"
+		}, nil},
+		{"a first sync", func(req *app.SyncRequest, _ *domain.VaultSnapshot) {
+			req.CurrentName, req.LastThumbprint, req.LastIdentifier = "", "", ""
+		}, nil},
+		{"another name", func(req *app.SyncRequest, _ *domain.VaultSnapshot) {
+			req.CurrentName, req.LastIdentifier = "x-com", "https://my-vault.vault.azure.net/secrets/x-com"
+		}, nil},
+		{"the same name in another vault", func(req *app.SyncRequest, _ *domain.VaultSnapshot) {
+			req.LastIdentifier = "https://old-vault.vault.azure.net/secrets/wildcard-x-com"
+		}, nil},
+		{"uploaded by hand", func(_ *app.SyncRequest, snapshot *domain.VaultSnapshot) {
+			snapshot.ManagedSource = ""
+		}, nil},
+		{"only the chain differs", func(_ *app.SyncRequest, snapshot *domain.VaultSnapshot) {
+			snapshot.Thumbprint = bundle.Thumbprint()
+		}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := request()
+			req.CurrentName = req.Vault.CertificateName
+			req.LastThumbprint = bundle.ThumbprintHex()
+			req.LastIdentifier = req.Vault.SecretIdentifier()
+			vault := &fakeVault{snapshot: domain.VaultSnapshot{
+				Exists: true, Enabled: true, Thumbprint: []byte("the leaf of another cluster"), ManagedSource: req.Source.String(),
+			}}
+			tc.change(&req, &vault.snapshot)
+
+			outcome, err := newSyncer(&fakeSource{bundle: bundle}, vault, &fakeEncoder{}).Sync(t.Context(), req)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if len(vault.imports) != 1 {
+				t.Errorf("performed %d imports, want 1: the cluster stays the source of truth", len(vault.imports))
+			}
+			if got := reasons(outcome.Warnings); !slices.Equal(got, tc.want) {
+				t.Errorf("warnings = %+v, want %v", outcome.Warnings, tc.want)
+			}
+			for _, warning := range outcome.Warnings {
+				testutil.NoDestructiveAdvice(t, warning.Message)
+			}
+		})
+	}
+}
+
+// reasons names the warnings, in order.
+func reasons(warnings []domain.Warning) []string {
+	var out []string
+	for _, warning := range warnings {
+		out = append(out, warning.Reason)
+	}
+	return out
 }
 
 func TestHandOverCommandQuotesWhatAShellWouldRun(t *testing.T) {

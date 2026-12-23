@@ -163,7 +163,9 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 			VaultURL:        vaultURL,
 			CertificateName: sync.Spec.KeyVault.CertificateName,
 		},
-		CurrentName: sync.Status.CertificateName,
+		CurrentName:    sync.Status.CertificateName,
+		LastThumbprint: sync.Status.LastSyncedThumbprint,
+		LastIdentifier: sync.Status.SecretIdentifier,
 	})
 }
 

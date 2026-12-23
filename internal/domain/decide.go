@@ -37,6 +37,12 @@ const (
 	// ReasonReplacedDisabledVersion means the version that an import replaced was
 	// disabled. The new one is enabled.
 	ReasonReplacedDisabledVersion = "ReplacedDisabledVersion"
+	// ReasonReplacedInVault means somebody else replaced the certificate since the
+	// last sync, although its tags name the same Secret.
+	ReasonReplacedInVault = "ReplacedInVault"
+	// ReasonOwnedByAnotherSource means the certificate matches, so nothing has to
+	// be written, but it belongs to another Secret and may not be replaced.
+	ReasonOwnedByAnotherSource = "OwnedByAnotherSource"
 )
 
 // Warning is something a person should hear about although the sync worked.
