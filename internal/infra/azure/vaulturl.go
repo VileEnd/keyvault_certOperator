@@ -105,7 +105,9 @@ func VaultURL(nameOrURL string, cloud Cloud) (string, error) {
 				"key vault URL %q does not name a Key Vault host; expected one ending in %s",
 				value, strings.Join(knownVaultSuffixes(), ", "))
 		}
-		return strings.TrimSuffix(parsed.Scheme+"://"+parsed.Host+parsed.Path, "/"), nil
+		// The host is the vault. A path never worked, and some messages end in a
+		// command with this address in it for an administrator to run.
+		return "https://" + parsed.Host, nil
 	}
 
 	if cloud == "" {

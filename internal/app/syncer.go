@@ -117,9 +117,11 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 	// wrote the resource, so this is what stops one sync replacing a
 	// certificate another one -- or an Application Gateway listener -- relies on.
 	if err := domain.CheckOwnership(snapshot, req.Source.String(), s.Ownership); err != nil {
-		return SyncOutcome{}, fmt.Errorf("refusing to import over %s: %w; choose another certificateName, "+
-			"or let this Secret replace it by running: %s",
-			req.Vault.CertificateName, err, req.Vault.HandOverCommand(req.Source))
+		advice := "choose another certificateName"
+		if command := req.Vault.HandOverCommand(req.Source); command != "" {
+			advice += ", or let this Secret replace it by running: " + command
+		}
+		return SyncOutcome{}, fmt.Errorf("refusing to import over %s: %w; %s", req.Vault.CertificateName, err, advice)
 	}
 
 	blob, password, err := s.Encode.Encode(bundle)
