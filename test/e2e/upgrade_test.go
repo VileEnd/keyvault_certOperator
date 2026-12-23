@@ -54,7 +54,7 @@ func TestUpgradeChangesNothing(t *testing.T) {
 		t.Fatalf("E2E_RELEASED_DIR=%s holds no <version>/manager", dir)
 	}
 	for _, version := range versions {
-		t.Run(version.Name(), func(t *testing.T) {
+		passed := t.Run(version.Name(), func(t *testing.T) {
 			// With nothing but skipped subtests, this test would still pass.
 			defer func() {
 				if t.Skipped() {
@@ -63,6 +63,10 @@ func TestUpgradeChangesNothing(t *testing.T) {
 			}()
 			testUpgradeFrom(t, filepath.Join(dir, version.Name(), "manager"))
 		})
+		if !passed {
+			// It left its objects behind, and the next version would find them.
+			t.Fatalf("stopping after the upgrade from %s", version.Name())
+		}
 	}
 }
 
@@ -267,23 +271,18 @@ func (h *harness) upgradeObjects(ctx context.Context) ([]unstructured.Unstructur
 }
 
 // removeUpgradeObjects leaves the finalizers to the running operator, as anyone
-// else would. After a failure there may be none, so then it removes them itself.
+// else would. After a failure everything stays, see mustCreatePolicy.
 func (h *harness) removeUpgradeObjects(t *testing.T) {
-	failed := t.Failed()
+	if t.Failed() {
+		return
+	}
 	eventually(t, time.Minute, func() error {
 		objects, err := h.upgradeObjects(t.Context())
 		if err != nil {
 			return err
 		}
 		for i := range objects {
-			object := &objects[i]
-			if failed && len(object.GetFinalizers()) > 0 {
-				object.SetFinalizers(nil)
-				if err := h.client.Update(t.Context(), object); err != nil {
-					return err
-				}
-			}
-			if err := h.client.Delete(t.Context(), object); client.IgnoreNotFound(err) != nil {
+			if err := h.client.Delete(t.Context(), &objects[i]); client.IgnoreNotFound(err) != nil {
 				return err
 			}
 		}

@@ -46,6 +46,7 @@ func TestConfirmCluster(t *testing.T) {
 	}{
 		{name: "k3s", answers: map[string]string{"server": local, "nodes": k3sNode}},
 		{name: "kind", answers: map[string]string{"server": "https://localhost:41231", "nodes": "kind://docker/kind/kind-control-plane\n"}},
+		{name: "minikube", answers: map[string]string{"server": "https://127.0.0.1:32769", "nodes": "minikube://docker/docker/minikube/minikube\n"}},
 		{name: "nodes without a provider", answers: map[string]string{"server": "https://[::1]:6443", "nodes": "\n\n"}},
 		{name: "no nodes", answers: map[string]string{"server": local, "nodes": ""}},
 
@@ -122,5 +123,37 @@ func TestConfirmCluster(t *testing.T) {
 				t.Errorf("reason = %q, want it to contain %q", out, tc.refused)
 			}
 		})
+	}
+}
+
+// The guard asks kubectl, and the manager reads a kubeconfig itself. Unless both
+// are told the same file, the guard looks at the local k3s while the manager
+// starts against AKS.
+func TestMakeRunChecksTheClusterItUses(t *testing.T) {
+	t.Parallel()
+	// Looked at here, so that Go does not reuse a result from before a change.
+	if _, err := os.Stat("../Makefile"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("make", "-n", "-C", "..", "run").Output()
+	if err != nil {
+		t.Fatalf("make -n run: %v", err)
+	}
+
+	const sameFile = `KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" `
+	for _, command := range []string{"hack/confirm-cluster.sh", "./cmd/manager --azure-credential"} {
+		calls := 0
+		for line := range strings.Lines(string(out)) {
+			if !strings.Contains(line, command) {
+				continue
+			}
+			calls++
+			if !strings.HasPrefix(line, sameFile) {
+				t.Errorf("line = %q, want it to begin with %q", line, sameFile)
+			}
+		}
+		if calls != 1 {
+			t.Errorf("%q is called %d times, want once:\n%s", command, calls, out)
+		}
 	}
 }
