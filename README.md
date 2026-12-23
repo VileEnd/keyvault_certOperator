@@ -229,7 +229,7 @@ Operational notes:
   `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
   renewed or synced: a listener that still uses it would one day serve an expired
   one. When its hostnames are back, it continues under the same name, as long as its
-  Secret is there and no other policy has taken the name in the meantime. cert-manager
+  Secret is there and no other policy for its zone has taken the name. cert-manager
   leaves the Secret, unless it runs with `--enable-certificate-owner-ref`.
   `issueZoneWildcards: true` plans the wildcard of every zone without discovery, but
   all other names still depend on it. Even in a good pass, a certificate goes only
@@ -398,8 +398,12 @@ reported in `status.skippedHosts` with a reason — never dropped silently.
 
 **A certificate keeps its name in Key Vault.** A listener refers to it by name, so
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
-if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
-certificate is for is written on its `Certificate` and its sync resource, in the
+if it covers `*.x.com`, and otherwise after its first name in the alphabet.
+`foo.example.com` and `foo-example.com` lead to the same name, so the second one gets a
+few more characters at the end. That also works between policies with the same
+`certificateNamespace`, as soon as the first certificate is issued.
+
+What a certificate is for is written on its `Certificate` and its sync resource, in the
 annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
 you want that, delete both, and the Secret as well:
 

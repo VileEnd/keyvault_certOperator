@@ -58,10 +58,13 @@ func (w *CertificateWriter) Available(_ context.Context) (bool, error) {
 // Certificates say what is asked for and when they renew, and the sync resources
 // say what is in Key Vault. The Secrets say what was there when a Certificate or its
 // sync resource was deleted, because cert-manager leaves them.
-func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
+//
+// Of other policies it returns only the Secrets. They are there both while a
+// certificate is in use and after it was pruned.
+func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy string) (own, others []domain.ExistingCertificate, err error) {
 	syncs, certs, err := w.generated(ctx, namespace, policy)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	found := map[string]domain.ExistingCertificate{}
@@ -101,8 +104,8 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 	}
 
 	var secrets corev1.SecretList
-	if err := w.Client.List(ctx, &secrets, generatedBy(namespace, policy)...); err != nil {
-		return nil, fmt.Errorf("listing the Secrets of generated certificates: %w", err)
+	if err := w.Client.List(ctx, &secrets, client.InNamespace(namespace), client.HasLabels{v1alpha1.LabelPolicy}); err != nil {
+		return nil, nil, fmt.Errorf("listing the Secrets of generated certificates: %w", err)
 	}
 	for i := range secrets.Items {
 		secret := &secrets.Items[i]
@@ -110,8 +113,9 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		if !ok || domain.ValidateVaultCertificateName(name) != nil || secret.Labels[v1alpha1.LabelCertificate] != LabelValue(name) {
 			continue // Not one of ours, or a copy of one.
 		}
+		mine := secret.Labels[v1alpha1.LabelPolicy] == LabelValue(policy)
 		have, exists := found[name]
-		if !exists {
+		if !exists || !mine {
 			have = domain.ExistingCertificate{Name: name, Gone: true, Created: secret.CreationTimestamp.Time}
 		}
 		// If nobody can tell what is in there, the name is still taken, except for a
@@ -123,11 +127,15 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 				have.NotAfter = certs[0].NotAfter
 			}
 		}
-		found[name] = have
+		if mine {
+			found[name] = have
+		} else {
+			others = append(others, have)
+		}
 	}
 	return slices.SortedFunc(maps.Values(found), func(a, b domain.ExistingCertificate) int {
 		return strings.Compare(a.Name, b.Name)
-	}), nil
+	}), others, nil
 }
 
 // canBeOurs reports whether the operator can have asked for a certificate with these

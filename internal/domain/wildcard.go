@@ -138,6 +138,9 @@ type PlanInput struct {
 	// rather than one the certificate already carries. Otherwise a zone or a
 	// hostname that merely sorts early would push out one that is being served.
 	Existing []ExistingCertificate
+	// Others are the certificates other policies generated in the same place. They only
+	// matter for the name of a new certificate.
+	Others []ExistingCertificate
 	// Now is the time the renewal of an existing certificate is compared with.
 	Now time.Time
 	// DiscoveryComplete means that Hosts can be believed. When it is false, no
@@ -272,7 +275,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	nameCertificates(certs, in.Existing, zones, grouping)
+	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
 
 	for i := range certs {
 		cert := &certs[i]

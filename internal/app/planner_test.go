@@ -22,8 +22,15 @@ func (f *fakeHosts) Hosts(context.Context) ([]string, error) { return f.hosts, f
 // fakeInventory holds certificates by "namespace/policy".
 type fakeInventory map[string][]domain.ExistingCertificate
 
-func (f fakeInventory) Existing(_ context.Context, namespace, policy string) ([]domain.ExistingCertificate, error) {
-	return f[namespace+"/"+policy], nil
+func (f fakeInventory) Existing(_ context.Context, namespace, policy string) (own, others []domain.ExistingCertificate, err error) {
+	for key, certs := range f {
+		if key == namespace+"/"+policy {
+			own = certs
+		} else {
+			others = append(others, certs...)
+		}
+	}
+	return own, others, nil
 }
 
 var planTime = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
@@ -113,6 +120,25 @@ func TestPlanKeepsNamesUntilTheRenewal(t *testing.T) {
 				t.Errorf("names = %v, want *.gone.x.com kept: %v", state.Certificates[0].AllNames(), tc.kept)
 			}
 		})
+	}
+}
+
+// "foo.example.com" and "foo-example.com" lead to the same name. A listener may still use
+// the one that another policy has made.
+func TestPlanLeavesOtherPoliciesTheirNames(t *testing.T) {
+	t.Parallel()
+	theirs := domain.ExistingCertificate{Name: "wildcard-foo-example-com", InSecret: []string{"*.foo.example.com"}, Gone: true}
+	planner := app.NewPlanner(&fakeHosts{hosts: []string{"app.foo-example.com"}},
+		fakeInventory{"certs/other": {theirs}}, fixedClock{planTime})
+	state, err := planner.Plan(t.Context(), app.PolicySpec{
+		Name: "public", CertificateNamespace: "certs", Zones: []string{"foo-example.com"},
+		VaultURL: "https://my-vault.vault.azure.net",
+	})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if len(state.Certificates) != 1 || state.Certificates[0].Name == theirs.Name {
+		t.Errorf("certificates = %+v, want one with another name than %s", state.Certificates, theirs.Name)
 	}
 }
 

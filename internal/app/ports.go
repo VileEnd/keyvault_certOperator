@@ -154,8 +154,8 @@ type HostSource interface {
 // CertificateInventory knows the certificates that exist already.
 type CertificateInventory interface {
 	// Existing returns the certificates this policy has generated, also those of which
-	// only the Secret is left.
-	Existing(ctx context.Context, namespace, policy string) ([]domain.ExistingCertificate, error)
+	// only the Secret is left. others are the Secrets that belong to other policies.
+	Existing(ctx context.Context, namespace, policy string) (own, others []domain.ExistingCertificate, err error)
 }
 
 // Clock exists so that expiry logic is testable without waiting.
