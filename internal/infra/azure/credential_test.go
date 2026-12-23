@@ -19,17 +19,26 @@ func TestWorkloadIdentityFailsLoudlyWhenTheWebhookDidNotInject(t *testing.T) {
 	// message naming the two things people forget -- the ServiceAccount
 	// annotation and the pod label -- instead of surfacing later as an opaque
 	// Key Vault authorization error.
-	t.Setenv("AZURE_CLIENT_ID", "")
-	t.Setenv("AZURE_TENANT_ID", "")
-	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
+	//
+	// The rest of the environment is fine here, so that nothing else can be the
+	// reason. The library itself is content with any client ID that is set.
+	t.Setenv("AZURE_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "never-read")
 
-	_, err := azure.NewCredential(azure.CredentialWorkloadIdentity)
-	if err == nil {
-		t.Fatal("expected an error when the workload identity environment is absent")
-	}
-	for _, want := range []string{"azure.workload.identity/client-id", "azure.workload.identity/use"} {
-		if !contains(err.Error(), want) {
-			t.Errorf("error = %q, want it to mention %q", err, want)
+	for name, clientID := range map[string]string{
+		"empty": "",
+		"the placeholder in config/rbac/service_account.yaml": "00000000-0000-0000-0000-000000000000",
+	} {
+		t.Setenv("AZURE_CLIENT_ID", clientID)
+		_, err := azure.NewCredential(azure.CredentialWorkloadIdentity)
+		if err == nil {
+			t.Errorf("%s: NewCredential accepted it as a client ID", name)
+			continue
+		}
+		for _, want := range []string{"azure.workload.identity/client-id", "azure.workload.identity/use", "AZURE_CLIENT_ID"} {
+			if !contains(err.Error(), want) {
+				t.Errorf("%s: error = %q, want it to mention %q", name, err, want)
+			}
 		}
 	}
 }
@@ -42,7 +51,7 @@ func TestWorkloadIdentityUsesTheInjectedEnvironment(t *testing.T) {
 	if err := writeFile(tokenFile, "fake-token"); err != nil {
 		t.Fatalf("writing token file: %v", err)
 	}
-	t.Setenv("AZURE_CLIENT_ID", "00000000-0000-0000-0000-000000000000")
+	t.Setenv("AZURE_CLIENT_ID", "22222222-2222-2222-2222-222222222222")
 	t.Setenv("AZURE_TENANT_ID", "11111111-1111-1111-1111-111111111111")
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", tokenFile)
 

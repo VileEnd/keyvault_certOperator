@@ -133,6 +133,9 @@ ServiceAccount, and the `azure.workload.identity/use: "true"` label on the pod.
 Without the label the webhook skips the pod entirely and the operator fails at
 its next restart rather than at deploy time.
 
+Without a client ID the operator does not start, and its log names both. The zeros
+in the [kustomize install](install.md#kustomize) are a placeholder and count as none.
+
 ### The operator's role
 
 The operator needs two rights on the vault, and no others:

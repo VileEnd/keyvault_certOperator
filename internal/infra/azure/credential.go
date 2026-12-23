@@ -2,6 +2,8 @@ package azure
 
 import (
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
@@ -40,6 +42,11 @@ func NewCredential(mode CredentialMode) (azcore.TokenCredential, error) {
 		// token path in particular must never be hardcoded: it has changed
 		// between webhook releases and now embeds a hash of the pod name.
 		cred, err := azidentity.NewWorkloadIdentityCredential(nil)
+		// The library takes any client ID that is set. An empty one, or the zeros
+		// that config/rbac/service_account.yaml comes with, would fail at every sync.
+		if id := os.Getenv("AZURE_CLIENT_ID"); err == nil && strings.Trim(id, "0-") == "" {
+			err = fmt.Errorf("AZURE_CLIENT_ID is %q, want the client ID of the operator's identity", id)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("configuring Azure workload identity "+
 				"(check the ServiceAccount's azure.workload.identity/client-id annotation and "+
