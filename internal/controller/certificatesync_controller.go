@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -202,20 +203,20 @@ func (r *KeyVaultCertificateSyncReconciler) applyOutcome(
 		message = fmt.Sprintf("imported into Key Vault (%s)", outcome.Reason)
 		emit(r.Recorder, sync, corev1.EventTypeNormal, ReasonImported, "Import", message)
 	}
-	if outcome.Warning != "" {
-		emit(r.Recorder, sync, corev1.EventTypeWarning, outcome.WarningReason, "Sync", outcome.Warning)
+	for _, warning := range outcome.Warnings {
+		emit(r.Recorder, sync, corev1.EventTypeWarning, warning.Reason, "Sync", warning.Message)
 	}
 
 	setTrue(&sync.Status.Conditions, v1alpha1.ConditionSynced, reason, message, sync.Generation)
-	if outcome.WarningReason == domain.ReasonDisabledInVault {
+	if slices.ContainsFunc(outcome.Warnings, func(w domain.Warning) bool { return w.Reason == domain.ReasonDisabledInVault }) {
 		// Synced is true -- the vault holds the right bytes -- but Ready is not,
 		// because the certificate is not actually being served. Reporting Ready
 		// here is what would let a listener stay down with nothing to look at.
 		setFalse(&sync.Status.Conditions, v1alpha1.ConditionReady,
-			domain.ReasonDisabledInVault, outcome.Warning, sync.Generation)
+			domain.ReasonDisabledInVault, withWarnings(outcome.Warnings), sync.Generation)
 	} else {
 		setTrue(&sync.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced,
-			"certificate is available at "+outcome.SecretIdentifier, sync.Generation)
+			withWarnings(outcome.Warnings, "certificate is available at "+outcome.SecretIdentifier), sync.Generation)
 	}
 
 	syncTotal.WithLabelValues(sync.Namespace, sync.Name, string(outcome.Action)).Inc()

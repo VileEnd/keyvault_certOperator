@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -88,6 +89,15 @@ func setTrue(conditions *[]metav1.Condition, conditionType, reason, message stri
 
 func setFalse(conditions *[]metav1.Condition, conditionType, reason, message string, generation int64) {
 	setCondition(conditions, conditionType, reason, message, metav1.ConditionFalse, generation)
+}
+
+// withWarnings writes the message of a condition: text, if any, and then every
+// warning behind its reason.
+func withWarnings(warnings []domain.Warning, text ...string) string {
+	for _, warning := range warnings {
+		text = append(text, warning.Reason+": "+warning.Message)
+	}
+	return strings.Join(text, "; ")
 }
 
 // classify decides whether an error can be fixed by retrying.

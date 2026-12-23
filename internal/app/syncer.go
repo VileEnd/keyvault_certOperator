@@ -25,10 +25,8 @@ type SyncOutcome struct {
 	Action domain.Action
 	// Reason explains the action; see the domain.Reason* constants.
 	Reason string
-	// Warning is non-empty when something deserves attention alongside the
-	// action, and WarningReason names which situation it is.
-	Warning       string
-	WarningReason string
+	// Warnings are what deserves attention alongside the action.
+	Warnings []domain.Warning
 
 	// CertificateName is the Key Vault object name used, whether it came from
 	// the request or was derived from the certificate's SANs.
@@ -105,8 +103,7 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 		Action:           decision.Action,
 		CertificateName:  req.Vault.CertificateName,
 		Reason:           decision.Reason,
-		Warning:          decision.Warning,
-		WarningReason:    decision.WarningReason,
+		Warnings:         decision.Warnings,
 		Thumbprint:       bundle.ThumbprintHex(),
 		ChainDigest:      bundle.ChainDigest(),
 		NotAfter:         bundle.NotAfter(),
