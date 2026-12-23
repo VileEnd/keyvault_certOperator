@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
-	"github.com/VileEnd/keyvault_certOperator/internal/app"
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
 
@@ -43,8 +42,10 @@ func Claim(policy, obj client.Object, certificate string, scheme *runtime.Scheme
 	if err := controllerutil.SetControllerReference(policy, obj, scheme); err != nil {
 		if owned, ok := errors.AsType[*controllerutil.AlreadyOwnedError](err); ok {
 			// Whoever may write the object chooses both words, and messages of ours name
-			// commands to run.
-			if !app.IsPlainWord(owned.Owner.Kind) || !app.IsPlainWord(owned.Owner.Name) {
+			// commands to run. Kubernetes checks neither of them, so this does: no command
+			// fits, no link, and nothing that is too long for the status.
+			if len(content.IsDNS1123Label(strings.ToLower(owned.Owner.Kind))) > 0 ||
+				len(content.IsDNS1123Subdomain(owned.Owner.Name)) > 0 {
 				return fmt.Errorf("%w: another controller owns it, see its metadata.ownerReferences", domain.ErrForeignObject)
 			}
 			return fmt.Errorf("%w: it belongs to %s %s", domain.ErrForeignObject, owned.Owner.Kind, owned.Owner.Name)

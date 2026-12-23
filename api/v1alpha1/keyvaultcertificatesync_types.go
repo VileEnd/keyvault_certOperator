@@ -20,7 +20,12 @@ type KeyVaultCertificateSyncSpec struct {
 	SyncPolicy *SyncPolicySpec `json:"syncPolicy,omitempty"`
 }
 
+// The API server takes "z" for "Z" in a time, and Go does not. One sync with such a time
+// would keep the operator from reading any of them. A rule that looks at a time makes
+// the API server read it the way Go does.
+
 // KeyVaultCertificateSyncStatus reports the observed state of one sync.
+// +kubebuilder:validation:XValidation:rule="(!has(self.notAfter) || size(string(self.notAfter)) > 0) && (!has(self.lastSyncTime) || size(string(self.lastSyncTime)) > 0) && (!has(self.conditions) || self.conditions.all(c, size(string(c.lastTransitionTime)) > 0))",message="a time has to look like 2006-01-02T15:04:05Z"
 type KeyVaultCertificateSyncStatus struct {
 	// Conditions holds Ready and Synced.
 	// +optional

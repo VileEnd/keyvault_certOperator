@@ -280,6 +280,11 @@ spec:
                   most recent import.
                 type: string
             type: object
+            x-kubernetes-validations:
+            - message: a time has to look like 2006-01-02T15:04:05Z
+              rule: (!has(self.notAfter) || size(string(self.notAfter)) > 0) && (!has(self.lastSyncTime)
+                || size(string(self.lastSyncTime)) > 0) && (!has(self.conditions)
+                || self.conditions.all(c, size(string(c.lastTransitionTime)) > 0))
         required:
         - spec
         type: object
@@ -789,8 +794,9 @@ spec:
                         KeptNames are names the certificate carries in addition, because a listener
                         may still use it for them: nothing routes them any more, or another
                         certificate covers them now. The listeners below leave them out. A name that
-                        nothing routes leaves the certificate at its next renewal. If the certificate
-                        cannot be renewed, all of these names leave it before it expires.
+                        nothing routes leaves the certificate at its next renewal, or when an issuance
+                        fails. If the certificate cannot be renewed, all of these names leave it before
+                        it expires.
                       items:
                         type: string
                       maxItems: 100
