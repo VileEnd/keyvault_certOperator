@@ -66,10 +66,10 @@ type Decision struct {
 //
 // This check is mandatory rather than an optimisation. ImportCertificate is not
 // idempotent: every call mints a new, permanent version. Versions cannot be
-// deleted, more than 500 of them breaks the vault's backup operation, the import
-// throttle is 300 per 10 seconds, and each new version is a candidate for an
-// Application Gateway certificate rotation within four hours. Re-importing an
-// unchanged certificate is therefore actively harmful, not merely wasteful.
+// deleted, a certificate with more than 500 of them can no longer be backed up,
+// the import throttle is 300 per 10 seconds, and each new version is a candidate
+// for an Application Gateway certificate rotation within four hours. Re-importing
+// an unchanged certificate is therefore actively harmful, not merely wasteful.
 func Decide(desired *Bundle, snap VaultSnapshot, now time.Time) (Decision, error) {
 	if desired == nil {
 		return Decision{}, ErrNoCertificates
@@ -100,11 +100,10 @@ func Decide(desired *Bundle, snap VaultSnapshot, now time.Time) (Decision, error
 	//
 	// Reported rather than repaired. Re-importing would mint a new, enabled
 	// version and quietly undo a deliberate act on a security-sensitive object
-	// -- and if whatever disabled it does so again, once per reconcile forever,
-	// against a vault that breaks its own backup past 500 versions.
+	// -- and if whatever disabled it does so again, once per reconcile forever.
 	if !snap.Enabled {
 		warning = "the certificate in Key Vault is disabled, so Application Gateway cannot serve it; " +
-			"re-enable it, or delete it to have this operator import a fresh version"
+			"enable it again"
 		warningReason = ReasonDisabledInVault
 	}
 

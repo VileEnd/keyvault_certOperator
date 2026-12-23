@@ -9,7 +9,8 @@
 // added for. Nothing in the chart is hand-copied any more.
 //
 // Run it through "make helm-manifests". "make check-helm-manifests" fails if
-// what is committed no longer matches what this produces.
+// what is committed no longer matches what this produces, and "make package"
+// uses it to check the finished chart and installer.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
@@ -113,14 +115,15 @@ func main() {
 	crds := flag.Bool("crds", false,
 		"render the CRDs from config/crd/bases instead of the RBAC rules")
 	verify := flag.String("verify", "",
-		"rendered chart manifest to check, instead of generating: every rule in config/rbac "+
-			"must appear in it")
+		"rendered chart or installer to check, instead of generating: it must grant every rule in "+
+			"config/rbac, keep its CRDs on uninstall, and run -image")
+	image := flag.String("image", "", "the image the manifest given to -verify must run")
 	flag.Parse()
 
 	var err error
 	switch {
 	case *verify != "":
-		err = check(*verify)
+		err = check(*verify, *image)
 	case *crds:
 		err = generateCRDs(*out)
 	default:
@@ -210,70 +213,83 @@ func generateCRDs(out string) error {
 	return nil
 }
 
-// check asserts that a rendered chart really grants what config/rbac says.
+// check asserts what nothing else notices before somebody installs a manifest:
+// that it grants what config/rbac says, that its CRDs outlive the operator, and
+// that it runs the image it was released with.
 //
-// The staleness gate on the generated file cannot see this: deleting the
-// include from rbac.yaml, or wrapping it in a values guard, leaves the
-// generated file untouched and the rendered ClusterRole short. That is the same
-// failure as the drift it replaced, so it is checked against the rendered
-// output rather than the template.
-func check(manifest string) error {
-	rendered, err := allRules(manifest)
-	if err != nil {
-		return err
-	}
-	for _, src := range sources {
-		// Leader election and metrics are optional by design, so only the
-		// operator's own permissions are required to be present.
-		if src.template != "keyvault-certoperator.managerRules" {
-			continue
-		}
-		want, err := rulesFrom(src)
-		if err != nil {
-			return err
-		}
-		for _, rule := range want {
-			if !slices.ContainsFunc(rendered, func(got rbacv1.PolicyRule) bool {
-				return reflect.DeepEqual(got, rule)
-			}) {
-				encoded, _ := yaml.Marshal([]rbacv1.PolicyRule{rule})
-				return fmt.Errorf(
-					"the rendered chart in %s does not grant this rule from %s:\n%s"+
-						"run 'make helm-rbac', and check that rbac.yaml still includes %q",
-					manifest, src.file, encoded, src.template)
-			}
-		}
-	}
-	return nil
-}
-
-// allRules collects the rules of every Role and ClusterRole in a manifest.
-func allRules(manifest string) ([]rbacv1.PolicyRule, error) {
-	var out []rbacv1.PolicyRule
+// It reads the finished manifest, because every one of these can go wrong while
+// the generated files are up to date: a template loses its include, a kustomize
+// overlay its annotation, and the image name is only put together at the end.
+func check(manifest, image string) error {
+	var (
+		rules  []rbacv1.PolicyRule
+		images []string
+		crds   int
+		errs   []error
+	)
 	err := eachDocument(manifest, func(doc document) bool {
-		if doc.Kind == "ClusterRole" || doc.Kind == "Role" {
-			out = append(out, doc.Rules...)
+		switch doc.Kind {
+		case "ClusterRole", "Role":
+			rules = append(rules, doc.Rules...)
+		case "Deployment":
+			pod := doc.Spec.Template.Spec
+			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+				images = append(images, container.Image)
+			}
+		case "CustomResourceDefinition":
+			crds++
+			// Deleting a CRD deletes every resource of its kind. Helm and Flux
+			// each have their own way to say that it stays.
+			if doc.Metadata.Annotations["helm.sh/resource-policy"] != "keep" &&
+				doc.Metadata.Annotations["kustomize.toolkit.fluxcd.io/prune"] != "disabled" {
+				errs = append(errs, fmt.Errorf("CRD %s would be deleted by an uninstall", doc.Metadata.Name))
+			}
 		}
 		return false
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%s contains no Role or ClusterRole at all", manifest)
+
+	if crds != len(crdSources) {
+		errs = append(errs, fmt.Errorf("it holds %d CRDs, want %d", crds, len(crdSources)))
 	}
-	return out, nil
+	if !slices.Equal(images, []string{image}) {
+		errs = append(errs, fmt.Errorf("it runs %q, want only %q", images, image))
+	}
+	// Leader election and metrics are optional by design, so only the operator's
+	// own permissions are required to be present.
+	manager := sources[0]
+	want, err := rulesFrom(manager)
+	if err != nil {
+		return err
+	}
+	for _, rule := range want {
+		if !slices.ContainsFunc(rules, func(got rbacv1.PolicyRule) bool { return reflect.DeepEqual(got, rule) }) {
+			encoded, _ := yaml.Marshal([]rbacv1.PolicyRule{rule})
+			errs = append(errs, fmt.Errorf("it does not grant this rule from %s:\n%s"+
+				"run 'make helm-rbac', and check that rbac.yaml still includes %q", manager.file, encoded, manager.template))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s: %w", manifest, errors.Join(errs...))
+	}
+	return nil
 }
 
-// document is the part of a Role or ClusterRole this needs. Decoding into
-// rbacv1.PolicyRule rather than a free-form map means a malformed rule is
-// rejected here instead of by the API server at install time.
+// document is the part of a manifest this needs. Decoding into the API's own
+// types rather than a free-form map means a malformed rule is rejected here
+// instead of by the API server at install time.
 type document struct {
 	Kind     string `json:"kind"`
 	Metadata struct {
-		Name string `json:"name"`
+		Name        string            `json:"name"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Rules []rbacv1.PolicyRule `json:"rules"`
+	Spec  struct {
+		Template corev1.PodTemplateSpec `json:"template"`
+	} `json:"spec"`
 }
 
 func rulesFrom(src source) ([]rbacv1.PolicyRule, error) {

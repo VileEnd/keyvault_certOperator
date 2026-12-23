@@ -22,6 +22,12 @@ func TestVaultURL(t *testing.T) {
 		{"china", "my-vault", azure.CloudChina, "https://my-vault.vault.azure.cn", false},
 		{"explicit URL passes through", "https://my-vault.vault.azure.net", "", "https://my-vault.vault.azure.net", false},
 		{"trailing slash is trimmed", "https://my-vault.vault.azure.net/", "", "https://my-vault.vault.azure.net", false},
+		// The address goes into a command that an administrator is told to run, so
+		// nothing but the vault itself may come through. %3F turns the rest of the
+		// path into a query, and Key Vault then answers as if it were not there.
+		{"path is dropped", "https://my-vault.vault.azure.net/a/b", "", "https://my-vault.vault.azure.net", false},
+		{"escaped path is dropped", "https://my-vault.vault.azure.net/%3Fx=;whoami;%23", "", "https://my-vault.vault.azure.net", false},
+		{"query, fragment and user are dropped", "https://u:p@my-vault.vault.azure.net/?x=;whoami#y", "", "https://my-vault.vault.azure.net", false},
 		{"private endpoint URL", "https://my-vault.privatelink.vaultcore.azure.net", "", "https://my-vault.privatelink.vaultcore.azure.net", false},
 		{"empty", "", "", "", true},
 		{"plaintext URL", "http://my-vault.vault.azure.net", "", "", true},

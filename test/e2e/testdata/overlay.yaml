@@ -1,0 +1,35 @@
+# What a user has around install.yaml: a patch with their client ID. A JSON patch
+# fails as soon as the annotation or the name is gone, which is the point.
+#
+# The AZURE_* variables are only here because this cluster has no workload
+# identity webhook, see values.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- install.yaml
+patches:
+- target:
+    kind: ServiceAccount
+    name: keyvault-certoperator-controller-manager
+  patch: |-
+    - op: replace
+      path: /metadata/annotations/azure.workload.identity~1client-id
+      value: 22222222-2222-2222-2222-222222222222
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: keyvault-certoperator-controller-manager
+      namespace: keyvault-certoperator-system
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            env:
+            - name: AZURE_CLIENT_ID
+              value: 22222222-2222-2222-2222-222222222222
+            - name: AZURE_TENANT_ID
+              value: 11111111-1111-1111-1111-111111111111
+            - name: AZURE_FEDERATED_TOKEN_FILE
+              value: /var/run/secrets/azure/tokens/azure-identity-token

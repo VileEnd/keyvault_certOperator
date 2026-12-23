@@ -34,7 +34,7 @@ type OrphanPolicy string
 const (
 	// OrphanRetain leaves orphaned certificates in place and only reports them.
 	// This is the default because an Application Gateway listener may still be
-	// serving the certificate, and removing it would disable that listener.
+	// serving the certificate, which expires once nothing renews and syncs it.
 	OrphanRetain OrphanPolicy = "Retain"
 	// OrphanPrune deletes the cert-manager Certificate and the sync resource.
 	// The Key Vault certificate itself is never deleted under either policy.
@@ -188,8 +188,9 @@ type WildcardCertificatePolicySpec struct {
 	// Prune is guarded: pruning is judged against the current discovery pass, so
 	// the operator withholds it when that pass planned nothing at all, or when a
 	// source the policy explicitly enabled was unavailable at startup. Either
-	// case is reported as PruneWithheld rather than acted on, because deleting a
-	// generated Certificate destroys the issued Secret. Setting
+	// case is reported as PruneWithheld rather than acted on, because a pruned
+	// certificate is no longer renewed or synced. cert-manager keeps the issued
+	// Secret, unless it runs with --enable-certificate-owner-ref. Setting
 	// IssueZoneWildcards removes the empty-pass case by making the plan
 	// independent of discovery.
 	// +optional

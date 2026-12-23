@@ -311,9 +311,8 @@ func TestPolicyPrunesOnlyWhenAskedAndNeverTouchesKeyVault(t *testing.T) {
 // Pruning is judged entirely against the current discovery pass. A pass that
 // succeeds while finding nothing is indistinguishable from a misconfigured one
 // -- a namespaceSelector matching no namespace, or every source switched off --
-// and acting on it deletes every generated Certificate, which destroys the
-// issued Secret and costs a fresh issuance against Let's Encrypt's duplicate
-// limit to recover.
+// and acting on it deletes every generated Certificate, which ends the renewal
+// and the sync of all of them.
 func TestPolicyWithholdsPruningWhenDiscoveryFindsNothing(t *testing.T) {
 	requireEnvtest(t)
 	ctx := t.Context()

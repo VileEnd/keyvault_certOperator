@@ -14,7 +14,11 @@ crds:
 
 image:
   repository: ghcr.io/vileend/keyvault-certoperator
-  tag: ""            # defaults to the chart's appVersion
+  # Leave this empty: the chart then runs the version it was released with, and
+  # an upgrade is a new chart version and nothing else. On the repository above,
+  # v0.1.1, v0.1.2, v0.1.3 and latest are read as empty, because older charts
+  # needed one of them to start at all.
+  tag: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

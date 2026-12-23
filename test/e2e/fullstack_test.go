@@ -198,10 +198,16 @@ func TestCertManagerIssuesAndTheOperatorSyncsItToKeyVault(t *testing.T) {
 		t.Error("no access token was issued; the request bypassed authentication")
 	}
 
-	// 6. Steady state: cert-manager is not renewing, so no further imports.
+	// 6. Steady state: no certificate is imported twice. Counting the imports does not
+	//    do, because cert-manager sometimes issues a new certificate twice, see settle.
 	consistently(t, 8*time.Second, func() error {
-		if n := h.vault.ImportCount(certName); n != 1 {
-			return fmt.Errorf("imports = %d, want it to stay at 1", n)
+		seen := map[string]bool{}
+		for _, imported := range h.vault.Imports() {
+			id := imported.Name + " " + imported.Leaf.SerialNumber.String()
+			if seen[id] {
+				return fmt.Errorf("%s was imported twice", id)
+			}
+			seen[id] = true
 		}
 		return nil
 	})

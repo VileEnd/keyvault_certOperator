@@ -1,5 +1,8 @@
 # Build the manager binary.
-FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
+#
+# The one place that says which Go is used: CI reads it from this line, so the
+# tests run with the version the release is built with. Dependabot moves it.
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -17,7 +20,7 @@ COPY internal/ internal/
 
 # CGO is disabled so the binary is fully static and runs on distroless.
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -a -o manager ./cmd/manager
+    go build -trimpath -ldflags="-s -w" -o manager ./cmd/manager
 
 # distroless/static:nonroot has no shell and no package manager, which keeps the
 # attack surface of a process that handles TLS private keys as small as possible.

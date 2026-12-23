@@ -8,6 +8,8 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,8 +41,33 @@ type VaultRef struct {
 // what enables automatic rotation: a versioned URI pins the listener to one
 // version forever and silently disables the four-hourly refresh.
 func (r VaultRef) SecretIdentifier() string {
-	return strings.TrimSuffix(r.VaultURL, "/") + "/secrets/" + r.CertificateName
+	return r.objectID("secrets")
 }
+
+// HandOverCommand returns the Azure CLI command that hands this certificate to
+// the Secret at to. It sets the three tags ownership is decided by and nothing
+// else, so a listener keeps what it serves until the next sync imports over it.
+//
+// It is empty if a value holds anything a shell could act on. The vault's address
+// comes from whoever wrote the resource, and the command is for somebody with more
+// rights. Quotes are no answer: they do not survive every way to copy a message.
+func (r VaultRef) HandOverCommand(to SecretRef) string {
+	id := r.objectID("certificates")
+	for _, value := range []string{id, to.Namespace, to.Name} {
+		if !plainWord.MatchString(value) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("az keyvault certificate set-attributes --id %s --tags %s=%s %s=%s %s=%s",
+		id, TagManagedBy, TagManagedByValue, TagSourceNamespace, to.Namespace, TagSourceSecret, to.Name)
+}
+
+func (r VaultRef) objectID(collection string) string {
+	return strings.TrimSuffix(r.VaultURL, "/") + "/" + collection + "/" + r.CertificateName
+}
+
+// plainWord is text that every shell takes as it is.
+var plainWord = regexp.MustCompile(`^[a-zA-Z0-9:/._-]+$`)
 
 // Key Vault tags stamped on every certificate this operator imports.
 const (

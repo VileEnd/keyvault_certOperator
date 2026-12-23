@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
+	"github.com/VileEnd/keyvault_certOperator/internal/testutil"
 )
 
 func TestCheckOwnership(t *testing.T) {
@@ -41,6 +42,9 @@ func TestCheckOwnership(t *testing.T) {
 			err := domain.CheckOwnership(tc.snap, mine, tc.mode)
 			if tc.refused != errors.Is(err, domain.ErrVaultCertificateNotOwned) {
 				t.Errorf("CheckOwnership = %v, want refused=%v", err, tc.refused)
+			}
+			if err != nil {
+				testutil.NoDestructiveAdvice(t, err.Error())
 			}
 		})
 	}

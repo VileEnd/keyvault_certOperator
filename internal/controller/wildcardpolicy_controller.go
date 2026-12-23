@@ -357,9 +357,9 @@ func (r *WildcardCertificatePolicyReconciler) ensureSync(
 // plan no longer requires.
 //
 // Retain is the default and deliberately so. An Application Gateway listener may
-// still be serving a certificate whose last Ingress just disappeared, and
-// deleting it would take that listener down. Under either policy the Key Vault
-// certificate itself is left alone.
+// still be serving a certificate whose last Ingress just disappeared. Pruning
+// ends its renewal and its sync, so that listener would one day serve an expired
+// one. Under either policy the Key Vault certificate itself is left alone.
 func (r *WildcardCertificatePolicyReconciler) handleOrphans(
 	ctx context.Context, policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState,
 ) (int, string, error) {
@@ -372,9 +372,8 @@ func (r *WildcardCertificatePolicyReconciler) handleOrphans(
 	// only safe when that pass can be trusted to be complete. A failed pass
 	// never reaches here -- plan() returns early -- but a pass that succeeds
 	// while seeing nothing is indistinguishable from one that is misconfigured,
-	// and the destructive reading is the wrong default. Deleting a generated
-	// Certificate destroys the issued Secret, so recovering costs a fresh
-	// issuance against Let's Encrypt's duplicate-certificate limit.
+	// and the destructive reading is the wrong default: it would end the renewal
+	// and the sync of certificates that are still in use.
 	withheld := r.pruneWithheldReason(policy, state)
 	pruning := policy.Spec.OrphanPolicy == v1alpha1.OrphanPrune && withheld == ""
 

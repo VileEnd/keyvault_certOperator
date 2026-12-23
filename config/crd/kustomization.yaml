@@ -1,3 +1,9 @@
 resources:
 - bases/certsync.vileend.io_keyvaultcertificatesyncs.yaml
 - bases/certsync.vileend.io_wildcardcertificatepolicies.yaml
+
+# Deleting a CRD deletes every policy and sync in the cluster. Flux does that when
+# a Kustomization with prune: true is deleted, unless this says otherwise. The
+# chart has its own protection, crds.keep.
+commonAnnotations:
+  kustomize.toolkit.fluxcd.io/prune: disabled

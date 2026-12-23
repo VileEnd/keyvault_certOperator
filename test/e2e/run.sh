@@ -11,6 +11,12 @@
 #   test/e2e/run.sh                  # the current kubectl context, if it is local
 #   CLUSTER=<context> test/e2e/run.sh   # any other cluster has to be named
 #   test/e2e/run.sh cleanup          # only remove what earlier runs left behind
+#   E2E_UPGRADE_FROM="v0.1.3" test/e2e/run.sh
+#                                    # also upgrade from these releases, taken
+#                                    # out of their images with docker
+#   E2E_RELEASED_DIR=/some/dir test/e2e/run.sh
+#                                    # the same with programs that are already
+#                                    # there, as /some/dir/<version>/manager
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -92,6 +98,19 @@ fi
 # there, and its operator acts on every policy in the cluster.
 hack/confirm-cluster.sh "the end-to-end suite" --unused
 
+if [[ -n "${E2E_UPGRADE_FROM:-}" && -z "${E2E_RELEASED_DIR:-}" ]]; then
+  export E2E_RELEASED_DIR="$WORKDIR/released"
+  image="$(make -s print-IMAGE)"
+  for version in $E2E_UPGRADE_FROM; do
+    # Out of the published image, because that is the program people run.
+    echo "==> Downloading the released manager $version"
+    mkdir -p "$E2E_RELEASED_DIR/$version"
+    container="$(docker create "$image:$version")"
+    docker cp "$container:/manager" "$E2E_RELEASED_DIR/$version/manager"
+    docker rm "$container" >/dev/null
+  done
+fi
+
 if [[ "${E2E_SKIP_HOSTS:-0}" != "1" ]]; then
   while read -r line; do
     host="${line#* }"
@@ -135,7 +154,7 @@ if [[ "${E2E_CERT_MANAGER:-0}" == "1" ]]; then
   $KUBECTL wait --for=condition=Ready --timeout=180s -n cert-manager certificate/e2e-ca
 fi
 
-GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-$(make -s print-gateway-api-version)}"
+GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-$(make -s print-GATEWAY_API_VERSION)}"
 
 # Gateway API has to be installed before the operator starts: controller-runtime
 # cannot open an informer for a type the API server does not serve, so the

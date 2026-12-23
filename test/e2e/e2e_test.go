@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -58,7 +59,16 @@ type harness struct {
 	vault  *fakekeyvault.Server
 }
 
+// setup returns a harness with the operator under test running.
 func setup(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.startOperator(t, operatorBinary(t))
+	return h
+}
+
+// newHarness connects to the cluster and starts the fake vault, but no operator.
+func newHarness(t *testing.T) *harness {
 	t.Helper()
 
 	kubeconfig := os.Getenv("E2E_KUBECONFIG")
@@ -95,7 +105,6 @@ func setup(t *testing.T) *harness {
 
 	h := &harness{client: c, vault: vault}
 	h.ensureNamespaces(t)
-	h.startOperator(t)
 	return h
 }
 
@@ -109,19 +118,25 @@ func (h *harness) ensureNamespaces(t *testing.T) {
 	}
 }
 
-// startOperator builds and runs the real manager binary, restricted to the
-// ServiceAccount kubeconfig the harness script produced.
-func (h *harness) startOperator(t *testing.T) {
+// operatorBinary returns the manager under test, and builds it if run.sh has not.
+func operatorBinary(t *testing.T) string {
 	t.Helper()
-
-	binary := os.Getenv("E2E_OPERATOR_BIN")
-	if binary == "" {
-		binary = filepath.Join(t.TempDir(), "manager")
-		build := exec.Command("go", "build", "-o", binary, "../../cmd/manager")
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("building the manager: %v\n%s", err, out)
-		}
+	if binary := os.Getenv("E2E_OPERATOR_BIN"); binary != "" {
+		return binary
 	}
+	binary := filepath.Join(t.TempDir(), "manager")
+	build := exec.Command("go", "build", "-o", binary, "../../cmd/manager")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the manager: %v\n%s", err, out)
+	}
+	return binary
+}
+
+// startOperator runs a real manager binary, restricted to the ServiceAccount
+// kubeconfig the harness script produced. It is stopped when the test ends, or
+// earlier by calling stop, which returns once the process is gone.
+func (h *harness) startOperator(t *testing.T, binary string, flags ...string) (stop func()) {
+	t.Helper()
 
 	operatorKubeconfig := os.Getenv("E2E_OPERATOR_KUBECONFIG")
 	if operatorKubeconfig == "" {
@@ -140,11 +155,11 @@ func (h *harness) startOperator(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, binary,
+	cmd := exec.CommandContext(ctx, binary, append([]string{
 		"--metrics-bind-address=0",
 		"--health-probe-bind-address=:18081",
 		"--azure-credential=workload-identity",
-	)
+	}, flags...)...)
 	cmd.Env = append(os.Environ(),
 		"KUBECONFIG="+operatorKubeconfig,
 		"SSL_CERT_FILE="+caFile,
@@ -162,6 +177,9 @@ func (h *harness) startOperator(t *testing.T) {
 		"NO_PROXY="+noProxy(),
 		"no_proxy="+noProxy(),
 	)
+	// Stopped the way Kubernetes does it: a signal, and 30 seconds to finish.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 30 * time.Second
 	logs := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
 
@@ -173,11 +191,14 @@ func (h *harness) startOperator(t *testing.T) {
 		defer close(exited)
 		_ = cmd.Wait()
 	}()
-	t.Cleanup(func() {
+	stop = func() {
 		cancel()
 		<-exited
+	}
+	t.Cleanup(func() {
+		stop()
 		if t.Failed() {
-			t.Logf("operator logs:\n%s", logs.String())
+			t.Logf("logs of %s:\n%s", binary, logs.String())
 		}
 	})
 
@@ -189,7 +210,7 @@ func (h *harness) startOperator(t *testing.T) {
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return
+				return stop
 			}
 		}
 		select {
@@ -199,6 +220,7 @@ func (h *harness) startOperator(t *testing.T) {
 		}
 	}
 	t.Fatal("the manager did not become ready")
+	return nil
 }
 
 func TestOperatorSyncsACertificateIntoKeyVault(t *testing.T) {
@@ -550,15 +572,22 @@ func mustSucceed(t *testing.T, err error) {
 
 func eventually(t *testing.T, timeout time.Duration, check func() error) {
 	t.Helper()
+	if err := poll(timeout, check); err != nil {
+		t.Fatalf("condition not met within %s: %v", timeout, err)
+	}
+}
+
+// poll repeats a check until it passes, or returns its last error.
+func poll(timeout time.Duration, check func() error) error {
 	deadline := time.Now().Add(timeout)
 	var last error
 	for time.Now().Before(deadline) {
 		if last = check(); last == nil {
-			return
+			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatalf("condition not met within %s: %v", timeout, last)
+	return last
 }
 
 func consistently(t *testing.T, window time.Duration, check func() error) {

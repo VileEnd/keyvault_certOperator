@@ -19,8 +19,8 @@ All three produce the same four things:
 
 | | Why |
 |---|---|
-| AKS with `oidc_issuer_enabled` **and** `workload_identity_enabled` | Neither is on by default. Without them there is no issuer to federate against. |
-| A Key Vault with **RBAC authorization** enabled | Under the legacy access-policy model these role assignments do nothing and every import fails with an unexplained 403. |
+| AKS with `oidc_issuer_enabled` **and** `workload_identity_enabled` | Without them there is no issuer to federate against. Set both explicitly: the default depends on the cluster's version and mode. |
+| A Key Vault that uses **RBAC authorization** | Under the legacy access-policy model these role assignments do nothing and every import fails with an unexplained 403. [Check yours](#imports-fail-with-403-and-the-role-assignment-looks-correct). |
 | cert-manager, with a DNS-01 issuer | Wildcards cannot use HTTP-01. The operator creates `Certificate` resources; cert-manager does the issuing and owns renewal. |
 | An Application Gateway you configure yourself | The operator holds no ARM permissions and never writes gateway config. |
 
@@ -38,7 +38,7 @@ data "azurerm_key_vault" "this" {
 }
 
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.3"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.1.4"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -56,7 +56,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.1.3"
+  version    = "0.1.4"
 
   dynamic "set" {
     for_each = module.certoperator_identity.helm_values
@@ -112,8 +112,8 @@ its next restart rather than at deploy time.
 
 ### The operator's role
 
-**Key Vault Certificates Officer**, scoped to the vault. It is the only built-in
-role carrying `certificates/import`.
+**Key Vault Certificates Officer**, scoped to the vault. It is the narrowest
+built-in role with `certificates/import`.
 
 It also grants delete and purge, which this operator never uses. For true least
 privilege use the import-only role
@@ -124,10 +124,10 @@ or `use_import_only_role = true` in Terraform), which grants exactly:
 - `Microsoft.KeyVault/vaults/certificates/read`
 
 The read is load-bearing. `ImportCertificate` is **not idempotent**: every call
-mints a permanent version, versions can never be deleted, more than 500 breaks
-vault backup, and each one is a candidate for Application Gateway's rotation
-poll. The operator reads before writing so that a steady state performs no
-writes at all.
+mints a permanent version, versions can never be deleted, past 500 versions that
+certificate can no longer be backed up, and each one is a candidate for
+Application Gateway's rotation poll. The operator reads before writing so that a
+steady state performs no writes at all.
 
 Note what is *not* granted: `secrets/getSecret`. The operator never reads
 certificate material back out of the vault, so it never needs the permission
@@ -138,23 +138,14 @@ that would expose private keys.
 A **different** identity, with a **narrower** role: **Key Vault Secrets User**.
 
 The gateway reads the certificate through `/secrets/`, not `/certificates/`, so
-Certificates User does not work and Secrets Officer is more than it needs. Never
-share one identity between the operator and the gateway — the operator writes
-certificates, the gateway only reads the secret behind one.
+Secrets User is the minimum. Key Vault Certificate User also works but grants
+more. Never share one identity between the operator and the gateway — the
+operator writes certificates, the gateway only reads the secret behind one.
 
 ### Bounding which vault the operator may write to
 
-Azure RBAC scopes what the identity *can* do. It does not scope what a cluster
-user may *ask* for: `spec.keyVault` is chosen per-resource, and `vaultURL`
-accepts any Key Vault host. Without a bound, anyone who can create a
-`KeyVaultCertificateSync` in a watched namespace can name a vault the operator
-was never granted.
-
-Azure still refuses the write, so nothing leaks — but the operator has by then
-connected to that host, and the resulting 403 looks like a transient fault, so
-it backs off against a misconfiguration that will never resolve itself.
-
-Set the allowlist to the vault the identity was actually granted:
+**Always set the list of vaults the operator may use.** Every resource names its
+own vault, and `vaultURL` accepts any Key Vault host:
 
 ```yaml
 azure:
@@ -162,7 +153,29 @@ azure:
 ```
 
 A resource naming any other vault then fails immediately with
-`Ready=False, Reason=ConfigInvalid`, and nothing is issued for it.
+`Ready=False, Reason=ConfigInvalid`, and nothing is issued for it. Names and full
+URLs are equivalent, so `my-vault` and `https://my-vault.vault.azure.net` both
+work. The Terraform module sets the list for you: `helm_values` carries the vault
+its role assignment is scoped to.
+
+The list is empty by default, and empty means *any* vault that lets the
+operator's identity in. Your role assignment lets it into your vault, but it
+cannot stop others from letting it into theirs. So without the list, somebody who
+may create vaults in your tenant can have your certificates sent to them:
+
+1. They create a vault with access policies, for which Contributor is enough, and
+   allow the operator's identity to read and import certificates there.
+2. They create a `KeyVaultCertificateSync` that names this vault, in the
+   namespace that holds your certificate.
+3. The operator imports your certificate **with its private key** into their
+   vault, where they can read it.
+
+It works only with vaults in your own tenant. With the list set, step 3 does not
+happen.
+
+A resource that names a wrong vault by mistake is harmless but noisy without the
+list: Azure answers 403, which looks like a passing fault, so the operator tries
+again for as long as the resource exists.
 
 The allowlist bounds *which vault*. Which certificate inside it is bounded
 separately: the name is also chosen by whoever writes the resource, and a
@@ -176,14 +189,6 @@ operator-managed, close that too:
 azure:
   vaultOwnership: strict
 ```
-
-The Terraform module wires this for you — `helm_values` carries the same vault
-the role assignment was scoped to, so the Azure grant and the Kubernetes bound
-come from one source and cannot disagree. Names and full URLs are equivalent,
-so `my-vault` and `https://my-vault.vault.azure.net` both work.
-
-Empty (the default) permits any vault the identity has rights on, which is the
-behaviour that existed before this setting.
 
 ### Sovereign clouds
 
@@ -223,7 +228,7 @@ trusted service.
 Terraform cannot express this dependency for you, because the middle step
 happens inside the cluster:
 
-1. **Apply the identity, RBAC and the operator.**
+1. **Apply the identity, RBAC and [the operator](install.md).**
 2. **Apply a `WildcardCertificatePolicy`** and wait for cert-manager to issue.
    For a DNS-01 wildcard this takes minutes, not seconds.
 3. **Read the versionless URI** the operator reports:
@@ -254,7 +259,7 @@ The two install paths produce different names:
 | Install | ServiceAccount |
 |---|---|
 | Helm, release named `keyvault-certoperator` | `keyvault-certoperator` |
-| kustomize (`config/`) | `keyvault-certoperator-controller-manager` |
+| [kustomize](install.md#kustomize) | `keyvault-certoperator-controller-manager` |
 
 Compare them directly:
 
@@ -333,10 +338,46 @@ on. The condition message names both the vault requested and the permitted set.
 
 The Key Vault certificate it names is already synced from a different Secret
 (the message says which), or -- under `vaultOwnership: strict` -- was not
-created by this operator at all. Nothing was written. Give the resource a
-`certificateName` of its own. If the certificate really is moving to a new
-Secret or namespace, delete the sync resource that owns it and then the
-certificate in Key Vault, and the new one imports on its next pass.
+created by this operator at all. Nothing was written, and the listener keeps
+what it serves.
+
+Give the resource a `certificateName` of its own. If the certificate really is
+moving to a new Secret or namespace, hand it over instead. The message ends in
+the command to run; it looks like this:
+
+```console
+$ az keyvault certificate set-attributes \
+    --id https://my-vault.vault.azure.net/certificates/wildcard-x-com \
+    --tags managed-by=keyvault-certoperator source-namespace=certs source-secret=wildcard-x-com-tls
+```
+
+Run it yourself, with Key Vault Certificates Officer on the vault; the operator's
+import-only role may not change tags. At its next resync, within about an hour,
+the operator imports the new Secret's certificate once, as a new version under
+the same name. The listener follows at its next poll and is never without a
+certificate. Tags of your own are gone after that, because an import sets only
+the operator's.
+
+The old sync resource is refused from then on. Delete it when it suits you; the
+certificate stays in Key Vault.
+
+**Do not delete the certificate in Key Vault to free its name.** The listener
+reading it goes down, and the name stays taken while the certificate is
+soft-deleted.
+
+### A resource reports VaultConflict
+
+Key Vault refused the import with 409. Usually a **soft-deleted** certificate
+still holds the name: reading it answers "not found", writing it is refused.
+Recover it, which Key Vault Certificates Officer may do:
+
+```console
+$ az keyvault certificate recover --vault-name my-vault -n wildcard-x-com
+```
+
+At its next resync the operator brings it up to date. If the certificate belongs
+to another Secret, the resource reports `VaultCertificateNotOwned` instead; hand
+it over as described above.
 
 ### Synced is True but Ready is False, reason DisabledInVault
 
@@ -345,17 +386,18 @@ the version is **disabled**, and Application Gateway cannot read a disabled
 version. This is the one state where "the vault holds it" and "the listener is
 serving it" come apart, so it is reported rather than rolled up into Ready.
 
-The operator does not re-enable it. Importing would mint a new enabled version,
-which quietly undoes a deliberate act on a security-sensitive object — and if
-whatever disabled it does so again, that repeats once per reconcile against a
-vault whose backup operation breaks past 500 versions.
-
-Re-enable it in Azure, or delete the certificate to have the operator import a
-fresh one:
+Enable it again, then [bring the listener back](#the-listener-went-down):
 
 ```console
 $ az keyvault certificate set-attributes --vault-name my-vault -n wildcard-x-com --enabled true
 ```
+
+Do not delete it to get a fresh import: the listener would stay down, and the
+name would be taken by the soft-deleted certificate.
+
+The operator does not enable it by itself. Importing would mint a new enabled
+version, which quietly undoes a deliberate act on a security-sensitive object —
+and if whatever disabled it does so again, that repeats once per reconcile.
 
 ### Imports fail with 403 and the role assignment looks correct
 
@@ -366,14 +408,26 @@ access-policy model, role assignments are simply ignored.
 $ az keyvault show -n my-vault --query properties.enableRbacAuthorization
 ```
 
-### The listener went down and recovered on its own hours later
+### The listener went down
 
 Application Gateway silently disables a listener whose certificate it can no
-longer fetch, and only retries on its four-hourly poll. With a handful of
-wildcard listeners, one Key Vault misconfiguration takes down a large share of
-traffic this way.
+longer fetch. To bring it back:
 
-Alert on the gateway's Resource Health, and on
+1. Fix the cause in Key Vault. Enable or recover the certificate, give the
+   gateway's identity its role back, or open the network path.
+2. Make the gateway look again. On its own it does so every four hours, but any
+   change to the gateway forces a check at once, even a tag:
+
+   ```console
+   $ az network application-gateway update -g my-rg -n my-appgw \
+       --set tags.vaultCheck=$(date +%FT%T)
+   ```
+
+   If Terraform manages the gateway, change a tag there.
+3. Confirm in the gateway's Resource Health that the listener is back.
+
+With a handful of wildcard listeners, one Key Vault misconfiguration takes down a
+large share of traffic this way. Alert on the gateway's Resource Health, and on
 `certsync_certificate_not_after_timestamp_seconds` — the metric that catches
 "operator running but certificates going stale", which reconcile counters
 cannot.
@@ -382,9 +436,12 @@ cannot.
 
 Delete the operator's custom resources **while the operator is still running**.
 Only it removes its own finalizer, so a `kubectl delete` after the deployment is
-gone blocks forever. If you are already stuck:
+gone blocks forever. If you are already stuck, release the policies first. Their
+sync resources are then deleted too, and need the second command:
 
 ```console
+$ kubectl patch wildcardcertificatepolicy <name> \
+    --type=merge -p '{"metadata":{"finalizers":null}}'
 $ kubectl patch keyvaultcertificatesync <name> -n <ns> \
     --type=merge -p '{"metadata":{"finalizers":null}}'
 ```

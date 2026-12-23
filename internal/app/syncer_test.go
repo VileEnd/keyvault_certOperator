@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,23 +115,75 @@ func TestSyncDoesNotReimportAnUnchangedCertificate(t *testing.T) {
 	}
 }
 
-func TestSyncRefusesToReplaceAnotherSyncsCertificate(t *testing.T) {
+func TestSyncRefusesToReplaceACertificateItDoesNotOwn(t *testing.T) {
 	t.Parallel()
 	// The certificate name is free text on the resource. Without this, naming
 	// the certificate a listener already serves replaces it.
-	bundle := newBundle(t, "*.x.com", "x.com")
-	vault := &fakeVault{snapshot: domain.VaultSnapshot{
-		Exists: true, Enabled: true, Thumbprint: []byte("someone else's leaf"),
-		ManagedSource: "team-b/their-tls",
-	}}
-	encoder := &fakeEncoder{}
-
-	_, err := newSyncer(&fakeSource{bundle: bundle}, vault, encoder).Sync(t.Context(), request())
-	if !errors.Is(err, domain.ErrVaultCertificateNotOwned) {
-		t.Fatalf("Sync error = %v, want ErrVaultCertificateNotOwned", err)
+	tests := []struct {
+		name      string
+		owner     string
+		ownership domain.OwnershipMode
+	}{
+		{"synced from another Secret", "team-b/their-tls", domain.OwnershipAdoptUntagged},
+		{"never touched by this operator, strict", "", domain.OwnershipStrict},
 	}
-	if len(vault.imports) != 0 || encoder.calls != 0 {
-		t.Errorf("imports = %d, encodes = %d; want neither", len(vault.imports), encoder.calls)
+
+	// Complete and last, so that it can be copied out of the condition as is.
+	const handOver = "az keyvault certificate set-attributes " +
+		"--id https://my-vault.vault.azure.net/certificates/wildcard-x-com " +
+		"--tags managed-by=keyvault-certoperator source-namespace=certs source-secret=wildcard-x-com-tls"
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bundle := newBundle(t, "*.x.com", "x.com")
+			vault := &fakeVault{snapshot: domain.VaultSnapshot{
+				Exists: true, Enabled: true, Thumbprint: []byte("someone else's leaf"),
+				ManagedSource: tc.owner,
+			}}
+			encoder := &fakeEncoder{}
+			syncer := newSyncer(&fakeSource{bundle: bundle}, vault, encoder)
+			syncer.Ownership = tc.ownership
+
+			_, err := syncer.Sync(t.Context(), request())
+			if !errors.Is(err, domain.ErrVaultCertificateNotOwned) {
+				t.Fatalf("Sync error = %v, want ErrVaultCertificateNotOwned", err)
+			}
+			if len(vault.imports) != 0 || encoder.calls != 0 {
+				t.Errorf("imports = %d, encodes = %d; want neither", len(vault.imports), encoder.calls)
+			}
+			testutil.NoDestructiveAdvice(t, err.Error())
+			if !strings.HasSuffix(err.Error(), handOver) {
+				t.Errorf("the error does not end in the command that hands the certificate over:\n got %s\nwant %s",
+					err, handOver)
+			}
+		})
+	}
+}
+
+func TestNoCommandToRunWithTextFromTheResource(t *testing.T) {
+	t.Parallel()
+	// A vault URL is free text on the resource, and the person who pastes the
+	// command holds more rights in Azure than the person who wrote it. Quotes do
+	// not help: "kubectl get -o yaml" doubles them, and PowerShell reads them
+	// differently.
+	for _, host := range []string{"v';whoami;'.vault.azure.net", "v$(whoami).vault.azure.net", "v .vault.azure.net", "v\nwhoami.vault.azure.net"} {
+		vault := &fakeVault{snapshot: domain.VaultSnapshot{
+			Exists: true, Enabled: true, Thumbprint: []byte("someone else's leaf"), ManagedSource: "team-b/their-tls",
+		}}
+		req := request()
+		req.Vault.VaultURL = "https://" + host
+
+		_, err := newSyncer(&fakeSource{bundle: newBundle(t, "*.x.com", "x.com")}, vault, &fakeEncoder{}).Sync(t.Context(), req)
+		if !errors.Is(err, domain.ErrVaultCertificateNotOwned) {
+			t.Fatalf("Sync error = %v, want ErrVaultCertificateNotOwned", err)
+		}
+		if strings.Contains(err.Error(), "whoami") || strings.Contains(err.Error(), "az keyvault") {
+			t.Errorf("the message for %q has a command in it: %s", host, err)
+		}
+		if !strings.HasSuffix(err.Error(), "choose another certificateName") {
+			t.Errorf("the message for %q does not say what to do: %s", host, err)
+		}
 	}
 }
 

@@ -31,7 +31,7 @@ For a single sync resource, the same value is at
 |---|---|
 | SKU | **v2 only** (`Standard_v2` / `WAF_v2`). |
 | Identity | A **user-assigned** managed identity assigned to the gateway. System-assigned is not supported, and a gateway can hold only one. |
-| Role | That identity needs **Key Vault Secrets User** on the vault. Not Certificates User — the gateway resolves `/secrets/`, so `secrets/getSecret` is the true minimum. |
+| Role | That identity needs **Key Vault Secrets User** on the vault. The gateway resolves `/secrets/`, so this is the minimum. Key Vault Certificate User also works but grants more. |
 | Certificate | Software-validated with an exportable private key. HSM-validated certificates are not supported. |
 | Portal | You **cannot** configure a Key Vault certificate reference through the portal when the vault uses RBAC. Use ARM, Bicep, CLI or PowerShell for the initial wiring. |
 
@@ -48,11 +48,12 @@ az network application-gateway ssl-cert create \
   --name wildcard-x-com \
   --key-vault-secret-id "https://my-vault.vault.azure.net/secrets/wildcard-x-com"
 
-# A multi-site listener serving up to five host names
+# A multi-site listener serving up to five host names. --frontend-port takes the
+# name of the port object on the gateway, not a port number.
 az network application-gateway http-listener create \
   --resource-group "$RG" --gateway-name "$AGW" \
   --name https-x-com \
-  --frontend-port 443 \
+  --frontend-port https \
   --ssl-cert wildcard-x-com \
   --host-names "*.x.com" "x.com"
 ```
@@ -82,18 +83,22 @@ hours** and rotate to a newer version automatically. A versioned URI pins the
 listener to one version forever and silently disables that rotation — the
 listener will happily serve an expired certificate.
 
-**`*.x.com` does not match `x.com`.** A wildcard matches exactly one label, and
-Application Gateway's own documentation spells this out. The apex needs its own
-entry in `hostNames`, and the certificate needs it as a SAN. The operator plans
-for this; just do not trim the list when you apply it.
+**A listener's wildcard matches more than its certificate covers.** On a listener,
+`*.x.com` matches `a.x.com` and also `a.b.x.com`. In a certificate it covers
+exactly one label, so `a.x.com` only. Neither includes the bare domain `x.com`,
+which needs its own entry in `hostNames` and its own name in the certificate. The
+operator plans both as soon as something in the cluster routes `x.com`; do not
+trim the list when you apply it.
 
 **Five host names per listener, maximum.** That is a hard limit. A certificate
 may carry more SANs than that — `status.applicationGateway.listeners` is
 pre-split so each entry is applicable as-is.
 
-**Rule priority matters.** Wildcard listeners must have lower priority (a higher
-number) than specific-hostname listeners, or the wildcard swallows the traffic
-first. A workable convention: exact hostnames 100–199, wildcards 200–299,
+**Rule priority matters.** The lowest number wins. Give specific hostnames a lower
+number than wildcards, or the wildcard swallows their traffic. Among wildcards,
+give the deeper one the lower number: `*.x.com` also matches everything below
+`sub.x.com`, and its certificate does not cover those names. A workable
+convention: exact hostnames 100–199, `*.sub.x.com` 200–249, `*.x.com` 250–299,
 catch-all 300+.
 
 **Re-applying the same URI is not a refresh.** Application Gateway refetches only
@@ -136,24 +141,29 @@ contradiction stops mattering.
 **The failure mode that hurts most is silent.** If the gateway loses access to
 the vault or cannot find the certificate object, it puts the affected HTTPS
 listener into a **disabled** state. Clients get
-`ERR_SSL_UNRECOGNIZED_NAME_ALERT`; nothing in the cluster notices. Recovery waits
-on the four-hour poll. With only two or three wildcard listeners fronting
-everything, one Key Vault misconfiguration is a very large blast radius.
+`ERR_SSL_UNRECOGNIZED_NAME_ALERT`; nothing in the cluster notices. Once the cause
+is fixed, recovery waits for the four-hour poll, unless you
+[force a check](azure-setup.md#the-listener-went-down). With only two or three
+wildcard listeners fronting everything, one Key Vault misconfiguration is a very
+large blast radius.
 
 Wire up all three:
 
 1. **Azure Resource Health** on the gateway.
 2. The **Azure Advisor** recommendation *"Resolve Azure Key Vault issue for your
    Application Gateway"*.
-3. The operator's own expiry metric, which catches the other half of the problem
-   — an operator that is running happily while certificates quietly age out:
+3. The operator's own metrics, which catch the other half of the problem — an
+   operator that is running happily while certificates quietly age out. The chart
+   ships the first two of these as alert rules; turn them on with
+   `metrics.enabled=true` and `metrics.prometheusRule.enabled=true`:
 
 ```promql
 # Certificates expiring within 14 days
 (certsync_certificate_not_after_timestamp_seconds - time()) < 14 * 24 * 3600
 
-# The operator has not reconciled a resource successfully in an hour
-(time() - certsync_last_success_timestamp_seconds) > 3600
+# The operator has not synced a resource successfully in three hours. It checks
+# each one about every hour, so a shorter limit fires on a healthy system.
+(time() - certsync_last_success_timestamp_seconds) > 10800
 
 # Hostnames the policy is not covering
 certsync_hosts_skipped > 0

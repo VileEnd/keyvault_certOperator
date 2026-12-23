@@ -1,0 +1,44 @@
+# Security
+
+## Report a problem
+
+Do not describe a security problem in a public issue.
+
+1. Open the repository's **Security** tab. If there is a **Report a vulnerability**
+   button, use it. Only the maintainers can read what you write there.
+2. If there is no button,
+   [open an issue](https://github.com/VileEnd/keyvault_certOperator/issues/new)
+   that says only that you found a security problem, and nothing about the problem
+   itself. A maintainer then opens a private draft advisory and adds you to it.
+
+## Which versions get fixes
+
+Only the [newest release](https://github.com/VileEnd/keyvault_certOperator/releases).
+To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
+
+## What the operator can reach
+
+**In the cluster**
+
+- Its role may read every Secret. The operator asks only for those labelled
+  `certsync.vileend.io/managed=true`, so it never receives the others. Somebody who
+  steals its token could read them all.
+- It creates, changes and deletes cert-manager `Certificate` resources and its own
+  two kinds, and writes events.
+- It reads namespaces, Ingresses, Gateways and HTTPRoutes.
+
+**In Azure**
+
+- It reads and imports certificates in the vault that its role is assigned to. The
+  default role, Key Vault Certificates Officer, also allows deleting and purging
+  them. The operator never does either.
+- It cannot read secret values or private keys back out of the vault. It has no
+  rights on DNS, on the Application Gateway or on any other Azure resource.
+
+## Three settings that narrow it
+
+| Setting | What it stops |
+|---|---|
+| `azure.allowedVaults: ["my-vault"]` | A sync resource that sends a certificate, with its private key, to [somebody else's vault](docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to). |
+| `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
+| The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. Use `USE_CUSTOM_ROLE=1` with the setup script, or `use_import_only_role = true` in Terraform. |

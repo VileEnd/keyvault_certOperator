@@ -117,9 +117,11 @@ func (r *Repository) Import(ctx context.Context, ref app.VaultRef, req app.Impor
 	resp, err := client.ImportCertificate(ctx, ref.CertificateName, params, nil)
 	if err != nil {
 		if isConflict(err) {
-			return app.ImportResult{}, fmt.Errorf("%w: %q is most likely soft-deleted in %s; "+
-				"recover it (az keyvault certificate recover) or purge it, and the next resync imports: %w",
-				domain.ErrVaultConflict, ref.CertificateName, ref.VaultURL, err)
+			// Kept short: Azure's own text follows, with the vault and the name in
+			// it, and an event holds no more than 1,024 bytes.
+			return app.ImportResult{}, fmt.Errorf("%w: the certificate is most likely soft-deleted; "+
+				"recover it (az keyvault certificate recover), and the next resync imports it, "+
+				"or says how to hand it over if another Secret owns it: %w", domain.ErrVaultConflict, err)
 		}
 		return app.ImportResult{}, fmt.Errorf("importing certificate %q: %w", ref.CertificateName, err)
 	}
