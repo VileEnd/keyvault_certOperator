@@ -159,8 +159,8 @@ Wire up all three:
    Application Gateway"*.
 3. The operator's own metrics, which catch the other half of the problem — an
    operator that is running happily while certificates quietly age out. The chart
-   ships the first two of these as alert rules; turn them on with
-   `metrics.enabled=true` and `metrics.prometheusRule.enabled=true`:
+   ships these and [a few more](../README.md#monitoring) as alert rules; turn them on
+   with `metrics.enabled=true` and `metrics.prometheusRule.enabled=true`:
 
 ```promql
 # Certificates expiring within 14 days
@@ -170,8 +170,8 @@ Wire up all three:
 # each one about every hour, so a shorter limit fires on a healthy system.
 (time() - certsync_last_success_timestamp_seconds) > 10800
 
-# Hostnames the policy is not covering
-certsync_hosts_skipped > 0
+# Hostnames in a zone of a policy that none of its certificates covers
+certsync_hosts_uncovered > 0
 ```
 
 Error codes worth recognising: `ApplicationGatewayKeyVaultSecretException`,

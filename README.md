@@ -264,7 +264,17 @@ manage certificates yourself.
 Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
 `:8443`, gated by TokenReview and SubjectAccessReview; add
 `metrics.service.create=true` and `metrics.serviceMonitor.enabled=true` for the
-Prometheus Operator to scrape them.
+Prometheus Operator to scrape them. The Prometheus that Azure Monitor runs in AKS also
+needs `metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1`.
+
+If your scraper gets a 403, it lacks the permission to read them. The chart and
+`install.yaml` bring a ClusterRole for that. They cannot know who scrapes, so you bind it:
+
+```bash
+kubectl create clusterrolebinding certsync-metrics \
+  --clusterrole=keyvault-certoperator-metrics-reader \
+  --serviceaccount=<namespace>:<ServiceAccount of the scraper>
+```
 
 | Metric | Meaning |
 | --- | --- |
@@ -273,11 +283,44 @@ Prometheus Operator to scrape them.
 | `certsync_sync_total{result}` | Syncs by outcome: `Import`, `None` or `error`. |
 | `certsync_certificates_required` | Certificates a policy currently requires. |
 | `certsync_hosts_skipped` | Discovered hostnames a policy is not covering. |
+| `certsync_hosts_uncovered{reason}` | The same without those outside all zones, so each one needs a look. |
+| `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
+| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not in Key Vault. Absent once it is. |
 
-`metrics.prometheusRule.enabled=true` installs alerts for a certificate nearing
-expiry (14 days warning, 3 days critical), a resource that has stopped syncing,
-syncs that keep failing, and the operator not being scraped. The thresholds are
-chart values.
+`metrics.prometheusRule.enabled=true` installs these alerts. Each one says what is wrong,
+and which command shows why.
+
+| Alert | Fires when |
+| --- | --- |
+| `CertSyncCertificateExpiringSoon` | A certificate has less than 14 days left. |
+| `CertSyncCertificateExpiryImminent` | It has less than 3 days left. This one is critical. |
+| `CertSyncNotReady` | A sync has not been Ready for 95 minutes, so the hourly resync did not help either. |
+| `CertSyncFailing` | A sync has been returning errors for 30 minutes. |
+| `CertSyncStale` | A sync has not succeeded for more than 3 hours. |
+| `CertSyncPolicyNotReady` | A policy has not been Ready for 35 minutes. |
+| `CertSyncPolicyCertificateNotIssued` | A certificate of a policy has been pending for 105 minutes. |
+| `CertSyncHostsNotCovered` | A hostname in a zone of a policy has had no certificate for 30 minutes. |
+| `CertSyncOperatorDown` | No running operator has been scraped for 15 minutes. This one is critical. |
+
+The limits for the expiry and for `CertSyncStale` are chart values. Keep
+`expiryWarningDays` below a third of the lifetime of your certificates, because
+cert-manager renews when that much is left. For certificates of 45 days, which Let's
+Encrypt [issues from February 2028 on](https://letsencrypt.org/2025/12/02/from-90-to-45),
+10 is a good value.
+
+Without the Prometheus Operator, get the rules as a file:
+
+```bash
+helm template keyvault-certoperator \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.2.0 \
+  --namespace keyvault-certoperator-system --set azure.clientId=any \
+  --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
+  --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
+```
+
+Azure Monitor does not read this file, and it ignores a `PrometheusRule`.
+[Microsoft's converter](https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups#convert-prometheus-rules-file-to-a-managed-prometheus-rule-group)
+turns the file into a rule group for it.
 
 The endpoint is plain Prometheus exposition format, so an OpenTelemetry
 Collector scrapes it with its `prometheus` receiver; nothing in the operator
@@ -372,6 +415,8 @@ make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
 make lint
 make check-manifests   # fail if generated files drift
+make helm-lint     # the chart, with Helm 4 and Helm 3
+make check-alerts  # each alert fires when it should, and only then
 make run           # against a local cluster, using az-CLI credentials
 ```
 
@@ -401,7 +446,8 @@ chart from `./charts/keyvault-certoperator`.
 | `test/e2e` | A real cluster, the real built binary, a real HTTPS Key Vault endpoint | a cluster (`make e2e`) |
 | `test/e2e` full stack | The above **plus cert-manager actually issuing** the certificate | a cluster + cert-manager (`make e2e-fullstack`) |
 | `test/e2e/install.sh` | The image, the chart and `install.yaml` as they get published, new and as an upgrade | Docker (`make test-install`) |
-| `hack` | The scripts that guard your cluster, set versions, publish releases and judge updates, and the rules for the workflows | nothing |
+| `hack` | The scripts that guard your cluster, set versions, publish releases and judge updates, and the rules for the workflows. Also what the chart renders | nothing; Helm for the chart (`make helm-lint`) |
+| `test/alerts` | The chart's alert rules in Prometheus' own test program, with made-up metrics of healthy and broken operators | promtool (`make check-alerts`) |
 
 Everything except the controller and e2e suites runs with no cluster and no Azure
 account. The controller suite skips cleanly if the envtest binaries are missing,

@@ -6,6 +6,36 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.3.0
+
+It tells you when something is wrong, and where to look.
+
+**Fixed**
+
+- **An error that comes back every hour raises an alert within two hours.** The operator
+  tries some errors again only once an hour, for example a Secret without a usable
+  certificate. `CertSyncFailing` cannot see those. The new `CertSyncNotReady` can.
+- **The alerts name the right resource.** They printed the namespace of the operator
+  instead of the one the resource is in.
+- **`CertSyncOperatorDown` stays silent while the operator runs.** If Prometheus scraped
+  it under another job name than the chart's, this critical alert never went away.
+- **A new pod does not disturb the alerts on expiry and stale syncs.** It turned one alert
+  into two, and one that was about to fire began to wait again.
+- `CertSyncFailing` ends when you delete the resource. It went on for several minutes.
+
+**New**
+
+- **Four more alerts** with `metrics.prometheusRule.enabled=true`: `CertSyncNotReady`,
+  `CertSyncPolicyNotReady`, `CertSyncPolicyCertificateNotIssued` and
+  `CertSyncHostsNotCovered`. If something is broken already, they fire soon after the
+  upgrade. Every alert says which command shows the cause.
+  [All alerts](README.md#monitoring).
+- With `metrics.enabled=true`, the chart brings a ClusterRole that allows reading the
+  metrics. If your scraper gets a 403, [bind it](README.md#monitoring).
+- Three chart values: `metrics.serviceMonitor.apiVersion` for the Prometheus that Azure
+  Monitor runs in AKS, `metrics.serviceMonitor.authorization` for one that must not read
+  its token from a file, and `logging.level`.
+
 ## 0.2.0
 
 One bad entry no longer harms the others.
