@@ -3,6 +3,7 @@ package azure_test
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -412,6 +413,21 @@ func TestAnImportIsSentAgainOnlyWhenItWasThrottled(t *testing.T) {
 				t.Errorf("%d import requests, want %d", vault.imports, tc.imports)
 			}
 		})
+	}
+}
+
+// Key Vault takes no RSA key with 8192 bits, for example. It would refuse the same
+// certificate again every few minutes, and only its own text says what is wrong. A
+// missing permission is different: it can arrive at any time.
+func TestARefusedCertificateIsAnInvalidSource(t *testing.T) {
+	t.Parallel()
+	for status, invalid := range map[failure]bool{http.StatusBadRequest: true, http.StatusForbidden: false} {
+		vault := newVaultModel(t)
+		vault.importFails = status
+		_, err := vault.syncer(t).Sync(t.Context(), testRequest())
+		if errors.Is(err, domain.ErrInvalidSource) != invalid || !strings.Contains(err.Error(), fmt.Sprint("RESPONSE ", status)) {
+			t.Errorf("%d: %v; want ErrInvalidSource: %v, and the answer in the text", status, err, invalid)
+		}
 	}
 }
 

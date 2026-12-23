@@ -12,7 +12,8 @@ import (
 
 var (
 	// ErrInvalidSource means the Secret cannot be synced as it is. It is terminal:
-	// only a change to the Secret helps, and that starts the next attempt.
+	// only a change to the Secret or the sync resource helps, and that starts the next
+	// attempt.
 	ErrInvalidSource = errors.New("invalid source Secret")
 	// ErrNoCertificates means the certificate PEM contained no CERTIFICATE blocks.
 	ErrNoCertificates = fmt.Errorf("%w: no certificates found in PEM data", ErrInvalidSource)

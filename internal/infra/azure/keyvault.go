@@ -60,7 +60,7 @@ func (r *Repository) Snapshot(ctx context.Context, ref app.VaultRef) (domain.Vau
 	// An empty version means "the current one".
 	resp, err := client.GetCertificate(ctx, ref.CertificateName, "", nil)
 	if err != nil {
-		if isNotFound(err) {
+		if hasStatus(err, http.StatusNotFound) { // Normal before the first import.
 			return domain.VaultSnapshot{Exists: false}, nil
 		}
 		return domain.VaultSnapshot{}, fmt.Errorf("getting certificate %q: %w", ref.CertificateName, err)
@@ -123,7 +123,11 @@ func (r *Repository) Import(ctx context.Context, ref app.VaultRef, req app.Impor
 	}})
 	resp, err := client.ImportCertificate(ctx, ref.CertificateName, params, nil)
 	if err != nil {
-		if isConflict(err) {
+		if hasStatus(err, http.StatusBadRequest) {
+			return app.ImportResult{}, fmt.Errorf("%w: Key Vault does not take the certificate: %w", domain.ErrInvalidSource, err)
+		}
+		// The name cannot be written to, and trying again at once does not change that.
+		if hasStatus(err, http.StatusConflict) {
 			// Kept short: Azure's own text follows, with the vault and the name in
 			// it, and an event holds no more than 1,024 bytes.
 			return app.ImportResult{}, fmt.Errorf("%w. Either the name is soft-deleted: "+
@@ -157,11 +161,10 @@ func (r *Repository) clientFor(vaultURL string) (*azcertificates.Client, error) 
 	return client, nil
 }
 
-// isNotFound distinguishes "this certificate does not exist yet", which is a
-// normal first-run state, from a real failure.
-func isNotFound(err error) bool {
+// hasStatus reports whether Key Vault answered with this status code.
+func hasStatus(err error, code int) bool {
 	var respErr *azcore.ResponseError
-	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound
+	return errors.As(err, &respErr) && respErr.StatusCode == code
 }
 
 // managedSource recovers which Secret this operator imported a certificate
@@ -178,13 +181,6 @@ func managedSource(tags map[string]*string) string {
 		return ""
 	}
 	return app.SecretRef{Namespace: namespace, Name: name}.String()
-}
-
-// isConflict picks out the 409 Key Vault returns when the name cannot be written
-// to, which trying again at once does not resolve.
-func isConflict(err error) bool {
-	var respErr *azcore.ResponseError
-	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusConflict
 }
 
 func toAzureTags(tags map[string]string) map[string]*string {
