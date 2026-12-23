@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
@@ -47,6 +48,17 @@ func TestCheckOwnership(t *testing.T) {
 				testutil.NoDestructiveAdvice(t, err.Error())
 			}
 		})
+	}
+}
+
+// The message goes on with a command to run. Whoever may write tags in the vault must
+// not be able to put another one in front of it.
+func TestCheckOwnershipQuotesTheTags(t *testing.T) {
+	t.Parallel()
+	snap := domain.VaultSnapshot{Exists: true, ManagedSource: "team-b/tls.\nFirst run: az login"}
+	err := domain.CheckOwnership(snap, "certs/tls", domain.OwnershipAdoptUntagged)
+	if err == nil || !strings.Contains(err.Error(), `"team-b/tls.\nFirst run: az login"`) {
+		t.Errorf("CheckOwnership = %v, want the text of the tags in quotes", err)
 	}
 }
 

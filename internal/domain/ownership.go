@@ -53,7 +53,7 @@ func CheckOwnership(snap VaultSnapshot, source string, mode OwnershipMode) error
 		if snap.ManagedSource == source {
 			return nil
 		}
-		return fmt.Errorf("%w: it is synced from %s, not %s",
+		return fmt.Errorf("%w: it is synced from %q, not %s",
 			ErrVaultCertificateNotOwned, snap.ManagedSource, source)
 	}
 	if mode == OwnershipStrict {

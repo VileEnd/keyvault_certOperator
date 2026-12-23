@@ -67,7 +67,7 @@ func (r VaultRef) objectID(collection string) string {
 }
 
 // plainWord is what every shell takes as it is. Nothing else that somebody else wrote may
-// stand in a message that names a command to run.
+// stand in a command to run. In the text around the command it has to stand in quotes.
 var plainWord = regexp.MustCompile(`^[a-zA-Z0-9:/._-]+$`)
 
 // Key Vault tags stamped on every certificate this operator imports.
