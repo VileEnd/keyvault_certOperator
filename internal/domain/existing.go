@@ -71,9 +71,9 @@ func (c ExistingCertificate) over(now time.Time) bool {
 // Orphan is an existing certificate that is not planned any more.
 type Orphan struct {
 	Name string
-	// Removable means that nothing depends on it: each of its names that is still
-	// routed is in Key Vault on the certificate now planned for that name. A
-	// certificate without any routed name is removable as well.
+	// Removable means that nothing depends on it: for each hostname that it is good
+	// for, the certificate that is planned now is in Key Vault. One that is good for no
+	// routed hostname is removable as well.
 	Removable bool
 	// ZoneGone means that the zones allow none of its names any more, so it is not
 	// for a lack of hostnames that it is no longer planned.
@@ -130,7 +130,7 @@ func (c ExistingCertificate) runsOut(now time.Time) bool {
 //
 // All of that ends when the certificate runs out, because one of these names may be
 // the reason. Without a renewal, the listener loses every name.
-func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
+func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames) []string {
 	if have.runsOut(in.Now) {
 		return nil
 	}
@@ -165,7 +165,7 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 }
 
 // findOrphans lists the existing certificates that are not planned any more.
-func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zones []string, routed map[string]struct{}) []Orphan {
+func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zones []string, routed routedNames) []Orphan {
 	planned := make(map[string][]string, len(certs))
 	for _, cert := range certs {
 		planned[cert.Name] = cert.DNSNames
@@ -189,9 +189,10 @@ func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zon
 		}
 		orphan := Orphan{Name: have.Name, Removable: true, ZoneGone: true}
 		for _, name := range normalized(append(slices.Clone(have.DNSNames), have.Issued...)) {
-			_, isRouted := routed[name]
-			if _, isServed := served[name]; isRouted && !isServed {
-				orphan.Removable = false
+			for planned := range routed[name] {
+				if _, ok := served[planned]; !ok {
+					orphan.Removable = false
+				}
 			}
 			if _, allowed := longestMatchingZone(name, zones); allowed {
 				orphan.ZoneGone = false

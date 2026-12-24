@@ -33,6 +33,9 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
   your policies says that a certificate belongs to another policy, it gets one under a new
   name with the upgrade. Point your listeners at the name in its
   `status.applicationGateway.listeners`.
+- **A name stays on its certificate as long as a routed hostname needs it.** If `shop.x.com`
+  got a zone of its own and nothing else needed `*.x.com`, that name left the old certificate
+  at the next renewal, although the listener of `shop.x.com` still used it.
 - **At `maxCertificates`, a certificate that is in use gets its place back from one that was
   never issued.** Before, that one could keep the place for good, if the last route of the
   other was gone for a moment.

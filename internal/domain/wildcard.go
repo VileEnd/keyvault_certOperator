@@ -198,8 +198,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	var plan Plan
 	// zone -> set of required DNS names
 	required := map[string]map[string]struct{}{}
-	// The same names in one set, before any limit applies.
-	routed := map[string]struct{}{}
+	routed := routedNames{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
 	requested, issued := map[string]int{}, map[string]struct{}{}
@@ -252,6 +251,10 @@ func BuildPlan(in PlanInput) (Plan, error) {
 				plan.Skipped = append(plan.Skipped, SkippedHost{
 					Host: host, Reason: ReasonNotIssuable, Detail: name + " " + problem,
 				})
+				// A certificate may have another name for the hostname, from before the
+				// zones changed. That one has to stay. Nothing waits for the one here.
+				routed.add(host, name)
+				delete(routed, name)
 				continue
 			}
 		}
@@ -260,7 +263,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			required[zone] = map[string]struct{}{}
 		}
 		required[zone][name] = struct{}{}
-		routed[name] = struct{}{}
+		routed.add(host, name)
 	}
 
 	grouping := in.Grouping
@@ -340,6 +343,26 @@ func capDNSNames(zone string, names []string, places int, first []string, existi
 	names = names[:places]
 	slices.Sort(names)
 	return names
+}
+
+// routedNames has every DNS name that is good for a discovered hostname, before any limit
+// applies, with the names that are planned for these hostnames.
+//
+// The two can differ. "shop.x.com" needs "*.x.com", until it is a zone of its own. The
+// old name goes on serving it, and a listener may still use that.
+type routedNames map[string]map[string]struct{}
+
+func (r routedNames) add(host, planned string) {
+	names := []string{host}
+	if _, parent, ok := strings.Cut(host, "."); ok && !strings.HasPrefix(host, "*.") {
+		names = append(names, "*."+parent)
+	}
+	for _, name := range names {
+		if r[name] == nil {
+			r[name] = map[string]struct{}{}
+		}
+		r[name][planned] = struct{}{}
+	}
 }
 
 // requiredName maps one discovered hostname to the SAN that must cover it.

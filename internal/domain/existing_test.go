@@ -121,6 +121,46 @@ func TestBuildPlanKeepsARoutedNameWhereItWas(t *testing.T) {
 	}
 }
 
+// Another zone can ask for another name for the same hostname. The old one is still good
+// for it, and the listener still uses that.
+func TestBuildPlanKeepsANameThatIsGoodForARoutedHostname(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		have domain.ExistingCertificate
+		in   domain.PlanInput
+		kept []string
+	}{
+		{"the hostname gets a zone of its own", served("wildcard-x-com", "*.a.x.com", "*.x.com"), domain.PlanInput{
+			Hosts: []string{"app.a.x.com", "shop.x.com"}, Zones: []string{"x.com", "shop.x.com"},
+		}, []string{"*.x.com"}},
+		{"no CA issues what the hostname needs now", served("wildcard-x-com", "*.a.x.com", "*.x.com"), domain.PlanInput{
+			Hosts: []string{"app.a.x.com", "pr--42.x.com"}, Zones: []string{"x.com", "pr--42.x.com"},
+		}, []string{"*.x.com"}},
+		{"the zone gets wider", served("wildcard-shop-x-com", "*.shop.x.com", "shop.x.com"), domain.PlanInput{
+			Hosts: []string{"www.shop.x.com", "shop.x.com"}, Zones: []string{"x.com"}, Grouping: domain.GroupingPerWildcard,
+		}, []string{"shop.x.com"}},
+		{"another hostname is no reason", served("wildcard-x-com", "*.a.x.com", "*.x.com"), domain.PlanInput{
+			Hosts: []string{"app.a.x.com", "www.shop.x.com", "x.com"}, Zones: []string{"x.com", "shop.x.com"},
+		}, nil},
+		{"neither is another wildcard", served("wildcard-x-com", "*.a.x.com", "*.x.com"), domain.PlanInput{
+			Hosts: []string{"app.a.x.com", "*.shop.x.com"}, Zones: []string{"x.com", "shop.x.com"},
+		}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.have.RenewalTime = now
+			tc.in.Existing, tc.in.DiscoveryComplete = []domain.ExistingCertificate{tc.have}, true
+			got := plan(t, tc.in).Certificates
+			i := slices.IndexFunc(got, func(cert domain.CertificateRequest) bool { return cert.Name == tc.have.Name })
+			if i < 0 || !slices.Equal(got[i].KeptNames, tc.kept) {
+				t.Errorf("certificates = %+v, want %s to keep %v", got, tc.have.Name, tc.kept)
+			}
+		})
+	}
+}
+
 // A name that moved to another certificate stays on the old one as well, and so does
 // one that a doubtful pass did not see. If the CA refuses it, it must not take all the
 // other names down with it.
@@ -295,6 +335,8 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 	asksForMore, hasMore := served("wildcard-a-x-com", "*.a.x.com"), served("wildcard-a-x-com", "*.a.x.com")
 	asksForMore.DNSNames = []string{"*.a.x.com", "*.b.x.com"}
 	hasMore.Issued = []string{"*.a.x.com", "*.b.x.com"}
+	refused := served("wildcard-pr--42-x-com", "*.pr--42.x.com")
+	refused.Issued = nil
 
 	tests := []struct {
 		name string
@@ -313,6 +355,26 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 			Hosts: []string{"app.a.x.com"}, Zones: []string{"a.x.com"},
 			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.a.x.com", "*.x.com")},
 		}, []domain.Orphan{{Name: "wildcard-x-com"}}},
+		{"its replacement has another name for the hostname, and does not exist yet", domain.PlanInput{
+			Hosts: []string{"shop.x.com"}, Zones: []string{"x.com", "shop.x.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com"}}},
+		{"its replacement has another name for the hostname, and is in Key Vault", domain.PlanInput{
+			Hosts: []string{"shop.x.com"}, Zones: []string{"x.com", "shop.x.com"},
+			Existing: []domain.ExistingCertificate{served("shop-x-com", "shop.x.com"), served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com", Removable: true}}},
+		{"two certificates replace it, and one does not exist yet", domain.PlanInput{
+			Hosts: []string{"app.x.com", "shop.x.com"}, Zones: []string{"x.com", "app.x.com", "shop.x.com"},
+			Existing: []domain.ExistingCertificate{served("shop-x-com", "shop.x.com"), served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com"}}},
+		{"no CA issues its replacement", domain.PlanInput{
+			Hosts: []string{"pr--42.x.com"}, Zones: []string{"x.com", "pr--42.x.com"},
+			Existing: []domain.ExistingCertificate{served("wildcard-x-com", "*.x.com")},
+		}, []domain.Orphan{{Name: "wildcard-x-com"}}},
+		{"no CA has ever issued it", domain.PlanInput{
+			Hosts: []string{"app.pr--42.x.com"}, Zones: []string{"x.com"},
+			Existing: []domain.ExistingCertificate{refused},
+		}, []domain.Orphan{{Name: "wildcard-pr--42-x-com", Removable: true}}},
 		{"its replacement is not in Key Vault yet", domain.PlanInput{
 			Hosts: []string{"app.x.com", "x.com"}, Zones: []string{"x.com"},
 			Existing: []domain.ExistingCertificate{served("x-com", "x.com"), notIssued},
