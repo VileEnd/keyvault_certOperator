@@ -44,9 +44,13 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 	refusedInOneZone.DNSNames = []string{"*.a.x.com", "*.new.b.x.com"}
 	widened := covering("zone:x.com", required(served("wildcard-b-x-com", "*.b.x.com")))
 	widened.DNSNames = []string{"*.b.x.com", "*.x.com"}
-	neverIssued := covering("zone:x.com", required(domain.ExistingCertificate{Name: "wildcard-x-com", DNSNames: []string{"*.x.com"}}))
+	neverIssued := covering("zone:x.com", domain.ExistingCertificate{Name: "wildcard-x-com", DNSNames: []string{"*.x.com"}})
+	implied := covering("zone:b.x.com", served("wildcard-b-x-com", "*.x.com"))
+	implying := covering("zone:x.com", served("wildcard-x-com", "*.x.com"))
 	replaced := covering("zone:x.com", left("wildcard-one-x-com", "*.x.com"))
 	replaced.NotAfter = now.AddDate(0, 0, 10)
+	expired := left("wildcard-b-x-com-1", "*.b.x.com")
+	expired.NotAfter = now.AddDate(0, 0, -1)
 	tests := []struct {
 		name     string
 		existing []domain.ExistingCertificate
@@ -164,13 +168,56 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 		{
 			// The certificate of the zone inside is the only one of the two that a listener can use.
 			name:     "one zone instead of two, while the CA refuses the certificate of the wider one",
-			existing: []domain.ExistingCertificate{covering("zone:b.x.com", required(served("wildcard-b-x-com", "*.b.x.com"))), neverIssued},
+			existing: []domain.ExistingCertificate{covering("zone:b.x.com", required(served("wildcard-b-x-com", "*.b.x.com"))), required(neverIssued)},
 			in:       domain.PlanInput{Zones: []string{"x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
 			want:     map[string]string{"zone:x.com": "wildcard-b-x-com"},
 			orphans:  []string{"wildcard-x-com"},
 		},
 		{
-			// The same with both zones. "*.x.com" waits now, so the first one has only the name of the
+			// A listener can use it only for the zone inside, and no other certificate is for that.
+			name:     "and the two zones again",
+			existing: []domain.ExistingCertificate{widened, neverIssued},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			// Here another one is for the zone inside. It is not on the last list, because the route
+			// was gone for a moment. The names have to stay.
+			name:     "two zones, after the only route of the inner one was gone for a moment",
+			existing: []domain.ExistingCertificate{widened, covering("zone:b.x.com", served("wildcard-b-x-com-1", "*.b.x.com"))},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-b-x-com", "zone:b.x.com": "wildcard-b-x-com-1"},
+		},
+		{
+			// 0.5.0 did not write on the Secret what it is for.
+			name:     "the same, after an older version has pruned the one for the zone inside",
+			existing: []domain.ExistingCertificate{widened, left("wildcard-b-x-com-1", "*.b.x.com")},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-b-x-com", "zone:b.x.com": "wildcard-b-x-com-1"},
+		},
+		{
+			// No listener can use that one any more, but the first one is in use.
+			name:     "the same after that one has expired",
+			existing: []domain.ExistingCertificate{widened, expired},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			name:     "the same, but the pruned one is not good for the hostname of the zone inside",
+			existing: []domain.ExistingCertificate{widened, left("wildcard-c-b-x-com", "*.c.b.x.com")},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			// It renews in any case. The first one would not, after "x.com" is taken away again.
+			name:     "the same, but a version before 0.4.0 made that one, and it is still there",
+			existing: []domain.ExistingCertificate{widened, served("wildcard-b-x-com-1", "*.b.x.com")},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+			orphans:  []string{"wildcard-b-x-com-1"},
+		},
+		{
+			// The CA refuses the names of both zones. "*.x.com" waits now, so the first one has only the name of the
 			// other zone. Nobody has changed anything, so the names have to stay.
 			name: "a zone inside of another one, while the CA refuses the certificates of both",
 			existing: []domain.ExistingCertificate{
@@ -239,6 +286,16 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			orphans:  []string{"wildcard-b-x-com"},
 		},
 		{
+			name: "a new zone, while the old one has two",
+			existing: []domain.ExistingCertificate{
+				covering("zone:x.com", required(served("wildcard-x-com", "*.x.com"))),
+				covering("zone:x.com", served("wildcard-a-x-com", "*.x.com")),
+			},
+			in:      domain.PlanInput{Zones: []string{"x.com", "y.com"}, Hosts: []string{"app.x.com", "app.y.com"}},
+			want:    map[string]string{"zone:x.com": "wildcard-x-com", "zone:y.com": "wildcard-y-com"},
+			orphans: []string{"wildcard-a-x-com"},
+		},
+		{
 			name:     "a new zone for the only hostname",
 			existing: []domain.ExistingCertificate{covering("zone:x.com", required(served("wildcard-b-x-com", "*.b.x.com")))},
 			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
@@ -255,13 +312,39 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			want: map[string]string{"zone:x.com": "wildcard-b-x-com", "zone:b.x.com": "wildcard-b-x-com-1"},
 		},
 		{
-			name: "only the wildcard of the other zone is on it, which is good for its own name",
+			name: "each of the two has only a name of the other zone",
 			existing: []domain.ExistingCertificate{
-				covering("zone:b.x.com", required(served("wildcard-b-x-com", "*.x.com"))),
-				covering("zone:x.com", required(served("wildcard-x-com", "*.x.com"))),
+				covering("zone:x.com", required(served("wildcard-b-x-com", "*.b.x.com"))),
+				covering("zone:b.x.com", required(served("wildcard-a-x-com", "*.a.x.com"))),
 			},
-			in:   domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "b.x.com"}},
-			want: map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+			in:   domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "app.b.x.com"}},
+			want: map[string]string{"zone:x.com": "wildcard-b-x-com", "zone:b.x.com": "wildcard-a-x-com"},
+		},
+		{
+			name:     "only the wildcard of the other zone is on it, which is good for its own name",
+			existing: []domain.ExistingCertificate{required(implied), required(implying)},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			name:     "the same, after its route was gone for a moment",
+			existing: []domain.ExistingCertificate{implied, required(implying)},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			name:     "the same, after the route of the other zone was gone for a moment",
+			existing: []domain.ExistingCertificate{required(implied), implying},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
+		},
+		{
+			// cert-manager can be told to delete the Secret with the Certificate. The new one has the
+			// name of the old one, so the listener goes on.
+			name:     "the same, after the other one was pruned and left no Secret",
+			existing: []domain.ExistingCertificate{required(implied)},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"app.x.com", "b.x.com"}},
+			want:     map[string]string{"zone:x.com": "wildcard-x-com", "zone:b.x.com": "wildcard-b-x-com"},
 		},
 		{
 			// Its zone is still there, and so may its other hostname be tomorrow.

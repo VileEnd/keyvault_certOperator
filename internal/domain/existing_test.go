@@ -53,13 +53,24 @@ func TestBuildPlanKeepsAServedNameUntilTheRenewal(t *testing.T) {
 			c.DNSNames, c.RenewalTime, c.IssuingSince = []string{"*.x.com"}, now, now
 		}, false, false},
 		{"when an issuance is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false, false},
+		{"when a stuck issuance has just gone on without a new name", func(c *domain.ExistingCertificate) {
+			c.IssuingSince, c.ReadySince = now.Add(-61*time.Minute), now.Add(-time.Minute)
+		}, false, true},
+		{"when it is stuck without the new name as well", func(c *domain.ExistingCertificate) {
+			c.IssuingSince, c.ReadySince = now.Add(-122*time.Minute), now.Add(-61*time.Minute)
+		}, false, false},
 		{"when an issuance failed", func(c *domain.ExistingCertificate) { c.Failed = true }, false, false},
+		{"when the next try is running", func(c *domain.ExistingCertificate) { c.Failed, c.IssuingSince = true, now }, false, true},
+		{"when cert-manager has not seen the last change yet", func(c *domain.ExistingCertificate) { c.Failed, c.Behind = true, true }, false, true},
+		{"when a renewal is about to begin without a new name", func(c *domain.ExistingCertificate) {
+			c.RenewalTime, c.ReadySince = now.AddDate(0, 0, -3), now
+		}, false, true},
 		{"when a new name is stuck and is gone as well", func(c *domain.ExistingCertificate) {
 			c.DNSNames, c.IssuingSince = []string{"*.a.x.com", "*.new.x.com", "*.x.com"}, now.Add(-61*time.Minute)
 		}, false, true},
-		{"when all of that happens at the renewal", func(c *domain.ExistingCertificate) {
+		{"when a new name was refused at the renewal and is gone as well", func(c *domain.ExistingCertificate) {
 			c.DNSNames, c.Failed, c.RenewalTime = []string{"*.a.x.com", "*.new.x.com", "*.x.com"}, true, now
-		}, false, false},
+		}, false, true},
 		{"when the renewal is not known", func(c *domain.ExistingCertificate) { c.RenewalTime = time.Time{} }, false, true},
 		{"when it never got into Key Vault", func(c *domain.ExistingCertificate) {
 			c.Issued, c.InSecret = []string{"*.x.com"}, []string{"*.a.x.com", "*.x.com"}
@@ -245,6 +256,7 @@ func TestBuildPlanTakesBackANameThatItsWildcardReplaces(t *testing.T) {
 			c.Failed, c.RenewalTime = true, now
 		}, true, inUse},
 		{"it is time for the renewal", func(c *domain.ExistingCertificate) { c.RenewalTime = now }, false, inUse[:1]},
+		{"the wildcard is not in Key Vault yet", func(c *domain.ExistingCertificate) { c.InSecret = asksFor }, false, inUse},
 		{"the wildcard is in use", func(c *domain.ExistingCertificate) { c.Issued, c.InSecret = asksFor, asksFor }, false, asksFor},
 		{"both are in use, and the renewal leaves the name out", func(c *domain.ExistingCertificate) {
 			c.Issued = []string{"*.shop.x.com", "*.x.com", "shop.x.com"}
@@ -269,20 +281,47 @@ func TestBuildPlanTakesBackANameThatItsWildcardReplaces(t *testing.T) {
 }
 
 // The listener needs that wildcard from now on. So it comes before any other new name if the
-// certificate is full.
+// certificate is full, also before one that is being ordered.
 func TestBuildPlanHasAPlaceForTheWildcardOfANameInUse(t *testing.T) {
 	t.Parallel()
-	inUse := append(wildcards(domain.MaxDNSNamesPerCertificate-1, "z.shop.x.com"), "z.shop.x.com")
-	got := plan(t, domain.PlanInput{
-		Hosts: append([]string{"app.new.x.com"}, inUse...), Zones: []string{"x.com"},
-		Existing: []domain.ExistingCertificate{served("wildcard-z-shop-x-com", inUse...)}, DiscoveryComplete: true,
-	})
-	cert := got.Certificates[0]
-	if names := cert.AllNames(); len(names) != domain.MaxDNSNamesPerCertificate || !slices.Contains(names, "*.shop.x.com") {
-		t.Errorf("%s asks for %d names, want %d with *.shop.x.com: %v", cert.Name, len(names), domain.MaxDNSNamesPerCertificate, names)
+	others := wildcards(domain.MaxDNSNamesPerCertificate-2, "z.shop.x.com")
+	healthy := served("wildcard-z-shop-x-com", append([]string{"*.old.x.com", "z.shop.x.com"}, others...)...)
+	ordering := func(names ...string) domain.ExistingCertificate {
+		have := healthy
+		have.DNSNames, have.IssuingSince = append(names, others...), now
+		return have
 	}
-	if want := []domain.SkippedHost{{Host: "*.new.x.com", Reason: domain.ReasonMaxDNSNames}}; !slices.Equal(got.Skipped, want) {
-		t.Errorf("skipped = %v, want %v", got.Skipped, want)
+	refused := ordering("*.new.x.com", "*.shop.x.com")
+	refused.Failed, refused.RenewalTime, refused.IssuingSince = true, now, time.Time{}
+	behind := ordering("*.new.x.com", "*.shop.x.com") // Key Vault has an older one.
+	behind.InSecret = append([]string{"*.old.x.com"}, others...)
+	tests := []struct {
+		name  string
+		have  domain.ExistingCertificate
+		host  string
+		waits string
+	}{
+		{"nothing is being ordered", healthy, "z.shop.x.com", "*.new.x.com"},
+		{"a new name is being ordered", ordering("*.new.x.com", "z.shop.x.com"), "z.shop.x.com", "*.new.x.com"},
+		{"it was left out, because its route was gone", ordering("*.new.x.com", "*.old.x.com"), "z.shop.x.com", "*.new.x.com"},
+		{"the CA refuses the new name", refused, "z.shop.x.com", "*.new.x.com"},
+		{"the newest certificate does not have it any more", behind, "z.shop.x.com", "*.new.x.com"},
+		{"its route is gone, and another hostname needs the wildcard", ordering("*.new.x.com", "*.old.x.com"), "y.shop.x.com", "*.shop.x.com"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := plan(t, domain.PlanInput{
+				Hosts: append([]string{"app.new.x.com", "app.old.x.com", tc.host}, others...), Zones: []string{"x.com"},
+				Existing: []domain.ExistingCertificate{tc.have}, DiscoveryComplete: true,
+			})
+			if names := got.Certificates[0].AllNames(); len(names) != domain.MaxDNSNamesPerCertificate {
+				t.Errorf("%s asks for %d names, want %d", got.Certificates[0].Name, len(names), domain.MaxDNSNamesPerCertificate)
+			}
+			if want := []domain.SkippedHost{{Host: tc.waits, Reason: domain.ReasonMaxDNSNames}}; !slices.Equal(got.Skipped, want) {
+				t.Errorf("skipped = %v, want %v", got.Skipped, want)
+			}
+		})
 	}
 }
 
@@ -446,26 +485,38 @@ func TestBuildPlanLeavesOutANewNameBeforeAKeptOne(t *testing.T) {
 		daysLeft int
 		asksFor  []string
 		tries    time.Duration // How long an issuance has been running.
+		ready    time.Duration // How long it has asked only for names that it has.
+		behind   bool
 		want     []string
 	}{
-		{16, all, 0, all},
-		{14, all, 0, inUse},
-		{8, inUse, 0, inUse},
-		{7, inUse, 0, planned},
+		{16, all, 0, 0, false, all},
+		{14, all, 0, 0, false, inUse},
+		{8, inUse, 0, 0, false, inUse},
+		{7, inUse, 0, 0, false, planned},
 		// An operator that knows this rule may take over so late. Then nobody has tried it
 		// without the new name yet.
-		{7, all, 0, inUse},
-		{7, all, time.Minute, inUse},
-		{7, inUse, time.Minute, inUse},
-		{7, inUse, 2 * time.Hour, planned},
+		{7, all, 0, 0, false, inUse},
+		{7, inUse, 0, 0, true, inUse},
+		{7, inUse, 0, time.Second, false, inUse},
+		{7, all, time.Minute, 0, false, inUse},
+		{7, inUse, time.Minute, 0, false, inUse},
+		{7, inUse, 2 * time.Hour, 0, false, planned},
+		// If the CA never answers, the try without the new name is part of the same issuance.
+		{7, all, 2 * time.Hour, 0, false, inUse},
+		{7, inUse, 2 * time.Hour, 0, true, inUse},
+		{7, inUse, 2 * time.Hour, time.Minute, false, inUse},
+		{7, inUse, 4 * time.Hour, 2 * time.Hour, false, planned},
 		// What was given up does not come back in the middle of the next try.
-		{7, planned, time.Minute, planned},
+		{7, planned, time.Minute, 0, false, planned},
 	} {
 		have := served("wildcard-x-com", inUse...)
-		have.DNSNames, have.RenewalFailed = tc.asksFor, true
+		have.DNSNames, have.RenewalFailed, have.Behind = tc.asksFor, true, tc.behind
 		have.RenewalTime, have.NotAfter = now.AddDate(0, 0, tc.daysLeft-30), now.AddDate(0, 0, tc.daysLeft)
 		if tc.tries > 0 {
 			have.IssuingSince = now.Add(-tc.tries)
+		}
+		if tc.ready > 0 {
+			have.ReadySince = now.Add(-tc.ready)
 		}
 		got := plan(t, domain.PlanInput{
 			Hosts: []string{"app.x.com", "app.b.x.com", "app.new.x.com"}, Zones: []string{"x.com", "b.x.com"},
@@ -554,6 +605,42 @@ func TestBuildPlanHasAPlaceForTheOldNameWhileTheNewOneWaits(t *testing.T) {
 	}
 }
 
+// "a.x.com" is in use, but the certificate asks for "*.x.com" in its place already. It must not
+// take the last place from "x.com", whose route may be gone only for a moment.
+func TestBuildPlanHasNoPlaceForANameThatItsWildcardReplaces(t *testing.T) {
+	t.Parallel()
+	others := wildcards(domain.MaxDNSNamesPerCertificate-2, "x.com")
+	have := covering("zone:x.com", served("a-x-com", append(slices.Clone(others), "a.x.com", "x.com")...))
+	have.DNSNames = append([]string{"*.x.com", "x.com"}, others...)
+	for _, zones := range [][]string{{"x.com"}, {"x.com", "a.x.com"}} {
+		got := plan(t, domain.PlanInput{
+			Hosts: append([]string{"a.x.com", "www.x.com", "app.new.x.com"}, others...), Zones: zones,
+			Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: true,
+		}).Certificates[0]
+		if names := got.AllNames(); got.Name != have.Name || len(names) != len(have.DNSNames) || !slices.Contains(names, "x.com") {
+			t.Errorf("zones %v: %s asks for %d names, want %d with x.com: %v", zones, got.Name, len(names), len(have.DNSNames), names)
+		}
+	}
+}
+
+// The same after the certificate with the wildcard was issued, but before Key Vault has it. The route
+// of "x.com" is gone for a moment, and that one still needs its place.
+func TestBuildPlanHasNoPlaceForANameThatItsWildcardHasReplaced(t *testing.T) {
+	t.Parallel()
+	others := wildcards(domain.MaxDNSNamesPerCertificate-2, "x.com")
+	have := covering("zone:x.com", served("a-x-com", append(slices.Clone(others), "a.x.com", "x.com")...))
+	have.DNSNames = append(slices.Clone(others), "*.x.com", "x.com")
+	have.InSecret = have.DNSNames
+	got := plan(t, domain.PlanInput{
+		Hosts: append([]string{"www.x.com", "app.new.x.com"}, others...), Zones: []string{"x.com"},
+		Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: true,
+	}).Certificates[0]
+	slices.Sort(have.DNSNames)
+	if names := got.AllNames(); !slices.Equal(names, have.DNSNames) {
+		t.Errorf("it asks for %v, want what it has", names)
+	}
+}
+
 // While an issuance keeps failing, a name leaves as soon as nothing routes it. The listener
 // still gets the certificate that has it, so it comes back with its route.
 func TestBuildPlanTakesBackANameWithItsRoute(t *testing.T) {
@@ -624,6 +711,38 @@ func wildcards(count int, zone string) []string {
 
 // A listener may use every name on a certificate that has 100 of them. So a new one has
 // to wait until there is a place for it, which can be at the next renewal.
+func TestBuildPlanKeepsWhatIsOnTheNewestCertificateFirst(t *testing.T) {
+	t.Parallel()
+	others := wildcards(domain.MaxDNSNamesPerCertificate-1, "x.com")
+	// Key Vault could not be reached, so it still has an older one. Since then, the route of
+	// "a.shop.x.com" was gone for a while, and just now that of one of the others.
+	behind := covering("zone:x.com", required(served("wildcard-x-com", "a.shop.x.com", "own.x.com")))
+	behind.InSecret = append([]string{"own.x.com"}, others...)
+	behind.DNSNames = append([]string{"*.shop.x.com", "own.x.com"}, others[1:]...)
+	tests := []struct {
+		name  string
+		hosts []string // Besides the 99.
+		last  string   // The one that gets the last place.
+	}{
+		{"both have a route", []string{"a.shop.x.com", "own.x.com"}, "own.x.com"},
+		{"only the other one has a route", []string{"a.shop.x.com"}, "*.shop.x.com"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := plan(t, domain.PlanInput{
+				Hosts: append(tc.hosts, others...), Zones: []string{"x.com", "own.x.com"}, DiscoveryComplete: true,
+				Existing: []domain.ExistingCertificate{behind, covering("zone:own.x.com", required(served("own-x-com", "own.x.com")))},
+			})
+			i := slices.IndexFunc(got.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == behind.Name })
+			names := slices.DeleteFunc(got.Certificates[i].AllNames(), func(name string) bool { return slices.Contains(others, name) })
+			if !slices.Equal(names, []string{tc.last}) {
+				t.Errorf("besides the others it asks for %v, want %s", names, tc.last)
+			}
+		})
+	}
+}
+
 func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 	t.Parallel()
 	names := wildcards(domain.MaxDNSNamesPerCertificate-1, "x.com")
@@ -631,6 +750,12 @@ func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 	good := covering("zone:x.com", required(served("wildcard-x-com", full...)))
 	renewing, expired := good, left("wildcard-x-com", full...)
 	renewing.RenewalTime, expired.NotAfter = now, now.AddDate(0, 0, -1)
+	replacing := good
+	replacing.DNSNames, replacing.Failed = append(slices.Clone(names), "*.new.x.com"), true
+	replacingTwo := replacing
+	replacingTwo.DNSNames = append(slices.Clone(names[1:]), "*.new.x.com", "*.x.com")
+	replaced := good
+	replaced.DNSNames, replaced.InSecret = replacing.DNSNames, replacing.DNSNames
 	waits := func(name string) []domain.SkippedHost {
 		return []domain.SkippedHost{{Host: name, Reason: domain.ReasonMaxDNSNames}}
 	}
@@ -654,6 +779,19 @@ func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
 			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
 		{"the zone's own wildcard is new", []domain.ExistingCertificate{good}, oneZone,
 			[]string{"*.old.x.com", "*.x.com"}, "*.old.x.com", waits("*.x.com")},
+		{"a route is back, and the new one has the place", []domain.ExistingCertificate{replacing}, oneZone,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"the same with a zone of its own", []domain.ExistingCertificate{replacing}, twoZones,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"the zone's own wildcard is new, while another new one is being ordered", []domain.ExistingCertificate{replacing}, oneZone,
+			[]string{"*.new.x.com", "*.x.com"}, "*.new.x.com", waits("*.x.com")},
+		{"a route is back, and two new ones have the places", []domain.ExistingCertificate{replacingTwo}, oneZone,
+			[]string{"*.new.x.com", "*.x.com"}, "*.x.com", waits("*.new.x.com")},
+		{"one is on another certificate, while a new one is being ordered",
+			[]domain.ExistingCertificate{replacing, covering("zone:a.x.com", required(served("wildcard-a-x-com", "*.a.x.com")))}, oneZone,
+			[]string{"*.new.x.com", "*.a.x.com"}, "*.new.x.com", waits("*.a.x.com")},
+		{"a route is back, but Key Vault gets the new one in a moment", []domain.ExistingCertificate{replaced}, oneZone,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.new.x.com", waits("*.old.x.com")},
 		{"it was pruned", []domain.ExistingCertificate{left("wildcard-x-com", full...)}, oneZone,
 			[]string{"*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
 		{"it was pruned and has expired", []domain.ExistingCertificate{expired}, oneZone,

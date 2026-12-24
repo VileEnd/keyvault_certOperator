@@ -23,7 +23,8 @@ between policies with the same `certificateNamespace`.
 - **A full certificate keeps the names that are in use.** A certificate holds 100 names. In
   a zone with more, a new hostname could push out one that a listener still uses. Now the
   new one waits in `status.skippedHosts`, until the certificate renews and one of its names
-  is no longer routed. If all stay in use, add a zone for the new hostname, such as
+  is no longer routed. If its route comes back before the CA has issued the new certificate,
+  it gets the place back. If all stay in use, add a zone for the new hostname, such as
   `new.x.com`, and it gets a certificate of its own. 0.4.0 fixed only a part of this.
 - **Policies no longer take each other's certificate names.** With zones like
   `foo.example.com` and `foo-example.com`, the second policy never got a certificate. With

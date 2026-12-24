@@ -66,32 +66,51 @@ func purposes(names, zones []string, grouping Grouping) []string {
 // can tell the purpose, because an older version made the certificate or because there is
 // no such zone any more, it continues one that shares a DNS name with it.
 //
-// One from the last list can have only names of other certificates on it, while its own
-// ones wait or are left out, see renewable and leaveOutImplied. It goes on with the purpose
-// that it had, unless another one has the names for it.
+// An existing one can have only names of other certificates in use, while its own ones wait or
+// are left out, see renewable and leaveOutImplied. It goes on with the purpose that it had if it
+// was on the last list, or if these names are good for its own ones. But if they are not, and no
+// other certificate exists for their purpose, it goes on with that. One that has expired and that
+// nothing renews does not count.
 //
 // A new one does not get a name that another policy uses for something else. If it is for
 // the same, that policy may have been deleted and created again as this one.
-func nameCertificates(certs []CertificateRequest, existing, others []ExistingCertificate, zones []string, grouping Grouping) {
+func (in PlanInput) nameCertificates(certs []CertificateRequest, zones []string, grouping Grouping) {
 	type match struct {
 		cert int
 		name string
 		rank []int64 // The lowest one wins.
 	}
 	var matches []match
-	planned, onList := map[string]bool{}, map[string]bool{}
+	planned, exists, onList := map[string][]string{}, map[string]bool{}, map[string]bool{}
 	for _, cert := range certs {
-		planned[cert.Covers] = true
+		planned[cert.Covers] = cert.DNSNames
 	}
-	for _, have := range existing {
+	// serves reports whether a listener can use it for every name that is planned for this purpose.
+	serves := func(have ExistingCertificate, what string) bool {
+		inUse := have.inUse()
+		return !slices.ContainsFunc(planned[what], func(name string) bool { return !GoodFor(inUse, name) })
+	}
+	for _, have := range in.Existing {
+		// One that was pruned before 0.5.1 does not say what it is for, but its names do. It counts if
+		// a listener can use it for all of that. One from before 0.4.0 that is still there does not say
+		// it either, but cert-manager renews that in any case.
+		what := purposeOf(have, zones, grouping)
+		if !have.over(in.Now) && (have.Covers != "" || have.Gone && serves(have, what)) {
+			exists[cmp.Or(have.Covers, what)] = true
+		}
 		if have.Required {
 			onList[have.Covers] = true
 		}
 	}
-	for _, have := range existing {
+	for _, have := range in.Existing {
 		what := purposeOf(have, zones, grouping)
 		used := samePurpose(have.inUse(), zones, grouping)
 		asksFor := purposes(have.names(), zones, grouping)
+		good := serves(have, have.Covers)
+		goesOnAs := have.Covers
+		if !good && planned[used] != nil && !exists[used] {
+			goesOnAs = used
+		}
 		lastUse := int64(0)
 		if have.Gone && what != "" {
 			// What is in use gets renewed, so it expires last, unless a retained one was
@@ -100,23 +119,24 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 		}
 		for i, cert := range certs {
 			known := cert.Covers == what || cert.Covers == used
-			byNames := known || canContinue(cert, have, what, zones)
+			byNames := known || have.Covers == cert.Covers && good || canContinue(cert, have, what, zones)
 			wasFor := have.Required && have.Covers == cert.Covers
 			if !byNames && !wasFor {
 				continue
 			}
 			asksForAnother := slices.ContainsFunc(asksFor, func(other string) bool {
-				return other != cert.Covers && planned[other]
+				return other != cert.Covers && planned[other] != nil
 			})
 			// Each of the two has its own certificate, so they do not swap.
-			hasAnother := have.Covers != cert.Covers && planned[have.Covers] && onList[cert.Covers]
+			hasAnother := have.Covers != cert.Covers && planned[have.Covers] != nil && onList[cert.Covers]
 			matches = append(matches, match{cert: i, name: have.Name, rank: []int64{
 				// The last list comes first, because people were told to use what is on it. An
 				// older version may have given another one the name since this was written down.
 				unless(have.Required),
+				unless(!hasAnother),
 				unless(byNames),
-				unless(len(have.inUse()) > 0 && !hasAnother), // No listener uses one that was never issued.
-				unless(have.Covers == cert.Covers),
+				unless(len(have.inUse()) > 0), // No listener uses one that was never issued.
+				unless(goesOnAs == cert.Covers),
 				int64(standing(have)),
 				unless(known), // To know the purpose is better than to guess it.
 				-lastUse,
@@ -141,11 +161,11 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 		}
 	}
 
-	for _, have := range existing {
+	for _, have := range in.Existing {
 		taken[have.Name] = true
 	}
 	takenByOthers := func(cert CertificateRequest) bool {
-		return slices.ContainsFunc(others, func(have ExistingCertificate) bool {
+		return slices.ContainsFunc(in.Others, func(have ExistingCertificate) bool {
 			return have.Name == cert.Name &&
 				(!canContinue(cert, have, purposeOf(have, zones, grouping), zones) ||
 					shared(cert, have) == 0 && namedDifferently(cert, have))

@@ -235,6 +235,10 @@ func TestCertificateWriterExisting(t *testing.T) {
 			Status:     v1alpha1.KeyVaultCertificateSyncStatus{DNSNames: []string{"*.x.com"}},
 		}
 	}
+	generation := func(cert *cmapi.Certificate, now int64) *cmapi.Certificate {
+		cert.Generation = now
+		return cert
+	}
 	expires := func(sync *v1alpha1.KeyVaultCertificateSync) *v1alpha1.KeyVaultCertificateSync {
 		sync.Status.NotAfter = &expiry
 		return sync
@@ -266,6 +270,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 		certificate("issuing", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{
 			condition(cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue),
 		}}),
+		generation(certificate("new-names-not-seen", cmapi.CertificateStatus{
+			RenewalTime: &renewal, NotAfter: &expiry, Conditions: ready,
+		}), 2),
 		certificate("new-names-refused", cmapi.CertificateStatus{
 			RenewalTime: &renewal, NotAfter: &expiry, LastFailureTime: &since, Conditions: notReady,
 		}),
@@ -297,13 +304,20 @@ func TestCertificateWriterExisting(t *testing.T) {
 		{Name: "annotated", Covers: "zone:x.com", Created: created.Time, DNSNames: names, Issued: []string{"*.x.com"}},
 		{Name: "annotated-sync", Covers: "name:x.com", DNSNames: names, Issued: []string{"*.x.com"}},
 		{Name: "annotated-sync-only", Covers: "name:x.com", Created: created.Add(time.Minute), Issued: []string{"*.x.com"}},
-		{Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{
+			Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time,
+			ReadySince: since.Time,
+		},
 		{Name: "issuing", DNSNames: names, IssuingSince: since.Time},
+		{Name: "new-names-not-seen", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, ReadySince: since.Time, Behind: true},
 		{Name: "new-names-refused", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, Failed: true, RenewalFailed: true},
 		{Name: "only-a-sync", Issued: []string{"*.x.com"}},
-		{Name: "refused-long-ago", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{Name: "refused-long-ago", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, ReadySince: since.Time},
 		{Name: "refused-long-ago-and-new-names", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
-		{Name: "renewal-refused", DNSNames: names, RenewalTime: before.Time, NotAfter: expiry.Time, RenewalFailed: true},
+		{
+			Name: "renewal-refused", DNSNames: names, RenewalTime: before.Time, NotAfter: expiry.Time, RenewalFailed: true,
+			ReadySince: since.Time,
+		},
 		{Name: "renewal-refused-until-it-expired", DNSNames: names, RenewalTime: before.Time, NotAfter: since.Time, Failed: true, RenewalFailed: true},
 		{
 			Name: "secret-gone", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: since.Time, NotAfter: expiry.Time,
@@ -312,7 +326,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 	}
 	for i := range got {
 		// The fake client hands times back in the local zone.
-		for _, at := range []*time.Time{&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince, &got[i].Created} {
+		for _, at := range []*time.Time{
+			&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince, &got[i].ReadySince, &got[i].Created,
+		} {
 			*at = at.UTC()
 		}
 	}

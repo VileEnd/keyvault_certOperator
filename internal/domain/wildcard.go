@@ -317,7 +317,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
+	in.nameCertificates(certs, zones, grouping)
 
 	certs, overflow := in.applyLimit(certs, existing)
 	for _, cert := range overflow {
@@ -361,7 +361,9 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			})
 			cert.DNSNames = append(cert.DNSNames, instead...)
 			slices.Sort(cert.DNSNames)
-			first := slices.Concat(have.names(), instead, cert.leaveOutImplied(have.inUse()))
+			// After what the listeners need comes what is being ordered, because for another new name
+			// the order would start again.
+			first := [][]string{have.latest(), cert.leaveOutImplied(have.inUse()), have.names()}
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
 			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
 		}
@@ -384,18 +386,23 @@ func BuildPlan(in PlanInput) (Plan, error) {
 // capDNSNames returns those of one zone's names that get one of the places, if there are
 // more names than that. Both lists are sorted.
 //
-// The names in first come first. Then come the zone's own wildcard and apex, then names
-// an existing certificate already carries, the one most likely in use before the others,
-// then the rest in sort order. The cap applies to the zone as a whole under either
-// grouping: it is what bounds how much issuance one zone can be made to ask for.
-func capDNSNames(zone string, names []string, places int, first []string, existing map[string]int) []string {
+// The names in the lists in first come first, one list after the other. In each of them, and
+// among the rest, the zone's own wildcard and apex come first, then names an existing
+// certificate already carries, the one most likely in use before the others, then the others
+// in sort order. The cap applies to the zone as a whole under either grouping: it is what
+// bounds how much issuance one zone can be made to ask for.
+func capDNSNames(zone string, names []string, places int, first [][]string, existing map[string]int) []string {
 	if len(names) <= places {
 		return names
 	}
-	rank := func(name string) int {
-		if slices.Contains(first, name) {
-			return -2
+	list := func(name string) int {
+		i := slices.IndexFunc(first, func(names []string) bool { return slices.Contains(names, name) })
+		if i < 0 {
+			return len(first)
 		}
+		return i
+	}
+	rank := func(name string) int {
 		if name == "*."+zone || name == zone {
 			return -1
 		}
@@ -405,7 +412,9 @@ func capDNSNames(zone string, names []string, places int, first []string, existi
 		return standing(ExistingCertificate{})
 	}
 	names = slices.Clone(names)
-	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+	slices.SortStableFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(list(a), list(b)), cmp.Compare(rank(a), rank(b)))
+	})
 	names = names[:places]
 	slices.Sort(names)
 	return names

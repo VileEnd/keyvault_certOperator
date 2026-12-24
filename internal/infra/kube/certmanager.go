@@ -83,6 +83,9 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
 		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
+		have.ReadySince = since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue)
+		ready := condition(cert, cmapi.CertificateConditionReady)
+		have.Behind = ready != nil && ready.ObservedGeneration != cert.Generation
 
 		// Without the Secret, cert-manager does not know these two times. The certificate
 		// is due then, and the one in Key Vault expires when it always did.
@@ -99,7 +102,7 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.RenewalFailed = cert.Status.LastFailureTime != nil && !cert.Status.LastFailureTime.Time.Before(due)
 		// After a failed renewal the certificate is still Ready, because the one
 		// it has is good. It is not when its names changed.
-		have.Failed = have.RenewalFailed && since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue).IsZero()
+		have.Failed = have.RenewalFailed && have.ReadySince.IsZero()
 		found[cert.Name] = have
 	}
 

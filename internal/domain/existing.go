@@ -35,6 +35,11 @@ type ExistingCertificate struct {
 	RenewalTime time.Time
 	// IssuingSince is when the running issuance began. Zero means none is running.
 	IssuingSince time.Time
+	// ReadySince is since when the certificate has all that it asks for. Zero means that it
+	// has not.
+	ReadySince time.Time
+	// Behind means that cert-manager has not looked at the last change of the Certificate yet.
+	Behind bool
 	// NotAfter is when the certificate expires. Zero means that it is not known.
 	NotAfter time.Time
 	// Failed means that the last issuance failed and that the certificate asks
@@ -60,6 +65,15 @@ func (c ExistingCertificate) inUse() []string {
 		return normalized(c.InSecret)
 	}
 	return normalized(c.Issued)
+}
+
+// latest returns the DNS names on the newest certificate, which Key Vault has or gets in a
+// moment.
+func (c ExistingCertificate) latest() []string {
+	if len(c.InSecret) == 0 {
+		return normalized(c.Issued)
+	}
+	return normalized(c.InSecret)
 }
 
 // over reports whether no listener can use the certificate any more: nothing renews it, and
@@ -89,27 +103,32 @@ const nameChangeWindow = time.Hour
 // nothing routes any more. A changed list is issued again at once, so that waits
 // for the next renewal. It does not wait when an issuance failed or is stuck,
 // because the name may be the reason. But if a name that never got issued leaves now,
-// that is more likely to be it.
+// that is more likely to be it, and the others get one more try.
 func (c ExistingCertificate) mayLoseNames(planned []string, now time.Time) bool {
 	inUse := c.inUse()
 	newOneLeaves := slices.ContainsFunc(c.names(), func(name string) bool {
 		return !slices.Contains(inUse, name) && !slices.Contains(planned, name)
 	})
 	switch {
-	case c.Failed && !newOneLeaves:
-		return true
-	case !c.IssuingSince.IsZero():
-		return c.stuck(now) && !newOneLeaves
-	case c.RenewalTime.IsZero():
+	case c.trying(now):
 		return false
+	case c.Failed || c.stuck(now):
+		return !newOneLeaves
 	default:
-		return now.Add(nameChangeWindow).After(c.RenewalTime)
+		return !c.RenewalTime.IsZero() && now.Add(nameChangeWindow).After(c.RenewalTime)
 	}
 }
 
 // stuck reports whether an issuance has been running for too long.
 func (c ExistingCertificate) stuck(now time.Time) bool {
 	return !c.IssuingSince.IsZero() && now.Sub(c.IssuingSince) > nameChangeWindow
+}
+
+// trying reports whether an issuance is running that is not stuck, or may begin in a moment. If
+// the names change while one is running, it goes on with the new ones, and IssuingSince stays as it
+// was. But once they are what the certificate has, that is ready, so the time counts from then on.
+func (c ExistingCertificate) trying(now time.Time) bool {
+	return c.Behind || now.Sub(c.ReadySince) <= nameChangeWindow || !c.IssuingSince.IsZero() && !c.stuck(now)
 }
 
 // runsOut reports whether the certificate cannot be renewed, and this many quarters of
@@ -163,51 +182,56 @@ func (c ExistingCertificate) split(names []string) (used, fresh []string) {
 //
 // All of that ends when the certificate runs out, because one of these names may be
 // the reason. Without a renewal, the listener loses every name. While new names wait,
-// one of them is more likely, see renewable. So these get some more time. They always get
-// a try without the new ones, also if the operator learns only now that time runs out.
+// one of them is more likely, see renewable. So these get some more time, and first a try
+// without the new ones, also if the operator learns only now that time runs out.
 func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames, waiting []string) []string {
-	inUse, asksFor, inSecret := have.inUse(), have.names(), normalized(have.InSecret)
+	inUse, asksFor, latest := have.inUse(), have.names(), have.latest()
 	givenUp := have.runsOut(in.Now, 3) || len(waiting) == 0 && have.runsOut(in.Now, 2)
 	if used, fresh := have.split(asksFor); len(used) > 0 && len(fresh) > 0 {
 		givenUp = false
 	}
-	trying := !have.IssuingSince.IsZero() && !have.stuck(in.Now)
 	mayLose := in.DiscoveryComplete && have.mayLoseNames(slices.Concat(cert.DNSNames, waiting), in.Now)
 
-	var kept, unrouted []string
+	var kept, older, unrouted []string
 	for _, name := range inUse {
-		if slices.Contains(cert.DNSNames, name) {
+		// Its wildcard can replace it. Until that is in use, the name keeps a place for it, see
+		// leaveOutImplied. But one that is on the newest certificate has its own place.
+		wildcard := wildcardFor(name)
+		notYet := !slices.Contains(inUse, wildcard)
+		replaced := notYet && slices.Contains(cert.DNSNames, wildcard) && slices.Contains(latest, wildcard)
+		if replaced || slices.Contains(cert.DNSNames, name) {
 			continue
 		}
-		if givenUp && (!trying || !slices.Contains(asksFor, name)) {
+		if givenUp && (!have.trying(in.Now) || !slices.Contains(asksFor, name)) {
 			continue
 		}
 		if _, allowed := longestMatchingZone(name, zones); !allowed {
 			continue
 		}
-		// If it was left out for its wildcard, it can come back until that is in use.
-		wildcard := wildcardFor(name)
-		asked := slices.Contains(asksFor, name) ||
-			slices.Contains(asksFor, wildcard) && !slices.Contains(inUse, wildcard)
-		if routed.need(name, cert.DNSNames) {
+		asked := slices.Contains(asksFor, name) || notYet && slices.Contains(asksFor, wildcard)
+		if routed.need(name, cert.DNSNames) || notYet && routed.anyOf(name, []string{wildcard}) {
 			// Its route may have been gone for a moment. If the certificate has been renewed
 			// without it since then, it is too late.
-			renewed := len(inSecret) > 0 && !slices.Contains(inSecret, name)
-			if asked || !renewed {
+			if slices.Contains(latest, name) {
 				kept = append(kept, name)
+			} else if asked {
+				older = append(older, name)
 			}
 		} else if asked && !mayLose {
 			unrouted = append(unrouted, name)
 		}
 	}
 
-	// When there is not enough room, the routed ones matter more. A new name has to wait
-	// until one of them leaves, unless nobody can use the certificate any more.
-	first := shared(cert, have)
-	if have.over(in.Now) {
-		first = len(cert.DNSNames)
+	// When there is not enough room, a new name has to wait until one of them leaves, unless
+	// nobody can use the certificate any more. Of these, the routed ones matter more, and most
+	// of all those on the newest certificate, because Key Vault gets that in a moment.
+	first := 0
+	for _, name := range cert.DNSNames {
+		if slices.Contains(latest, name) || have.over(in.Now) {
+			first++
+		}
 	}
-	kept = append(kept, unrouted...)
+	kept = slices.Concat(kept, older, unrouted)
 	kept = kept[:min(len(kept), max(0, MaxDNSNamesPerCertificate-first))]
 	slices.Sort(kept)
 	return kept
