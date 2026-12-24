@@ -418,6 +418,9 @@ func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	if len(state.DiscoveredHosts) == 0 && missesNames(state) {
 		return "the discovery pass found no hostnames at all, which cannot be told apart from a misconfiguration"
 	}
+	if len(state.TooLarge) > 0 {
+		return fmt.Sprintf("%s has too many hostnames, so the discovered set is incomplete until it is split up", state.TooLarge[0])
+	}
 	return r.missingSource(policy)
 }
 

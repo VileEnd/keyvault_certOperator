@@ -93,7 +93,7 @@ func TestHostSourceCollectsRuleAndTLSHosts(t *testing.T) {
 		Build()
 
 	source := &kube.HostSource{Reader: c, IncludeIngress: true}
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestHostSourceCollectsHTTPRouteHostnames(t *testing.T) {
 		).Build()
 
 	source := &kube.HostSource{Reader: c, IncludeIngress: true, IncludeHTTPRoutes: true}
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestHostSourceRespectsTheDiscoveryToggles(t *testing.T) {
 				IncludeGateways:   tc.gateways,
 			}
 
-			got, err := source.Hosts(t.Context())
+			got, _, err := source.Hosts(t.Context())
 			if err != nil {
 				t.Fatalf("Hosts: %v", err)
 			}
@@ -207,7 +207,7 @@ func TestHostSourceHonoursTheNamespaceSelector(t *testing.T) {
 		IncludeGateways:   true,
 		NamespaceSelector: selector,
 	}
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestHostSourceReportsWhatItCannotList(t *testing.T) {
 			Reader: c, IncludeIngress: true, IncludeHTTPRoutes: true, IncludeGateways: true,
 			NamespaceSelector: labels.SelectorFromSet(labels.Set{"tier": "public"}),
 		}
-		if got, err := source.Hosts(t.Context()); !errors.Is(err, forbidden) {
+		if got, _, err := source.Hosts(t.Context()); !errors.Is(err, forbidden) {
 			t.Errorf("%T: Hosts() = %v, %v; want the error", refused, got, err)
 		}
 	}
@@ -254,7 +254,7 @@ func TestHostSourceIgnoresEmptyHosts(t *testing.T) {
 		Build()
 
 	source := &kube.HostSource{Reader: c, IncludeIngress: true}
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestHostSourceCollectsListenerHostnamesForRoutesThatInheritThem(t *testing.
 	c := fake.NewClientBuilder().WithScheme(routingScheme(t)).WithObjects(objects...).Build()
 
 	routesOnly := &kube.HostSource{Reader: c, IncludeHTTPRoutes: true}
-	got, err := routesOnly.Hosts(t.Context())
+	got, _, err := routesOnly.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestHostSourceCollectsListenerHostnamesForRoutesThatInheritThem(t *testing.
 	}
 
 	withGateways := &kube.HostSource{Reader: c, IncludeHTTPRoutes: true, IncludeGateways: true}
-	got, err = withGateways.Hosts(t.Context())
+	got, _, err = withGateways.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestHostSourceMergesListenerAndRouteHostnames(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(routingScheme(t)).WithObjects(objects...).Build()
 	source := &kube.HostSource{Reader: c, IncludeHTTPRoutes: true, IncludeGateways: true}
 
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestHostSourceIgnoresListenersWithoutAHostname(t *testing.T) {
 		WithObjects(gatewayWith("envoy-gateway-system", "eg", "", "*.x.com")).Build()
 	source := &kube.HostSource{Reader: c, IncludeGateways: true}
 
-	got, err := source.Hosts(t.Context())
+	got, _, err := source.Hosts(t.Context())
 	if err != nil {
 		t.Fatalf("Hosts: %v", err)
 	}

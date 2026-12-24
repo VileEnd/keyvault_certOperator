@@ -13,11 +13,14 @@ import (
 )
 
 type fakeHosts struct {
-	hosts []string
-	err   error
+	hosts    []string
+	tooLarge []string
+	err      error
 }
 
-func (f *fakeHosts) Hosts(context.Context) ([]string, error) { return f.hosts, f.err }
+func (f *fakeHosts) Hosts(context.Context) (hosts, tooLarge []string, err error) {
+	return f.hosts, f.tooLarge, f.err
+}
 
 // fakeInventory holds certificates by "namespace/policy".
 type fakeInventory map[string][]domain.ExistingCertificate
@@ -90,21 +93,23 @@ func TestPlanKeepsNamesUntilTheRenewal(t *testing.T) {
 		name          string
 		hosts         []string
 		sourceMissing bool
+		tooLarge      []string
 		renewal       time.Duration
 		policy        string
 		kept          bool
 	}{
-		{"long before the renewal", []string{"app.x.com"}, false, 48 * time.Hour, "public", true},
-		{"at the renewal", []string{"app.x.com"}, false, 0, "public", false},
-		{"at the renewal, but a source is missing", []string{"app.x.com"}, true, 0, "public", true},
-		{"at the renewal, but no hostname was found", nil, false, 0, "public", true},
-		{"on another policy's certificate", []string{"app.x.com"}, false, 48 * time.Hour, "other", false},
+		{"long before the renewal", []string{"app.x.com"}, false, nil, 48 * time.Hour, "public", true},
+		{"at the renewal", []string{"app.x.com"}, false, nil, 0, "public", false},
+		{"at the renewal, but a source is missing", []string{"app.x.com"}, true, nil, 0, "public", true},
+		{"at the renewal, but a route is too large", []string{"app.x.com"}, false, []string{"Ingress a/b"}, 0, "public", true},
+		{"at the renewal, but no hostname was found", nil, false, nil, 0, "public", true},
+		{"on another policy's certificate", []string{"app.x.com"}, false, nil, 48 * time.Hour, "other", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			names := []string{"*.gone.x.com", "*.x.com"}
-			planner := app.NewPlanner(&fakeHosts{hosts: tc.hosts}, fakeInventory{"certs/public": {{
+			planner := app.NewPlanner(&fakeHosts{hosts: tc.hosts, tooLarge: tc.tooLarge}, fakeInventory{"certs/public": {{
 				Name: "wildcard-x-com", DNSNames: names, Issued: names, RenewalTime: planTime.Add(tc.renewal),
 			}}}, fixedClock{planTime})
 
