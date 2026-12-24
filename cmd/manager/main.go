@@ -11,8 +11,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,6 +119,9 @@ func run() error {
 		return err
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(logOptions)))
+	if limit := memoryLimit(os.DirFS("/sys/fs/cgroup")); limit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(limit)
+	}
 	ctx, stop := context.WithCancel(ctrl.SetupSignalHandler())
 	defer stop()
 
@@ -148,9 +153,28 @@ func parseFlags(flags *flag.FlagSet, args []string) (*zap.Options, error) {
 	return &options, nil
 }
 
+// memoryLimit returns 90% of what the container may use, or 0 if it has no limit. Close to that,
+// Go clears up more often. Without it, Go lets garbage grow to the size of what is in use, and
+// the kernel stops the operator although half of the memory is free.
+func memoryLimit(cgroup fs.FS) int64 {
+	for _, file := range []string{"memory.max", "memory/memory.limit_in_bytes"} { // version 2 and 1
+		content, err := fs.ReadFile(cgroup, file)
+		if err != nil {
+			continue
+		}
+		// Without a limit, version 2 says "max" and version 1 a number that no machine has.
+		if limit, err := strconv.ParseInt(strings.TrimSpace(string(content)), 10, 64); err == nil && limit < 1<<50 {
+			return limit / 10 * 9
+		}
+	}
+	return 0
+}
+
 // newManager puts the operator together. restart ends the process, which the
 // Deployment then starts again.
 func newManager(cfg *rest.Config, managerOpts ctrl.Options, opts options, restart func()) (ctrl.Manager, error) {
+	cfg = rest.CopyConfig(cfg)
+	cfg.Wrap(kube.LimitPages)
 	mgr, err := ctrl.NewManager(cfg, managerOpts)
 	if err != nil {
 		return nil, fmt.Errorf("creating the manager: %w", err)
@@ -357,16 +381,19 @@ func managerOptions(opts options) ctrl.Options {
 // watch, not a filter applied afterwards, so the operator never receives -- let
 // alone caches -- the private keys of Secrets that are none of its business. The
 // same selector is mirrored in the controller's watch predicate.
+//
+// Of the other kinds it keeps only what it reads, see [kube.Trim].
 func cacheOptions(opts options) cache.Options {
 	return cache.Options{
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {
 				Label:      controller.ManagedSecretSelector(),
-				Transform:  cache.TransformStripManagedFields(),
+				Transform:  kube.Trim,
 				Namespaces: onlyIn(splitNamespaces(opts.secretNamespaces)),
 			},
 		},
-		DefaultTransform:  cache.TransformStripManagedFields(),
+		DefaultTransform:  kube.Trim,
+		NewInformer:       kube.NewInformer,
 		DefaultNamespaces: onlyIn(splitNamespaces(opts.watchNamespaces)),
 	}
 }

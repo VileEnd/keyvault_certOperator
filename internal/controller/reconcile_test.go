@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -857,6 +858,41 @@ func TestAPrunedCertificateKeepsItsName(t *testing.T) {
 	c.route(t, bystander, "app.b.foo-example.com", "app.a.foo.example.com", "app.b.foo.example.com")
 	if got, want := c.asksFor(t, name), []string{"*.a.foo.example.com", "*.b.foo.example.com"}; !slices.Equal(got, want) {
 		t.Errorf("%s asks for %v, want %v", name, got, want)
+	}
+}
+
+// The cache leaves out some hostnames of an Ingress with very many. They are still routed, so
+// their certificates stay, whatever the policy says about orphans.
+func TestALargeIngressPrunesNothing(t *testing.T) {
+	t.Parallel()
+	policy := testPolicy("a.com", "b.com")
+	policy.Spec.OrphanPolicy = v1alpha1.OrphanPrune
+	c := newCluster(t, interceptor.Funcs{}, policy, routes())
+	c.route(t, "www.a.com", "www.b.com")
+	c.issue(t)
+
+	large := routes("www.b.com")
+	for i := range 10_001 {
+		large.Spec.Rules = append(large.Spec.Rules, networkingv1.IngressRule{Host: fmt.Sprintf("h%05d.a.com", i)})
+	}
+	trimmed, err := kube.Trim(large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := trimmed.(*networkingv1.Ingress)
+	if err := errors.Join(c.Delete(t.Context(), routes()), c.Create(t.Context(), cached)); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := c.pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if certificate, sync := c.exists(t, "wildcard-b-com"); !certificate || !sync {
+		t.Errorf("Certificate %v, sync %v; want both", certificate, sync)
+	}
+	discovered := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDiscovered)
+	if discovered.Status != metav1.ConditionFalse || !strings.Contains(discovered.Message, "Ingress "+large.Namespace+"/"+large.Name) {
+		t.Errorf("Discovered = %+v", discovered)
 	}
 }
 

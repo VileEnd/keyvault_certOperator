@@ -64,6 +64,10 @@ func (s *SecretSource) Load(ctx context.Context, ref app.SecretRef) (*domain.Bun
 	if !ok || len(keyPEM) == 0 {
 		return nil, fmt.Errorf("%w: secret %s has no %s", domain.ErrInvalidSource, ref, corev1.TLSPrivateKeyKey)
 	}
+	if len(certPEM) > maxPEM || len(keyPEM) > maxPEM {
+		return nil, fmt.Errorf("%w: secret %s has more than %d KiB in %s or %s, which no certificate needs",
+			domain.ErrInvalidSource, ref, maxPEM>>10, corev1.TLSCertKey, corev1.TLSPrivateKeyKey)
+	}
 
 	bundle, err := domain.ParseBundle(certPEM, keyPEM)
 	if err != nil {

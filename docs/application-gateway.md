@@ -177,8 +177,9 @@ Wire up all three:
 # each one about every hour, so a shorter limit fires on a healthy system.
 (time() - certsync_last_success_timestamp_seconds) > 10800
 
-# Hostnames that a policy has skipped although they are in one of its zones
-certsync_hosts_uncovered > 0
+# Hostnames that a policy has skipped although they are in one of its zones. With the reason
+# "ordering", they only wait until the CA has issued the certificate.
+certsync_hosts_uncovered{reason!="ordering"} > 0
 ```
 
 Error codes worth recognising: `ApplicationGatewayKeyVaultSecretException`,

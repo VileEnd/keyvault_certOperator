@@ -146,7 +146,8 @@ type Encoder interface {
 
 // HostSource enumerates the hostnames routed by the cluster.
 type HostSource interface {
-	Hosts(ctx context.Context) ([]string, error)
+	// Hosts returns them sorted. tooLarge are the routes with so many that some are left out.
+	Hosts(ctx context.Context) (hosts, tooLarge []string, err error)
 }
 
 // CertificateInventory knows the certificates that exist already.

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,11 +18,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/VileEnd/keyvault_certOperator/api/v1alpha1"
 	"github.com/VileEnd/keyvault_certOperator/internal/app"
@@ -397,7 +403,10 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	// nothing at all, on every pass, until the plan shrinks. Verified against a
 	// real API server -- 101 listeners and 101 SANs are both refused.
 	const zones = 60
-	state := app.DesiredState{DiscoveredHosts: make([]string, 500), Skipped: make([]domain.SkippedHost, 80)}
+	state := app.DesiredState{
+		DiscoveredHosts: make([]string, 500), Skipped: make([]domain.SkippedHost, 80),
+		SkipCounts: domain.SkipCounts{domain.ReasonMalformed: 5000},
+	}
 	for i := range zones {
 		// Six SANs is two listeners each, so this alone is past the 100 the
 		// field allows -- and past what one gateway can serve.
@@ -445,8 +454,8 @@ func TestRecordPlanStaysWithinWhatTheCRDAccepts(t *testing.T) {
 	if got, want := policy.Status.RequiredCertificateCount, int32(zones); got != want {
 		t.Errorf("requiredCertificateCount = %d, want %d", got, want)
 	}
-	if got := len(policy.Status.SkippedHosts); got > maxReportedSkippedHosts || policy.Status.SkippedHostCount != 80 {
-		t.Errorf("reported %d skipped hosts of %d, want at most %d of 80", got, policy.Status.SkippedHostCount, maxReportedSkippedHosts)
+	if got := len(policy.Status.SkippedHosts); got > maxReportedSkippedHosts || policy.Status.SkippedHostCount != 5000 {
+		t.Errorf("reported %d skipped hosts of %d, want at most %d of 5000", got, policy.Status.SkippedHostCount, maxReportedSkippedHosts)
 	}
 }
 
@@ -529,6 +538,40 @@ func TestAnObjectThatIsGoneLeavesNoMetrics(t *testing.T) {
 	} {
 		if got := testutil.CollectAndCount(collector); got != want {
 			t.Errorf("%d series left, want %d: %v", got, want, collector)
+		}
+	}
+}
+
+// delayed is a queue that says what waits in it, and for how long.
+type delayed struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	waiting map[string]time.Duration
+}
+
+func (q delayed) AddAfter(request reconcile.Request, wait time.Duration) {
+	q.waiting[request.Name] = wait
+}
+
+// Whoever changes routes all the time must not get a pass for each change.
+func TestARoutingChangeWaitsForOthers(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &WildcardCertificatePolicyReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: "a"}},
+		&v1alpha1.WildcardCertificatePolicy{ObjectMeta: metav1.ObjectMeta{Name: "b"}},
+	).Build()}
+	events, want := r.enqueueAllPolicies(), map[string]time.Duration{"a": routePause, "b": routePause}
+	for name, happen := range map[string]func(delayed){
+		"create": func(q delayed) { events.Create(t.Context(), event.CreateEvent{}, q) },
+		"update": func(q delayed) { events.Update(t.Context(), event.UpdateEvent{}, q) },
+		"delete": func(q delayed) { events.Delete(t.Context(), event.DeleteEvent{}, q) },
+	} {
+		q := delayed{waiting: map[string]time.Duration{}}
+		if happen(q); !maps.Equal(q.waiting, want) {
+			t.Errorf("after a %s these wait: %v, want %v", name, q.waiting, want)
 		}
 	}
 }

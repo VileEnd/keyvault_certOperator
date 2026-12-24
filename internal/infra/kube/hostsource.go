@@ -3,7 +3,7 @@ package kube
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -31,7 +31,8 @@ type HostSource struct {
 	NamespaceSelector labels.Selector
 }
 
-// Hosts returns the deduplicated, sorted set of hostnames routed by the cluster.
+// Hosts returns the deduplicated, sorted set of hostnames routed by the cluster, and the
+// Ingresses that [Trim] left some of them out of.
 //
 // Both Ingress rule hosts and the hosts named in its TLS blocks are collected:
 // a rule host is what actually gets routed, while a TLS host records an intent
@@ -46,55 +47,60 @@ type HostSource struct {
 // listener declared before any route is attached is still discovered, and it
 // avoids resolving parentRefs -- an inherited hostname is by definition one the
 // listener already contributed.
-func (h *HostSource) Hosts(ctx context.Context) ([]string, error) {
+func (h *HostSource) Hosts(ctx context.Context) (hosts, tooLarge []string, err error) {
 	allowed, err := h.allowedNamespaces(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	seen := map[string]struct{}{}
+	// Nothing here changes an object, so there is no need for a copy of every route.
+	shared := client.UnsafeDisableDeepCopy
+	var found [][]string
 
 	if h.IncludeIngress {
 		var list networkingv1.IngressList
-		if err := h.Reader.List(ctx, &list); err != nil {
-			return nil, fmt.Errorf("listing ingresses: %w", err)
+		if err := h.Reader.List(ctx, &list, shared); err != nil {
+			return nil, nil, fmt.Errorf("listing ingresses: %w", err)
 		}
 		for i := range list.Items {
 			ingress := &list.Items[i]
 			if !inNamespace(allowed, ingress.Namespace) {
 				continue
 			}
+			if _, ok := ingress.Annotations[annotationTrimmed]; ok {
+				tooLarge = append(tooLarge, "Ingress "+ingress.Namespace+"/"+ingress.Name)
+			}
 			for _, rule := range ingress.Spec.Rules {
-				add(seen, rule.Host)
+				found = append(found, []string{rule.Host})
 			}
 			for _, tls := range ingress.Spec.TLS {
-				for _, host := range tls.Hosts {
-					add(seen, host)
-				}
+				found = append(found, tls.Hosts)
 			}
 		}
 	}
 
 	if h.IncludeHTTPRoutes {
 		var list gatewayv1.HTTPRouteList
-		if err := h.Reader.List(ctx, &list); err != nil {
-			return nil, fmt.Errorf("listing httproutes: %w", err)
+		if err := h.Reader.List(ctx, &list, shared); err != nil {
+			return nil, nil, fmt.Errorf("listing httproutes: %w", err)
 		}
 		for i := range list.Items {
 			route := &list.Items[i]
 			if !inNamespace(allowed, route.Namespace) {
 				continue
 			}
+			hosts := make([]string, 0, len(route.Spec.Hostnames))
 			for _, hostname := range route.Spec.Hostnames {
-				add(seen, string(hostname))
+				hosts = append(hosts, string(hostname))
 			}
+			found = append(found, hosts)
 		}
 	}
 
 	if h.IncludeGateways {
 		var list gatewayv1.GatewayList
-		if err := h.Reader.List(ctx, &list); err != nil {
-			return nil, fmt.Errorf("listing gateways: %w", err)
+		if err := h.Reader.List(ctx, &list, shared); err != nil {
+			return nil, nil, fmt.Errorf("listing gateways: %w", err)
 		}
 		for i := range list.Items {
 			gateway := &list.Items[i]
@@ -108,19 +114,21 @@ func (h *HostSource) Hosts(ctx context.Context) ([]string, error) {
 				if listener.Hostname == nil {
 					continue
 				}
-				add(seen, string(*listener.Hostname))
+				found = append(found, []string{string(*listener.Hostname)})
 			}
 		}
 	}
 
-	hosts := make([]string, 0, len(seen))
-	for host := range seen {
-		hosts = append(hosts, host)
-	}
 	// Sorted so the resulting plan is stable; an unstable plan would churn
 	// Certificate resources and mint pointless Key Vault versions.
-	sort.Strings(hosts)
-	return hosts, nil
+	hosts = slices.Concat(found...)
+	slices.Sort(hosts)
+	hosts = slices.Compact(hosts)
+	if len(hosts) > 0 && hosts[0] == "" {
+		hosts = hosts[1:]
+	}
+	slices.Sort(tooLarge)
+	return hosts, tooLarge, nil
 }
 
 // allowedNamespaces resolves the namespace selector to a set of names, or nil
@@ -130,7 +138,7 @@ func (h *HostSource) allowedNamespaces(ctx context.Context) (map[string]struct{}
 		return nil, nil
 	}
 	var list corev1.NamespaceList
-	if err := h.Reader.List(ctx, &list, client.MatchingLabelsSelector{Selector: h.NamespaceSelector}); err != nil {
+	if err := h.Reader.List(ctx, &list, client.MatchingLabelsSelector{Selector: h.NamespaceSelector}, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, fmt.Errorf("listing namespaces: %w", err)
 	}
 	allowed := make(map[string]struct{}, len(list.Items))
@@ -146,13 +154,6 @@ func inNamespace(allowed map[string]struct{}, namespace string) bool {
 	}
 	_, ok := allowed[namespace]
 	return ok
-}
-
-func add(seen map[string]struct{}, host string) {
-	if host == "" {
-		return
-	}
-	seen[host] = struct{}{}
 }
 
 // SelectorFrom converts an API label selector into a labels.Selector.

@@ -48,9 +48,13 @@ type DesiredCertificate struct {
 
 // DesiredState is the full result of a discovery pass.
 type DesiredState struct {
-	Certificates    []DesiredCertificate
+	Certificates []DesiredCertificate
+	// Skipped are the first of the hostnames that SkipCounts counts.
 	Skipped         []domain.SkippedHost
+	SkipCounts      domain.SkipCounts
 	DiscoveredHosts []string
+	// TooLarge are the routes of which some hostnames are not in DiscoveredHosts.
+	TooLarge []string
 	// Orphans are certificates the policy generated and does not need any more.
 	Orphans []domain.Orphan
 }
@@ -76,7 +80,7 @@ func NewPlanner(hosts HostSource, inventory CertificateInventory, clock Clock) *
 // -- anyone able to create an Ingress would otherwise be able to spend the
 // cluster's Let's Encrypt rate limit for a registered domain.
 func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, error) {
-	hosts, err := p.Hosts.Hosts(ctx)
+	hosts, tooLarge, err := p.Hosts.Hosts(ctx)
 	if err != nil {
 		return DesiredState{}, fmt.Errorf("discovering hostnames: %w", err)
 	}
@@ -99,7 +103,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		Existing:           existing,
 		Others:             others,
 		Now:                p.Clock.Now(),
-		DiscoveryComplete:  !spec.SourceMissing && len(hosts) > 0,
+		DiscoveryComplete:  !spec.SourceMissing && len(tooLarge) == 0 && len(hosts) > 0,
 		Grouping:           spec.Grouping,
 		IssueZoneWildcards: spec.IssueZoneWildcards,
 	})
@@ -109,7 +113,9 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 
 	state := DesiredState{
 		Skipped:         plan.Skipped,
+		SkipCounts:      plan.SkipCounts,
 		DiscoveredHosts: hosts,
+		TooLarge:        tooLarge,
 		Orphans:         plan.Orphans,
 		Certificates:    make([]DesiredCertificate, 0, len(plan.Certificates)),
 	}

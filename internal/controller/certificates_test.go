@@ -254,6 +254,21 @@ func TestAPolicyFollowsItsCertificates(t *testing.T) {
 	var sync v1alpha1.KeyVaultCertificateSync
 	setStatus(&sync, func() { setTrue(&sync.Status.Conditions, v1alpha1.ConditionReady, ReasonSynced, "", 0) })
 	check(metav1.ConditionTrue, DefaultDiscoveryInterval)
+
+	// While it is renewed it stays Ready, and a new hostname waits until that is over.
+	setStatus(&cert, func() {
+		began := metav1.NewTime(c.policies.Clock.Now().Add(-10 * time.Minute))
+		cert.Status.Conditions = append(cert.Status.Conditions, cmapi.CertificateCondition{
+			Type: cmapi.CertificateConditionIssuing, Status: cmmeta.ConditionTrue, LastTransitionTime: &began,
+		})
+	})
+	check(metav1.ConditionTrue, DefaultDiscoveryInterval)
+	another := routes("www.new.x.com")
+	another.Name = "new"
+	if err := c.Create(t.Context(), another); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionTrue, PendingInterval)
 }
 
 // A retained certificate is renewed by the issuer it was made with. If that goes,

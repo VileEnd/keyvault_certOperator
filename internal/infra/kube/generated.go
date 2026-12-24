@@ -29,6 +29,9 @@ func Claim(policy, obj client.Object, certificate, covers string, scheme *runtim
 	name := LabelValue(policy.GetName())
 	labels := obj.GetLabels()
 
+	if _, ok := obj.GetAnnotations()[annotationTrimmed]; ok {
+		return fmt.Errorf("%w: it is larger than any that the operator writes", domain.ErrForeignObject)
+	}
 	exists := obj.GetResourceVersion() != ""
 	if exists && metav1.GetControllerOf(obj) == nil && labels[v1alpha1.LabelPolicy] != name {
 		gvk, err := apiutil.GVKForObject(obj, scheme)

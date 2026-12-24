@@ -569,19 +569,54 @@ func TestBuildPlanStaysFastWithVeryManyNames(t *testing.T) {
 	}
 }
 
+// Whoever may create routes decides how many hostnames there are. The planner must not remember
+// them all, and still come to the same certificate.
+func TestBuildPlanRemembersOnlyWhatItCanUse(t *testing.T) {
+	t.Parallel()
+	const count = 50_000
+	hosts := []string{"www.x.com", "x.com", "www.zz.x.com"}
+	for i := range count {
+		hosts = append(hosts, fmt.Sprintf("a.n%05d.x.com", i), fmt.Sprintf("n%05d.other.org", i))
+	}
+	slices.Sort(hosts)
+	have := domain.ExistingCertificate{
+		Name: "wildcard-x-com", DNSNames: []string{"*.n49998.x.com"}, Issued: []string{"*.n49999.x.com"}, RenewalTime: now.AddDate(0, 0, 30),
+	}
+	got := plan(t, domain.PlanInput{Hosts: hosts, Zones: []string{"x.com"}, DiscoveryComplete: true, Existing: []domain.ExistingCertificate{have}})
+
+	// The two of the zone, the two that exist, and the first 96 of the others.
+	want := []string{"*.n49998.x.com", "*.n49999.x.com", "*.x.com", "x.com"}
+	for i := range 96 {
+		want = append(want, fmt.Sprintf("*.n%05d.x.com", i))
+	}
+	slices.Sort(want)
+	if len(got.Certificates) != 1 || !slices.Equal(got.Certificates[0].AllNames(), want) {
+		t.Errorf("it asks for %v, want %v", got.Certificates, want)
+	}
+	counts := domain.SkipCounts{domain.ReasonOutsideAllowlist: count, domain.ReasonMaxDNSNames: count + 1 - 2 - 96}
+	if !maps.Equal(got.SkipCounts, counts) {
+		t.Errorf("it skips %v, want %v", got.SkipCounts, counts)
+	}
+	if len(got.Skipped) != 1000 || got.Skipped[0].Host != "*.n00096.x.com" || got.Skipped[999].Host != "*.n01095.x.com" {
+		t.Errorf("it lists %d, from %v on", len(got.Skipped), got.Skipped[0])
+	}
+}
+
 func TestUncoveredCountsWhatSomebodyHasToLookAt(t *testing.T) {
 	t.Parallel()
-	skipped := []domain.SkippedHost{
-		{Reason: domain.ReasonOutsideAllowlist}, {Reason: domain.ReasonMalformed}, {Reason: domain.ReasonNotIssuable},
-		{Reason: domain.ReasonNotIssuable}, {Reason: domain.ReasonMaxCertificates},
+	skipped := domain.SkipCounts{
+		domain.ReasonOutsideAllowlist: 7, domain.ReasonMalformed: 1, domain.ReasonNotIssuable: 2, domain.ReasonMaxCertificates: 1,
+	}
+	if got := skipped.Total(); got != 11 {
+		t.Errorf("Total() = %d, want 11", got)
 	}
 	// A metric that is absent looks the same as one that is not there yet, so a
 	// reason without a hostname has to be in the result.
-	want := map[domain.SkipReason]int{
+	want := domain.SkipCounts{
 		domain.ReasonMalformed: 1, domain.ReasonNotIssuable: 2, domain.ReasonMaxCertificates: 1, domain.ReasonMaxDNSNames: 0,
-		domain.ReasonNotRenewed: 0,
+		domain.ReasonNotRenewed: 0, domain.ReasonOrdering: 0,
 	}
-	if got := domain.Uncovered(skipped); !maps.Equal(got, want) {
+	if got := skipped.Uncovered(); !maps.Equal(got, want) {
 		t.Errorf("Uncovered() = %v, want %v", got, want)
 	}
 }

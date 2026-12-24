@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -218,6 +219,27 @@ func TestCacheOptionsAskForManagedSecretsOnly(t *testing.T) {
 		}
 	}
 	t.Error("the operator asks the API server for every Secret in the cluster")
+}
+
+func TestMemoryLimit(t *testing.T) {
+	t.Parallel()
+	const mib = 1 << 20
+	file := func(name, content string) fstest.MapFS { return fstest.MapFS{name: {Data: []byte(content)}} }
+	for _, tc := range []struct {
+		name string
+		fs   fstest.MapFS
+		want int64
+	}{
+		{"cgroup v2", file("memory.max", "268435456\n"), 256 * mib / 10 * 9},
+		{"cgroup v1", file("memory/memory.limit_in_bytes", "268435456\n"), 256 * mib / 10 * 9},
+		{"no limit in v2", file("memory.max", "max\n"), 0},
+		{"no limit in v1", file("memory/memory.limit_in_bytes", "9223372036854771712\n"), 0},
+		{"no cgroup", fstest.MapFS{}, 0},
+	} {
+		if got := memoryLimit(tc.fs); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestMetricsNeedALogin(t *testing.T) {

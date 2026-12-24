@@ -98,8 +98,9 @@ spec:
       annotations:
         summary: {{ printf "Certificate %s has been pending for {{ $value | humanizeDuration }}" $certificate | quote }}
         description: {{ printf "Policy %s needs it, but it is not issued or not ready in Key Vault. Look at the CertificatesReady condition first: kubectl describe wildcardcertificatepolicy %s" $policy $policy | quote }}
+    # With the reason "ordering", a hostname only waits until the CA has issued the certificate.
     - alert: CertSyncHostsNotCovered
-      expr: max without (pod, instance) (certsync_hosts_uncovered) > 0
+      expr: max without (pod, instance) (certsync_hosts_uncovered{reason!="ordering"}) > 0
       for: 30m
       labels:
         severity: warning
