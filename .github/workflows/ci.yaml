@@ -35,11 +35,12 @@ permissions:
   contents: read
 
 concurrency:
-  # Both halves resolve to the bare branch name. github.ref does not: a
+  # The last part is the bare branch name in both cases. github.ref is not: a
   # pull_request run sees refs/pull/N/merge while a workflow_dispatch of the
   # same branch sees refs/heads/<branch>, so they landed in different groups and
-  # the whole suite ran twice for one commit.
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  # the whole suite ran twice for one commit. A fork can have a branch with the same
+  # name, such as main, so the repository of the branch belongs to it.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
