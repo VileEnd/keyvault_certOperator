@@ -62,6 +62,12 @@ func (c ExistingCertificate) inUse() []string {
 	return normalized(c.Issued)
 }
 
+// over reports whether no listener can use the certificate any more: nothing renews it, and
+// it has expired.
+func (c ExistingCertificate) over(now time.Time) bool {
+	return c.Gone && !c.NotAfter.IsZero() && now.After(c.NotAfter)
+}
+
 // Orphan is an existing certificate that is not planned any more.
 type Orphan struct {
 	Name string
@@ -149,7 +155,7 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 	// When there is not enough room, the routed ones matter more. A new name has to wait
 	// until one of them leaves, unless nobody can use the certificate any more.
 	first := shared(cert, have)
-	if have.Gone && in.Now.After(have.NotAfter) {
+	if have.over(in.Now) {
 		first = len(cert.DNSNames)
 	}
 	kept = append(kept, unrouted...)

@@ -406,6 +406,38 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	}
 }
 
+// While a route is gone for a moment, a certificate that waits can take its place. The one
+// in use gets the place back, because no listener uses what was never issued.
+func TestBuildPlanGivesAPlaceBackToACertificateInUse(t *testing.T) {
+	t.Parallel()
+	inUse, planned := served("wildcard-m-com", "*.m.com"), required(served("wildcard-b-com", "*.b.com"))
+	waiting := planned
+	waiting.Issued = nil
+	expired := left("wildcard-m-com", "*.m.com")
+	expired.NotAfter = now.AddDate(0, 0, -1)
+	tests := []struct {
+		name     string
+		existing []domain.ExistingCertificate
+		want     string
+	}{
+		{"it was retained", []domain.ExistingCertificate{inUse, waiting}, "wildcard-m-com"},
+		{"it was pruned", []domain.ExistingCertificate{left("wildcard-m-com", "*.m.com"), waiting}, "wildcard-m-com"},
+		{"it was pruned and has expired", []domain.ExistingCertificate{expired, waiting}, "wildcard-b-com"},
+		{"the other one is in Key Vault by now", []domain.ExistingCertificate{inUse, planned}, "wildcard-b-com"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := planNames(t, domain.PlanInput{
+				Zones: []string{"m.com", "b.com"}, MaxCertificates: 1, IssueZoneWildcards: true, Existing: tc.existing, Now: now,
+			})
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("certificates = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // Whoever reads the reason has to raise maxCertificates. The certificate that is full
 // is not planned at all.
 func TestBuildPlanBlamesTheLimitThatApplies(t *testing.T) {

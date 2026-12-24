@@ -33,6 +33,9 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
   your policies says that a certificate belongs to another policy, it gets one under a new
   name with the upgrade. Point your listeners at the name in its
   `status.applicationGateway.listeners`.
+- **At `maxCertificates`, a certificate that is in use gets its place back from one that was
+  never issued.** Before, that one could keep the place for good, if the last route of the
+  other was gone for a moment.
 - **A hostname with a very long domain no longer blocks its zone.** No public CA can check a
   domain with more than 237 characters, so the hostname is skipped now.
 - **An upgrade from 0.2.0 or 0.3.0 no longer mixes up two certificates.** If one policy has

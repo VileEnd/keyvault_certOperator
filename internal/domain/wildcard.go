@@ -277,7 +277,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
 
-	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
+	certs, overflow := in.applyLimit(certs, existing)
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
 			delete(required[cert.Zone], name)
@@ -487,15 +487,19 @@ func newRequest(zone string, grouping Grouping, nameSeed string, dnsNames []stri
 // applyLimit enforces MaxCertificates. Certificates that a listener may use come
 // first, those of the last pass before the others that exist. Going by sort order
 // alone would let an unrelated zone push one of them out, and it would get no new
-// names from then on.
-func applyLimit(certs []CertificateRequest, max int, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
+// names from then on. No listener uses one that was never issued, so it gives its place
+// back to one that was.
+func (in PlanInput) applyLimit(certs []CertificateRequest, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
+	max := in.MaxCertificates
 	if max <= 0 || len(certs) <= max {
 		return certs, nil
 	}
 	ranked := slices.Clone(certs)
-	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int {
-		return cmp.Compare(standing(existing[a.Name]), standing(existing[b.Name]))
-	})
+	rank := func(cert CertificateRequest) []int64 {
+		have := existing[cert.Name]
+		return []int64{unless(len(have.inUse()) > 0 && !have.over(in.Now)), int64(standing(have))}
+	}
+	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int { return slices.Compare(rank(a), rank(b)) })
 	kept, overflow = ranked[:max], ranked[max:]
 	slices.SortFunc(kept, byName)
 	return kept, overflow
