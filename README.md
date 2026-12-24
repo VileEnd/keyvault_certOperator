@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.1"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.2"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.1 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.2 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -316,7 +316,7 @@ kubectl create clusterrolebinding certsync-metrics \
 | `certsync_sync_total{result}` | Syncs by outcome: `Import`, `None` or `error`. |
 | `certsync_certificates_required` | Certificates a policy currently requires. |
 | `certsync_hosts_skipped` | Discovered hostnames a policy is not covering. |
-| `certsync_hosts_uncovered{reason}` | The same without those outside all zones, so each one needs a look. |
+| `certsync_hosts_uncovered{reason}` | The same without those outside all zones. Each one needs a look, except with the reason `ordering`: it only waits until the CA has issued the certificate. |
 | `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
 | `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not ready in Key Vault. Absent once it is. |
 
@@ -348,7 +348,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.1 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.2 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
@@ -401,6 +401,15 @@ Whoever may create Ingresses or routes can still fill the 100 places of a zone. 
 new name gets on its certificate, not even `*.x.com`, until the first renewal after they
 are gone. `discovery.namespaceSelector` says whose hostnames count, and
 `issueZoneWildcards: true` holds a place for `*.x.com` if you set it before.
+
+How much memory the operator needs also depends on them. It remembers only the hostnames of
+an Ingress or a route, and at most the first 10,000 of one Ingress in the alphabet. If there
+are more, the condition `Discovered` says so. Until you split it up, nothing is pruned and no
+name leaves. The default limit of 256 MiB is enough for about 100,000 Ingresses and routes in
+the whole cluster. A `ResourceQuota` on `count/ingresses.networking.k8s.io` and
+`count/httproutes.gateway.networking.k8s.io` keeps each namespace far below that. If somebody
+you do not trust may create Gateways, Certificates or Secrets, limit those as well.
+`secretNamespaces` keeps the operator from watching Secrets anywhere else.
 
 **A certificate keeps its name in Key Vault.** A listener refers to it by name, so
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
@@ -462,6 +471,11 @@ the new names, and then they get another try. `CertificatesReady` is False from 
 and shows what cert-manager says about it. A name that is on the certificate already and is
 refused from then on still stops the renewal. Give that one a zone of its own, or remove its
 route.
+
+**An order that is running is left alone.** With each change of the names, cert-manager
+starts the order again. So while the CA works on a certificate, its names stay as they are,
+except in the first five minutes. A new hostname waits in `status.skippedHosts` until the
+certificate is issued, and not longer than an hour.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a

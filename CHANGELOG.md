@@ -6,6 +6,37 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.5.2
+
+It needs less memory in clusters with large Ingresses, and it leaves a certificate alone while
+the CA works on it.
+
+**Changed**
+
+- **The operator needs much less memory.** It remembers only what it reads: of an Ingress or a
+  route the hostnames, and of a Secret the certificate and its key. With six Ingresses of
+  110,000 hostnames each, it needs less than 121 MiB instead of 322. It also keeps to the memory
+  limit of its container by itself, unless you set `GOMEMLIMIT`.
+- **One object cannot take all the memory.** Of an Ingress, the first 10,000 hostnames in the
+  alphabet count. If there are more, the condition `Discovered` says so, and until you split it
+  up, nothing is pruned and no name leaves. A Secret with more than 256 KiB in `tls.crt` or
+  `tls.key` is refused with the reason `SourceInvalid`. All public CAs together are smaller
+  than that.
+- **Several changes of routes lead to one pass.** The operator waits two seconds after a
+  change. If a new app comes with several Ingresses, that is one order at the CA instead of
+  one for each.
+
+**Fixed**
+
+- **A running order is not started again.** A changed list of names makes cert-manager begin
+  from the start. In a zone where hostnames come and go often, a renewal could take very long.
+  Now the names stay as they are while the CA works, except in the first five minutes. A new
+  hostname waits until the certificate is issued, and not longer than an hour. Until then,
+  `status.skippedHosts` lists it, and `certsync_hosts_uncovered` counts it with the new reason
+  `ordering`. The alert `CertSyncHostsNotCovered` leaves this reason out. If you have copied
+  the rules, do the same. When the operator changes the names of a `Certificate`, it writes the
+  time into the annotation `certsync.vileend.io/names-changed`.
+
 ## 0.5.1
 
 It fixes mistakes in zones with more than 100 hostnames or with one that the CA refuses, and
