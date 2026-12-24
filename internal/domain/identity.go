@@ -27,15 +27,23 @@ func purpose(dnsName string, zones []string, grouping Grouping) string {
 // says itself can be out of date, because the zones may have changed. But that counts
 // if it has names of other certificates as well, see keptNames.
 func purposeOf(have ExistingCertificate, zones []string, grouping Grouping) string {
-	var purposes []string
-	for _, name := range have.names() {
-		purposes = append(purposes, purpose(name, zones, grouping))
-	}
-	if slices.Sort(purposes); len(slices.Compact(purposes)) == 1 && purposes[0] != "" {
-		return purposes[0]
+	if what := samePurpose(have.names(), zones, grouping); what != "" {
+		return what
 	}
 	if _, domain, _ := strings.Cut(have.Covers, ":"); purpose(domain, zones, grouping) == have.Covers {
 		return have.Covers
+	}
+	return ""
+}
+
+// samePurpose returns the purpose that all of these names have, or "".
+func samePurpose(names, zones []string, grouping Grouping) string {
+	var purposes []string
+	for _, name := range names {
+		purposes = append(purposes, purpose(name, zones, grouping))
+	}
+	if slices.Sort(purposes); len(slices.Compact(purposes)) == 1 {
+		return purposes[0]
 	}
 	return ""
 }
@@ -47,9 +55,10 @@ func purposeOf(have ExistingCertificate, zones []string, grouping Grouping) stri
 // listener. So a certificate keeps its name whatever is on it, and a name never goes
 // to another certificate, not even while its own is not planned or after it was pruned.
 //
-// A planned certificate continues one with the same purpose. If nobody can tell the
-// purpose, because an older version made the certificate or because there is no such
-// zone any more, it continues one that shares a DNS name with it.
+// A planned certificate continues one with the same purpose. The names in use may tell
+// another one than those it asks for, if the CA refused these. Then both count. If nobody
+// can tell the purpose, because an older version made the certificate or because there is
+// no such zone any more, it continues one that shares a DNS name with it.
 //
 // A new one does not get a name that another policy uses for something else. If it is for
 // the same, that policy may have been deleted and created again as this one.
@@ -62,6 +71,7 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 	var matches []match
 	for _, have := range existing {
 		what := purposeOf(have, zones, grouping)
+		used := samePurpose(have.inUse(), zones, grouping)
 		lastUse := int64(0)
 		if have.Gone && what != "" {
 			// What is in use gets renewed, so it expires last, unless a retained one was
@@ -69,7 +79,8 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 			lastUse = have.NotAfter.Unix()
 		}
 		for i, cert := range certs {
-			if !canContinue(cert, have, what, zones) {
+			known := cert.Covers == what || cert.Covers == used
+			if !known && !canContinue(cert, have, what, zones) {
 				continue
 			}
 			matches = append(matches, match{cert: i, name: have.Name, rank: []int64{
@@ -78,7 +89,7 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 				unless(have.Required),
 				unless(have.Covers == cert.Covers),
 				int64(standing(have)),
-				unless(what != ""), // To know the purpose is better than to guess it.
+				unless(known), // To know the purpose is better than to guess it.
 				-lastUse,
 				unless(have.Name == cert.Name),
 				int64(-shared(cert, have)),
@@ -135,8 +146,8 @@ func canContinue(cert CertificateRequest, have ExistingCertificate, what string,
 		return have.Name == cert.Name // Nothing else is known about it.
 	}
 	// One with a name that the zones no longer allow is not taken over. As an orphan it
-	// goes on serving that name.
-	return shared(cert, have) > 0 && !slices.ContainsFunc(have.names(), func(name string) bool {
+	// goes on serving that name. Nobody uses a name that was never issued.
+	return shared(cert, have) > 0 && !slices.ContainsFunc(have.inUse(), func(name string) bool {
 		_, allowed := longestMatchingZone(name, zones)
 		return !allowed
 	})

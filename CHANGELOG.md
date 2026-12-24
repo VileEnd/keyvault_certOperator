@@ -48,6 +48,9 @@ between policies with the same `certificateNamespace`.
 - **A wider zone no longer fails at Let's Encrypt.** If `x.com` took the place of the zone
   `shop.x.com`, the certificate asked for `shop.x.com` and `*.x.com`. Let's Encrypt refuses to
   put both on one. Now it gets only the wildcard, which is enough.
+- **You can take back a change of the zones that the CA refused.** When you went back to the
+  old zone, the policy made another certificate, and nothing renewed the one that the
+  listener uses. Now that one goes on.
 - **At `maxCertificates`, a certificate that is in use gets its place back from one that was
   never issued.** Before, that one could keep the place for good, if the last route of the
   other was gone for a moment.

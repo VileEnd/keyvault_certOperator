@@ -34,6 +34,10 @@ func left(name string, dnsNames ...string) domain.ExistingCertificate {
 func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 	t.Parallel()
 	const collision = "wildcard-foo-example-com"
+	refused := covering("zone:x.com", served("b-x-com", "b.x.com"))
+	refused.DNSNames = []string{"*.x.com"}
+	refusedToo := covering("zone:x.com", served("wildcard-b-x-com", "*.a.b.x.com", "*.b.x.com"))
+	refusedToo.DNSNames = []string{"*.a.b.x.com", "*.b.x.com", "*.x.com"}
 	tests := []struct {
 		name     string
 		existing []domain.ExistingCertificate
@@ -141,6 +145,24 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			in:       domain.PlanInput{Zones: []string{"b.x.com"}, Hosts: []string{"app.b.x.com"}},
 			want:     map[string]string{"zone:b.x.com": "wildcard-b-x-com"},
 			orphans:  []string{"wildcard-x-com"},
+		},
+		{
+			name:     "a wider zone that is taken back, because the CA refused its name",
+			existing: []domain.ExistingCertificate{refused},
+			in:       domain.PlanInput{Zones: []string{"b.x.com"}, Hosts: []string{"b.x.com"}},
+			want:     map[string]string{"zone:b.x.com": "b-x-com"},
+		},
+		{
+			name:     "a zone that comes back, because the CA refused the name of the other one",
+			existing: []domain.ExistingCertificate{refused},
+			in:       domain.PlanInput{Zones: []string{"x.com", "b.x.com"}, Hosts: []string{"b.x.com"}},
+			want:     map[string]string{"zone:b.x.com": "b-x-com"},
+		},
+		{
+			name:     "two zones instead of a wider one, because the CA refused its name",
+			existing: []domain.ExistingCertificate{refusedToo},
+			in:       domain.PlanInput{Zones: []string{"b.x.com", "a.b.x.com"}, Hosts: []string{"app.a.b.x.com", "app.b.x.com"}},
+			want:     map[string]string{"zone:a.b.x.com": "wildcard-a-b-x-com", "zone:b.x.com": "wildcard-b-x-com"},
 		},
 		{
 			name:     "a narrower zone that leads to the same name",
