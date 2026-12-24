@@ -48,6 +48,9 @@ func TestBuildPlanKeepsAServedNameUntilTheRenewal(t *testing.T) {
 		{"while the renewal is running", func(c *domain.ExistingCertificate) {
 			c.RenewalTime, c.IssuingSince = now.Add(-5*time.Minute), now.Add(-5*time.Minute)
 		}, false, true},
+		{"when the running renewal has left it out", func(c *domain.ExistingCertificate) {
+			c.DNSNames, c.RenewalTime, c.IssuingSince = []string{"*.x.com"}, now, now
+		}, false, false},
 		{"when an issuance is stuck", func(c *domain.ExistingCertificate) { c.IssuingSince = now.Add(-61 * time.Minute) }, false, false},
 		{"when an issuance failed", func(c *domain.ExistingCertificate) { c.Failed = true }, false, false},
 		{"when the renewal is not known", func(c *domain.ExistingCertificate) { c.RenewalTime = time.Time{} }, false, true},
@@ -200,6 +203,29 @@ func TestBuildPlanGivesUpKeptNamesBeforeTheCertificateExpires(t *testing.T) {
 				t.Errorf("%s keeps %v, want %v", certs[1].Name, got, want)
 			}
 		})
+	}
+}
+
+// While an issuance keeps failing, a name leaves as soon as nothing routes it. The listener
+// still gets the certificate that has it, so it comes back with its route.
+func TestBuildPlanTakesBackANameWithItsRoute(t *testing.T) {
+	t.Parallel()
+	for _, renewed := range []bool{false, true} {
+		have := served("wildcard-x-com", "*.b.x.com", "*.x.com")
+		have.DNSNames, have.InSecret = []string{"*.x.com"}, have.Issued
+		var want []string
+		if renewed {
+			have.InSecret = have.DNSNames // Key Vault gets it in a moment.
+		} else {
+			want = []string{"*.b.x.com"}
+		}
+		got := plan(t, domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com"}, Zones: []string{"x.com", "b.x.com"},
+			Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: true,
+		}).Certificates[1]
+		if got.Name != have.Name || !slices.Equal(got.KeptNames, want) {
+			t.Errorf("renewed %v: %s keeps %v, want %v", renewed, got.Name, got.KeptNames, want)
+		}
 	}
 }
 

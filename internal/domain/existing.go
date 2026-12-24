@@ -134,20 +134,25 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 	if have.runsOut(in.Now) {
 		return nil
 	}
-	inUse := have.inUse()
+	asksFor, inSecret := have.names(), normalized(have.InSecret)
 	mayLose := in.DiscoveryComplete && have.mayLoseNames(in.Now)
 
 	var kept, unrouted []string
-	for _, name := range have.names() {
-		if slices.Contains(cert.DNSNames, name) || !slices.Contains(inUse, name) {
+	for _, name := range have.inUse() {
+		if slices.Contains(cert.DNSNames, name) {
 			continue
 		}
 		if _, allowed := longestMatchingZone(name, zones); !allowed {
 			continue
 		}
+		asked := slices.Contains(asksFor, name)
 		if _, ok := routed[name]; ok {
-			kept = append(kept, name)
-		} else if !mayLose {
+			// Its route may have been gone for a moment. If the certificate has been renewed
+			// without it since then, it is too late.
+			if asked || slices.Contains(inSecret, name) {
+				kept = append(kept, name)
+			}
+		} else if asked && !mayLose {
 			unrouted = append(unrouted, name)
 		}
 	}
