@@ -317,7 +317,7 @@ kubectl create clusterrolebinding certsync-metrics \
 | `certsync_hosts_skipped` | Discovered hostnames a policy is not covering. |
 | `certsync_hosts_uncovered{reason}` | The same without those outside all zones, so each one needs a look. |
 | `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
-| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not in Key Vault. Absent once it is. |
+| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not ready in Key Vault. Absent once it is. |
 
 `metrics.prometheusRule.enabled=true` installs these alerts. Each one says what is wrong
 and what to look at first, with the command for it.
@@ -331,7 +331,7 @@ and what to look at first, with the command for it.
 | `CertSyncStale` | A sync has not succeeded for more than 3 hours. |
 | `CertSyncPolicyNotReady` | A policy has not been Ready for 35 minutes. |
 | `CertSyncPolicyCertificateNotIssued` | A certificate of a policy has been pending for 105 minutes. |
-| `CertSyncHostsNotCovered` | A hostname in a zone of a policy has had no certificate for 30 minutes. |
+| `CertSyncHostsNotCovered` | A policy has skipped a hostname in one of its zones for 30 minutes. |
 | `CertSyncOperatorDown` | No running operator has been scraped for 15 minutes. This one is critical. |
 
 `CertSyncOperatorDown` cannot tell operators apart. If the same Prometheus scrapes a

@@ -173,7 +173,7 @@ Wire up all three:
 # each one about every hour, so a shorter limit fires on a healthy system.
 (time() - certsync_last_success_timestamp_seconds) > 10800
 
-# Hostnames in a zone of a policy that none of its certificates covers
+# Hostnames that a policy has skipped although they are in one of its zones
 certsync_hosts_uncovered > 0
 ```
 

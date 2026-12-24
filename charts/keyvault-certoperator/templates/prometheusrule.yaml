@@ -17,7 +17,10 @@ the labels of the operator has the one of the resource in "namespace".
 {{- $namespace := printf "{{ or $labels.exported_namespace $labels.namespace %s" $clean }}
 {{- $sync := printf "%s/%s" $namespace $name }}
 {{- $describeSync := printf "kubectl describe keyvaultcertificatesync -n %s %s" $namespace $name }}
-{{- $describeCertificate := printf "kubectl describe certificate -n %s %s" $namespace $name }}
+{{- /*
+A sync that somebody wrote can have another name than its Certificate.
+*/}}
+{{- $lookAtCertificate := printf "look at the Certificate first, then at the sync: kubectl describe certificate -n %s %s. If none has this name, take the one with the Secret of the sync: kubectl get certificate -n %s" $namespace $name $namespace }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -40,7 +43,7 @@ spec:
         severity: warning
       annotations:
         summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
-        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "No renewed certificate from %s has reached Key Vault. If cert-manager renews it, %s" $sync $lookAtCertificate | quote }}
     - alert: CertSyncCertificateExpiryImminent
       expr: max without (pod, instance) (certsync_certificate_not_after_timestamp_seconds) - time() < {{ mul (int .Values.metrics.prometheusRule.expiryCriticalDays) 86400 }}
       for: 15m
@@ -48,7 +51,7 @@ spec:
         severity: critical
       annotations:
         summary: {{ printf "Certificate %s expires in {{ $value | humanizeDuration }}" $certificate | quote }}
-        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, look at the Certificate first, then at the sync: %s" $sync $describeCertificate | quote }}
+        description: {{ printf "Application Gateway will serve an expired certificate for %s unless it is renewed and synced. If cert-manager renews it, %s" $sync $lookAtCertificate | quote }}
     - alert: CertSyncStale
       expr: time() - max without (pod, instance) (certsync_last_success_timestamp_seconds) > {{ int .Values.metrics.prometheusRule.staleAfterSeconds }}
       for: 15m
@@ -101,7 +104,7 @@ spec:
       labels:
         severity: warning
       annotations:
-        summary: {{ printf "Policy %s leaves {{ $value }} hostname(s) without a certificate" $policy | quote }}
+        summary: {{ printf "Policy %s has skipped {{ $value }} hostname(s) in its zones" $policy | quote }}
         description: {{ printf "The reason is %s. The policy lists them in status.skippedHosts: kubectl describe wildcardcertificatepolicy %s" $reason $policy | quote }}
     # Every operator that works has this metric, whatever job scrapes it. "> 0" keeps
     # the label of the metric out of the alert.
