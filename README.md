@@ -286,9 +286,10 @@ somebody else replaced the certificate in Key Vault. The message of `Ready` says
 and [this table](docs/azure-setup.md#a-sync-works-and-still-warns) says what to do.
 
 A certificate that the policy no longer requires stays unless `orphanPolicy` is
-`Prune`. `status.retainedCertificates` lists it with its issuer. A change to the
-policy does not reach it, so **it expires if you remove that issuer**. Once no
-listener uses it, delete its `Certificate` and its `KeyVaultCertificateSync`.
+`Prune`. `status.retainedCertificates` lists it with its issuer. The policy no longer
+changes it, so **it expires if you remove that issuer, or if the CA refuses one of its
+names**. If it refuses a name, take that off the `Certificate` yourself. Once no listener
+uses it, delete its `Certificate`, its Secret and its `KeyVaultCertificateSync`.
 
 ## Monitoring
 
@@ -412,22 +413,28 @@ a zone and the zones inside it, such as `example.com` and `dev.example.com`, int
 policy. The same zone for a second vault needs a policy with another
 `certificateNamespace`.
 
+So the names depend on which hostname came first, and the same policy in a new cluster can
+come to others. [Take the Secrets along](docs/azure-setup.md#before-another-cluster-takes-over).
+
 What a certificate is for is written on its `Certificate`, its sync resource and its Secret,
 in the annotation `certsync.vileend.io/covers`. If you delete a policy, the Secrets stay,
 unless cert-manager runs with `--enable-certificate-owner-ref`. By them, a policy that you
 create again usually finds the certificates in its listener list. But nothing renews the
-others any more. So better delete nothing but the policy, with
-`kubectl delete wcp <name> --cascade=orphan`.
+others any more. So better
+[delete nothing but the policy](docs/azure-setup.md#rename-a-policy-or-create-it-again).
 
-Do that also if a new certificate would get another name by now and you want that. While
-there is no policy, delete these three, because otherwise it makes them again at once:
+If a new certificate would get another name by now and you want that, take the old one away.
+Keep to this order, because otherwise the operator makes it again at once:
 
 ```bash
-kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
+kubectl delete -n <certificateNamespace> certificate/<name> --cascade=orphan
+kubectl label -n <certificateNamespace> secret/<name>-tls certsync.vileend.io/policy-
+kubectl delete -n <certificateNamespace> kvcs/<name> secret/<name>-tls
 ```
 
-When you create the policy again, it has a new certificate issued under a new name. Point
-the listener at it, because nothing renews the old one any more.
+The next pass has a new certificate issued under a new name. Point the listener at it,
+because nothing renews the old one any more. If `maxCertificates` is reached, raise it
+first. If the old name comes back, the operator was at work in between. Then do it again.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new

@@ -150,9 +150,9 @@ A certificate keeps its name in Key Vault.
 **Before you go back to 0.3.0 or older**, set `orphanPolicy: Retain` in every policy that
 has `Prune`. Older versions name the certificates after their hostnames again. If
 hostnames have changed in the meantime, such a version makes a second certificate, and
-with `Prune` it deletes the one that your listener uses. Before you set `Prune` again, in
-any version, point your listeners at the certificates that `status.applicationGateway`
-names.
+with `Prune` it deletes the one that your listener uses. Keep `Retain` until you have
+upgraded again. Before you set `Prune`, point your listeners at the certificates that
+`status.applicationGateway` names.
 
 ## 0.3.0
 
@@ -268,7 +268,10 @@ about six minutes after the upgrade, and the last ones within two hours.
 
 **Before you go back to 0.2.0 or older**, replace a `vaultURL` with `vaultcore`,
 `privatelink.vaultcore` or `:443` in it by `keyVault.name`. Older versions cannot log in
-there, so nothing would renew the certificates in Key Vault.
+there, so nothing would renew the certificates in Key Vault. A policy does not change the
+sync resources of its retained certificates, so do it there too, and write the plain name
+of the vault into `azure.allowedVaults`. If you have set `metrics.serviceMonitor.apiVersion`,
+switch `metrics.serviceMonitor.enabled` off, or Helm refuses the older chart.
 
 ## 0.2.0
 
@@ -282,9 +285,9 @@ One bad entry no longer harms the others.
   renewal or a failed issuance, and longer if something still routes it. The new status
   field `keptNames` shows such names. They never cost you the certificate: if it cannot
   be renewed, they leave it in time.
-- **A hostname that the CA refuses no longer blocks its zone.** The zone's
-  certificate could not be renewed any more, and the policy still said Ready. Names
-  that every public CA refuses are now skipped and listed in `status.skippedHosts`.
+- **A hostname that every public CA refuses no longer blocks its zone.** The zone's
+  certificate could not be renewed any more, and the policy still said Ready. Such
+  names are now skipped and listed in `status.skippedHosts`.
   With a private CA too, except for those that it has already issued.
 - **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
   single resource stopped the operator for all of them. It now counts as `1h` and
@@ -357,6 +360,8 @@ One bad entry no longer harms the others.
   them, point it at the one that `status.applicationGateway` names for it.
 - With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x also deletes
   certificates that have no replacement in Key Vault.
+- Remove the routes of hostnames that `status.skippedHosts` lists because a public CA would
+  refuse them. Version 0.1.x asks for them, and then the CA refuses the whole certificate.
 
 ## 0.1.4
 

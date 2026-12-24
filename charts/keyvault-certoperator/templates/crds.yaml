@@ -599,10 +599,10 @@ spec:
                   MaxCertificates caps how many certificates may be planned. The overflow is
                   reported in status rather than issued.
 
-                  At the cap, certificates that already exist keep their slot and the new
-                  one overflows. The alternative -- planning the first N by name -- means
-                  adding a zone that sorts early evicts an unrelated certificate, which then
-                  gets no new names although it is being served.
+                  At the cap, certificates that were issued keep their slot and the new one
+                  overflows. The alternative -- planning the first N by name -- means adding a
+                  zone that sorts early evicts an unrelated certificate, which then gets no new
+                  names although it is being served.
                 format: int32
                 maximum: 100
                 minimum: 1
@@ -867,8 +867,9 @@ spec:
                 description: |-
                   RetainedCertificates are certificates that this policy generated and does not
                   require any more. They go on being renewed and synced, but a change to the
-                  policy does not reach them: one whose issuer is removed will expire. When no
-                  listener uses such a certificate, delete its Certificate and its sync resource.
+                  policy does not reach them: one expires if its issuer is removed, or if the CA
+                  refuses one of its names. When no listener uses such a certificate, delete its
+                  Certificate, its Secret and its sync resource.
                 items:
                   description: RetainedCertificate is one that stays although the
                     policy does not require it.

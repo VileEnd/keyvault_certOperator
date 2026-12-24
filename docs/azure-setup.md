@@ -224,6 +224,11 @@ azure:
   vaultOwnership: strict
 ```
 
+A name that is still free goes to the first sync that asks for it, and a policy that needs
+it later is refused. So if others may create a `KeyVaultCertificateSync` somewhere in your
+cluster, name the namespaces that count in
+[`secretNamespaces`](install.md#read-secrets-in-fewer-namespaces).
+
 ### One cluster for each certificate name
 
 Only one active cluster may write a certificate name in a vault. Two clusters with
@@ -235,6 +240,83 @@ both clusters read a Secret with the same name. The sync warns with
 
 Give each cluster a vault of its own, or its own `certificateName`. Do not apply the
 policy in a standby cluster before you switch over to it.
+
+### Before another cluster takes over
+
+The names in Key Vault depend on which hostname came first. So the same policy in a new
+cluster can come to other names. Then nothing renews a certificate that a listener uses, or
+it gets one for other hostnames. The Secrets say what each name is for, so take them along:
+
+1. If the old cluster runs a version before 0.5.1, upgrade it and wait until `CERTS READY`
+   is True again. The older ones do not write on a Secret what it is for.
+2. Create the `certificateNamespace` in the new cluster and copy the Secrets into it:
+
+   ```bash
+   kubectl --context <old> get secret -n <certificateNamespace> \
+     -l certsync.vileend.io/policy=<policy> -o json |
+     jq 'del(.items[].metadata["resourceVersion", "uid", "creationTimestamp", "managedFields", "ownerReferences"])' |
+     kubectl --context <new> create -f -
+   ```
+
+3. Save the list of the policy. Every listener has to use the certificate that is named
+   there for its hostname, because nothing renews the retained ones from now on:
+
+   ```bash
+   kubectl --context <old> get wcp <policy> \
+     -o jsonpath='{.status.applicationGateway.listeners}' | jq > listeners.json
+   ```
+
+4. Delete the policy in the old cluster. If Flux applies it there, delete it in Git, or it
+   comes back. What is in Key Vault stays there.
+5. Create the policy in the new cluster with the same `zones` and `grouping`, and compare its
+   list with the saved one. If a name differs, point the listener at the new one. If a
+   hostname is missing because `maxCertificates` is reached, raise that.
+
+### Rename a policy, or create it again
+
+If you delete a policy, its `Certificate`s and sync resources go with it. A policy with the
+same name usually finds those in its listener list again, by their Secrets, but nothing
+renews the others any more. So delete nothing but the policy:
+
+1. Save the list of the policy. If Flux applies the policy, stop it with
+   `flux suspend kustomization <name>`:
+
+   ```bash
+   kubectl get wcp <old name> \
+     -o jsonpath='{.status.applicationGateway.listeners}' | jq > listeners.json
+   ```
+
+2. Delete the policy. Everything that it made stays and is renewed:
+
+   ```bash
+   kubectl delete wcp <old name> --cascade=orphan
+   ```
+
+3. If the next one gets another name, write that on everything, and then also where
+   cert-manager takes the labels of a Secret from. Both commands print a line for each object:
+
+   ```bash
+   kubectl label certificate,kvcs,secret -n <certificateNamespace> --overwrite \
+     -l certsync.vileend.io/policy=<old name> certsync.vileend.io/policy=<new name>
+   kubectl patch -n <certificateNamespace> --type merge \
+     -p '{"spec":{"secretTemplate":{"labels":{"certsync.vileend.io/policy":"<new name>"}}}}' \
+     $(kubectl get certificate -n <certificateNamespace> \
+       -l certsync.vileend.io/policy=<new name> -o name)
+   ```
+
+4. Create the policy with the same `zones` and `grouping`. They tell it which certificates are
+   its own, so change them only afterwards. Compare its list with the saved one. If a name
+   differs, point the listener at the new one. If a hostname is missing because
+   `maxCertificates` is reached, raise that. With Flux, commit the change and run
+   `flux reconcile source git <source>` and then `flux resume kustomization <name>`.
+
+The new policy does not own the retained certificates. If you delete it one day, they stay and
+are renewed, until you delete them as well:
+
+```bash
+kubectl delete certificate,kvcs -n <certificateNamespace> \
+  -l certsync.vileend.io/policy=<name>
+```
 
 ### Sovereign clouds
 
