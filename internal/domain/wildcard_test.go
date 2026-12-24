@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
@@ -406,6 +407,38 @@ func TestBuildPlanCapNeverEvictsAnIssuedCertificate(t *testing.T) {
 	}
 }
 
+// While a route is gone for a moment, a certificate that waits can take its place. The one
+// in use gets the place back, because no listener uses what was never issued.
+func TestBuildPlanGivesAPlaceBackToACertificateInUse(t *testing.T) {
+	t.Parallel()
+	inUse, planned := served("wildcard-m-com", "*.m.com"), required(served("wildcard-b-com", "*.b.com"))
+	waiting := planned
+	waiting.Issued = nil
+	expired := left("wildcard-m-com", "*.m.com")
+	expired.NotAfter = now.AddDate(0, 0, -1)
+	tests := []struct {
+		name     string
+		existing []domain.ExistingCertificate
+		want     string
+	}{
+		{"it was retained", []domain.ExistingCertificate{inUse, waiting}, "wildcard-m-com"},
+		{"it was pruned", []domain.ExistingCertificate{left("wildcard-m-com", "*.m.com"), waiting}, "wildcard-m-com"},
+		{"it was pruned and has expired", []domain.ExistingCertificate{expired, waiting}, "wildcard-b-com"},
+		{"the other one is in Key Vault by now", []domain.ExistingCertificate{inUse, planned}, "wildcard-b-com"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := planNames(t, domain.PlanInput{
+				Zones: []string{"m.com", "b.com"}, MaxCertificates: 1, IssueZoneWildcards: true, Existing: tc.existing, Now: now,
+			})
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("certificates = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // Whoever reads the reason has to raise maxCertificates. The certificate that is full
 // is not planned at all.
 func TestBuildPlanBlamesTheLimitThatApplies(t *testing.T) {
@@ -508,6 +541,34 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 	}
 }
 
+// Whoever can create an Ingress can put very many hostnames into it. The cap leaves them out,
+// but every one of them is looked at first, and all other policies wait for that. So it has to
+// stay about as cheap as without a certificate.
+func TestBuildPlanStaysFastWithVeryManyNames(t *testing.T) {
+	hosts := []string{"app.x.com"}
+	for i := range 30_000 {
+		hosts = append(hosts, fmt.Sprintf("app.a%d.x.com", i))
+	}
+	alone, with := time.Hour, time.Hour
+	for range 3 {
+		measure := func(existing ...domain.ExistingCertificate) time.Duration {
+			start := time.Now()
+			if _, err := domain.BuildPlan(domain.PlanInput{
+				Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, Existing: existing,
+				Now: now, DiscoveryComplete: true,
+			}); err != nil {
+				t.Fatalf("BuildPlan: %v", err)
+			}
+			return time.Since(start)
+		}
+		alone = min(alone, measure())
+		with = min(with, measure(served("wildcard-x-com", "*.x.com")))
+	}
+	if with > 4*alone {
+		t.Errorf("a plan takes %v with a certificate, but only %v without one", with, alone)
+	}
+}
+
 func TestUncoveredCountsWhatSomebodyHasToLookAt(t *testing.T) {
 	t.Parallel()
 	skipped := []domain.SkippedHost{
@@ -518,6 +579,7 @@ func TestUncoveredCountsWhatSomebodyHasToLookAt(t *testing.T) {
 	// reason without a hostname has to be in the result.
 	want := map[domain.SkipReason]int{
 		domain.ReasonMalformed: 1, domain.ReasonNotIssuable: 2, domain.ReasonMaxCertificates: 1, domain.ReasonMaxDNSNames: 0,
+		domain.ReasonNotRenewed: 0,
 	}
 	if got := domain.Uncovered(skipped); !maps.Equal(got, want) {
 		t.Errorf("Uncovered() = %v, want %v", got, want)

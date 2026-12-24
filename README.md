@@ -286,9 +286,10 @@ somebody else replaced the certificate in Key Vault. The message of `Ready` says
 and [this table](docs/azure-setup.md#a-sync-works-and-still-warns) says what to do.
 
 A certificate that the policy no longer requires stays unless `orphanPolicy` is
-`Prune`. `status.retainedCertificates` lists it with its issuer. A change to the
-policy does not reach it, so **it expires if you remove that issuer**. Once no
-listener uses it, delete its `Certificate` and its `KeyVaultCertificateSync`.
+`Prune`. `status.retainedCertificates` lists it with its issuer. The policy no longer
+changes it, so **it expires if you remove that issuer, or if the CA refuses one of its
+names**. If it refuses a name, take that off the `Certificate` yourself. Once no listener
+uses it, delete its `Certificate`, its Secret and its `KeyVaultCertificateSync`.
 
 ## Monitoring
 
@@ -317,7 +318,7 @@ kubectl create clusterrolebinding certsync-metrics \
 | `certsync_hosts_skipped` | Discovered hostnames a policy is not covering. |
 | `certsync_hosts_uncovered{reason}` | The same without those outside all zones, so each one needs a look. |
 | `certsync_not_ready_since_timestamp_seconds{kind}` | Since when a policy or a sync is not Ready. Absent while it is. |
-| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not in Key Vault. Absent once it is. |
+| `certsync_certificate_pending_since_timestamp_seconds` | Since when a certificate that a policy requires is not issued or not ready in Key Vault. Absent once it is. |
 
 `metrics.prometheusRule.enabled=true` installs these alerts. Each one says what is wrong
 and what to look at first, with the command for it.
@@ -331,7 +332,7 @@ and what to look at first, with the command for it.
 | `CertSyncStale` | A sync has not succeeded for more than 3 hours. |
 | `CertSyncPolicyNotReady` | A policy has not been Ready for 35 minutes. |
 | `CertSyncPolicyCertificateNotIssued` | A certificate of a policy has been pending for 105 minutes. |
-| `CertSyncHostsNotCovered` | A hostname in a zone of a policy has had no certificate for 30 minutes. |
+| `CertSyncHostsNotCovered` | A policy has skipped a hostname in one of its zones for 30 minutes. |
 | `CertSyncOperatorDown` | No running operator has been scraped for 15 minutes. This one is critical. |
 
 `CertSyncOperatorDown` cannot tell operators apart. If the same Prometheus scrapes a
@@ -412,17 +413,28 @@ a zone and the zones inside it, such as `example.com` and `dev.example.com`, int
 policy. The same zone for a second vault needs a policy with another
 `certificateNamespace`.
 
-What a certificate is for is written on its `Certificate` and its sync resource, in the
-annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
-you want that, delete both, and the Secret as well:
+So the names depend on which hostname came first, and the same policy in a new cluster can
+come to others. [Take the Secrets along](docs/azure-setup.md#before-another-cluster-takes-over).
+
+What a certificate is for is written on its `Certificate`, its sync resource and its Secret,
+in the annotation `certsync.vileend.io/covers`. If you delete a policy, the Secrets stay,
+unless cert-manager runs with `--enable-certificate-owner-ref`. By them, a policy that you
+create again usually finds the certificates in its listener list. But nothing renews the
+others any more. So better
+[delete nothing but the policy](docs/azure-setup.md#rename-a-policy-or-create-it-again).
+
+If a new certificate would get another name by now and you want that, take the old one away.
+Keep to this order, because otherwise the operator makes it again at once:
 
 ```bash
-kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
+kubectl delete -n <certificateNamespace> certificate/<name> --cascade=orphan
+kubectl label -n <certificateNamespace> secret/<name>-tls certsync.vileend.io/policy-
+kubectl delete -n <certificateNamespace> kvcs/<name> secret/<name>-tls
 ```
 
 The next pass has a new certificate issued under a new name. Point the listener at it,
-because nothing renews the old one any more. If the old name comes back, the operator
-was faster than `kubectl`. Then run it again.
+because nothing renews the old one any more. If `maxCertificates` is reached, raise it
+first. If the old name comes back, the operator was at work in between. Then do it again.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new
@@ -434,11 +446,22 @@ hostname disappears, the name stays on the certificate until the next renewal.
 Without it the certificate would be issued again at once, and a listener that still
 serves the name would break. If a name gets another certificate, for example because
 it has a zone of its own now, it stays on the old one as well for as long as something
-routes it. Only you know when your listener uses the new one.
+routes it. Only you know when your listener uses the new one. Let's Encrypt refuses to put
+`shop.x.com` and `*.x.com` on one certificate, so in that case it gets only the wildcard,
+which is enough.
 `status.requiredCertificates[].keptNames` shows these names; the listener list leaves
 them out. One of them may also be the reason why an issuance fails. So the unused ones
 leave after a failure, and if the certificate still cannot be renewed, all of them leave
 before it expires.
+
+**A new hostname does not cost the others their certificate.** Those of a zone share one,
+and a CA issues it with all of its names or not at all. If it refuses a new one, for example
+because a CAA record forbids it, the certificate stays as it is, and no other new name gets
+on it either. Halfway between the time when it was due and its expiry, it is renewed without
+the new names, and then they get another try. `CertificatesReady` is False from the start
+and shows what cert-manager says about it. A name that is on the certificate already and is
+refused from then on still stops the renewal. Give that one a zone of its own, or remove its
+route.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a

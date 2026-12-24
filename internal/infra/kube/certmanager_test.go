@@ -143,9 +143,9 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	if got.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" {
 		t.Errorf("annotations = %v, want what it covers, so that a later pass finds it again", got.Annotations)
 	}
-	// A change of the template has cert-manager write the Secret again.
-	if len(got.Spec.SecretTemplate.Annotations) != 0 {
-		t.Errorf("annotations of the Secret = %v, want none", got.Spec.SecretTemplate.Annotations)
+	// Nothing but the Secret is left after the policy was deleted.
+	if covers := map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}; !maps.Equal(got.Spec.SecretTemplate.Annotations, covers) {
+		t.Errorf("annotations of the Secret = %v, want %v", got.Spec.SecretTemplate.Annotations, covers)
 	}
 	if got.Spec.RevisionHistoryLimit == nil || *got.Spec.RevisionHistoryLimit != 1 {
 		t.Errorf("revisionHistoryLimit = %v, want 1 so renewals do not accumulate", got.Spec.RevisionHistoryLimit)
@@ -235,6 +235,10 @@ func TestCertificateWriterExisting(t *testing.T) {
 			Status:     v1alpha1.KeyVaultCertificateSyncStatus{DNSNames: []string{"*.x.com"}},
 		}
 	}
+	generation := func(cert *cmapi.Certificate, now int64) *cmapi.Certificate {
+		cert.Generation = now
+		return cert
+	}
 	expires := func(sync *v1alpha1.KeyVaultCertificateSync) *v1alpha1.KeyVaultCertificateSync {
 		sync.Status.NotAfter = &expiry
 		return sync
@@ -266,6 +270,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 		certificate("issuing", cmapi.CertificateStatus{Conditions: []cmapi.CertificateCondition{
 			condition(cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue),
 		}}),
+		generation(certificate("new-names-not-seen", cmapi.CertificateStatus{
+			RenewalTime: &renewal, NotAfter: &expiry, Conditions: ready,
+		}), 2),
 		certificate("new-names-refused", cmapi.CertificateStatus{
 			RenewalTime: &renewal, NotAfter: &expiry, LastFailureTime: &since, Conditions: notReady,
 		}),
@@ -297,13 +304,20 @@ func TestCertificateWriterExisting(t *testing.T) {
 		{Name: "annotated", Covers: "zone:x.com", Created: created.Time, DNSNames: names, Issued: []string{"*.x.com"}},
 		{Name: "annotated-sync", Covers: "name:x.com", DNSNames: names, Issued: []string{"*.x.com"}},
 		{Name: "annotated-sync-only", Covers: "name:x.com", Created: created.Add(time.Minute), Issued: []string{"*.x.com"}},
-		{Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{
+			Name: "healthy", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: renewal.Time, NotAfter: expiry.Time,
+			ReadySince: since.Time,
+		},
 		{Name: "issuing", DNSNames: names, IssuingSince: since.Time},
+		{Name: "new-names-not-seen", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, ReadySince: since.Time, Behind: true},
 		{Name: "new-names-refused", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, Failed: true, RenewalFailed: true},
 		{Name: "only-a-sync", Issued: []string{"*.x.com"}},
-		{Name: "refused-long-ago", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
+		{Name: "refused-long-ago", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time, ReadySince: since.Time},
 		{Name: "refused-long-ago-and-new-names", DNSNames: names, RenewalTime: renewal.Time, NotAfter: expiry.Time},
-		{Name: "renewal-refused", DNSNames: names, RenewalTime: before.Time, NotAfter: expiry.Time, RenewalFailed: true},
+		{
+			Name: "renewal-refused", DNSNames: names, RenewalTime: before.Time, NotAfter: expiry.Time, RenewalFailed: true,
+			ReadySince: since.Time,
+		},
 		{Name: "renewal-refused-until-it-expired", DNSNames: names, RenewalTime: before.Time, NotAfter: since.Time, Failed: true, RenewalFailed: true},
 		{
 			Name: "secret-gone", DNSNames: names, Issued: []string{"*.x.com"}, RenewalTime: since.Time, NotAfter: expiry.Time,
@@ -312,7 +326,9 @@ func TestCertificateWriterExisting(t *testing.T) {
 	}
 	for i := range got {
 		// The fake client hands times back in the local zone.
-		for _, at := range []*time.Time{&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince, &got[i].Created} {
+		for _, at := range []*time.Time{
+			&got[i].RenewalTime, &got[i].NotAfter, &got[i].IssuingSince, &got[i].ReadySince, &got[i].Created,
+		} {
 			*at = at.UTC()
 		}
 	}
@@ -360,6 +376,14 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 	temporary.Annotations = map[string]string{cmapi.CertificateNameKey: "temporary"}
 	elsewhere := secret("elsewhere-tls", "public", issued)
 	elsewhere.Namespace = "other"
+	annotated := func(name, policy, covers string) *corev1.Secret {
+		out := secret(name, policy, issued)
+		out.Annotations = map[string]string{v1alpha1.AnnotationCovers: covers}
+		return out
+	}
+	// cert-manager has not brought the last change to the Secret yet.
+	ahead := &cmapi.Certificate{ObjectMeta: generatedMeta("ahead", "public")}
+	ahead.Annotations = map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}
 	backup := secret("backup-tls", "public", issued)
 	backup.Labels[v1alpha1.LabelCertificate] = "pruned"
 	byHand := secret("by-hand-tls", "", issued)
@@ -371,8 +395,9 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(certManagerScheme(t)).WithObjects(
 		secret("pruned-tls", "public", issued), secret("empty-tls", "public", nil), secret("broken-tls", "public", []byte("x")), temporary,
-		elsewhere, byHand,
-		secret("another-policy-tls", "private", issued), secret("another-policy-backup", "private", issued),
+		elsewhere, byHand, annotated("annotated-tls", "public", "zone:x.com"), annotated("ahead-tls", "public", "name:x.com"), ahead,
+		// What another policy has a certificate for says nothing about this one.
+		annotated("another-policy-tls", "private", "zone:x.com"), secret("another-policy-backup", "private", issued),
 		// Another policy had the name before, and cert-manager has not issued the new one yet.
 		secret("taken-over-tls", "private", issued), &cmapi.Certificate{ObjectMeta: generatedMeta("taken-over", "public")},
 		// The policy makes none like these, and their names are of no use in Key Vault.
@@ -397,6 +422,8 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 	}
 	names := []string{"*.x.com", "x.com"}
 	want := []domain.ExistingCertificate{
+		{Name: "ahead", Covers: "zone:x.com", InSecret: names},
+		{Name: "annotated", Covers: "zone:x.com", Gone: true, InSecret: names, Created: created.Time, NotAfter: expiry},
 		{Name: "broken", Gone: true, Created: created.Time},
 		{Name: "crowded", Gone: true, Created: created.Time},
 		{Name: "empty", Gone: true, Created: created.Time},

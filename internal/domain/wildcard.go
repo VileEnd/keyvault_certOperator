@@ -55,13 +55,48 @@ type CertificateRequest struct {
 	DNSNames []string
 	// KeptNames are the SANs it carries beyond those, sorted; see keptNames.
 	KeptNames []string
+	// Implied are those of DNSNames that it does not carry, because one of KeptNames is a
+	// wildcard that is good for them.
+	Implied []string
 }
 
 // AllNames returns every SAN the certificate must carry, sorted.
 func (c CertificateRequest) AllNames() []string {
 	names := append(append([]string(nil), c.DNSNames...), c.KeptNames...)
+	names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(c.Implied, name) })
 	sort.Strings(names)
 	return names
+}
+
+// leaveOutImplied leaves out a name such as "shop.x.com" if the certificate gets "*.x.com"
+// as well. Let's Encrypt refuses to put both on one, and the wildcard is enough. If both
+// are in use, the CA has accepted them, and nothing changes.
+//
+// It returns the wildcards that a kept name leaves for. The listener needs these now.
+func (c *CertificateRequest) leaveOutImplied(inUse []string) (needed []string) {
+	names := c.AllNames()
+	implied := func(name string) bool {
+		// Most names are wildcards themselves. Without a look at that first, a zone with very
+		// many names would take minutes.
+		wildcard := wildcardFor(name)
+		return wildcard != "" && slices.Contains(names, wildcard) &&
+			(!slices.Contains(inUse, name) || !slices.Contains(inUse, wildcard))
+	}
+	for _, name := range c.DNSNames {
+		if implied(name) {
+			c.Implied = append(c.Implied, name)
+		}
+	}
+	var kept []string
+	for _, name := range c.KeptNames {
+		if implied(name) {
+			needed = append(needed, wildcardFor(name))
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	c.KeptNames = kept
+	return needed
 }
 
 // SkippedHost records a hostname that was deliberately not covered, and why.
@@ -83,6 +118,7 @@ const (
 	ReasonNotIssuable      SkipReason = "not_issuable"
 	ReasonMaxCertificates  SkipReason = "max_certificates"
 	ReasonMaxDNSNames      SkipReason = "max_dns_names"
+	ReasonNotRenewed       SkipReason = "not_renewed"
 )
 
 var skipMessages = map[SkipReason]string{
@@ -91,6 +127,8 @@ var skipMessages = map[SkipReason]string{
 	ReasonNotIssuable:      "a public CA would refuse the certificate because of this name",
 	ReasonMaxCertificates:  "maxCertificates reached; certificate not planned",
 	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
+	ReasonNotRenewed: "the certificate could not be renewed with this new name and expires soon, " +
+		"so it is renewed without the name first",
 }
 
 // Uncovered counts the hostnames inside a zone that get no certificate, by reason.
@@ -198,19 +236,19 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	var plan Plan
 	// zone -> set of required DNS names
 	required := map[string]map[string]struct{}{}
-	// The same names in one set, before any limit applies.
-	routed := map[string]struct{}{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
-	requested, issued := map[string]int{}, map[string]struct{}{}
+	requested, issued, routed := map[string]int{}, map[string]struct{}{}, routedNames{}
 	for _, cert := range in.Existing {
 		existing[cert.Name] = cert
 		for _, name := range cert.names() {
+			routed[name] = map[string]struct{}{}
 			if best, ok := requested[name]; !ok || standing(cert) < best {
 				requested[name] = standing(cert)
 			}
 		}
 		for _, name := range cert.inUse() {
+			routed[name] = map[string]struct{}{}
 			issued[name] = struct{}{}
 		}
 	}
@@ -252,6 +290,10 @@ func BuildPlan(in PlanInput) (Plan, error) {
 				plan.Skipped = append(plan.Skipped, SkippedHost{
 					Host: host, Reason: ReasonNotIssuable, Detail: name + " " + problem,
 				})
+				// A certificate may have another name for the hostname, from before the
+				// zones changed. That one has to stay. Nothing waits for the one here.
+				routed.add(host, name)
+				delete(routed, name)
 				continue
 			}
 		}
@@ -260,7 +302,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			required[zone] = map[string]struct{}{}
 		}
 		required[zone][name] = struct{}{}
-		routed[name] = struct{}{}
+		routed.add(host, name)
 	}
 
 	grouping := in.Grouping
@@ -275,9 +317,9 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
+	in.nameCertificates(certs, zones, grouping)
 
-	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
+	certs, overflow := in.applyLimit(certs, existing)
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
 			delete(required[cert.Zone], name)
@@ -292,9 +334,38 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			if grouping == GroupingPerZone {
 				cert.DNSNames = sortedKeys(required[cert.Zone])
 			}
-			cert.KeptNames = in.keptNames(*cert, have, zones, routed)
+			var waiting []string
+			cert.DNSNames, waiting = have.renewable(cert.DNSNames, in.Now)
+			cert.KeptNames = in.keptNames(*cert, have, zones, routed, waiting)
+			if len(cert.DNSNames)+len(cert.KeptNames) == 0 {
+				cert.DNSNames, waiting = waiting, nil // There would be nothing left to renew.
+			}
+			var later, instead []string
+			for _, name := range waiting {
+				if GoodFor(cert.KeptNames, name) {
+					cert.DNSNames = append(cert.DNSNames, name) // It gets left out below.
+					continue
+				}
+				later = append(later, name)
+				delete(required[cert.Zone], name)
+				plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonNotRenewed})
+			}
+			// The hostname of such a name can have another one here, from before the zones
+			// changed. Until then, its listener needs that one, so it is planned instead.
+			cert.KeptNames = slices.DeleteFunc(cert.KeptNames, func(name string) bool {
+				if !routed.anyOf(name, later) {
+					return false
+				}
+				instead = append(instead, name)
+				return true
+			})
+			cert.DNSNames = append(cert.DNSNames, instead...)
+			slices.Sort(cert.DNSNames)
+			// After what the listeners need comes what is being ordered, because for another new name
+			// the order would start again.
+			first := [][]string{have.latest(), cert.leaveOutImplied(have.inUse()), have.names()}
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
-			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, have.names(), requested)
+			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
 		}
 		for _, name := range cert.DNSNames {
 			delete(required[cert.Zone], name)
@@ -315,18 +386,23 @@ func BuildPlan(in PlanInput) (Plan, error) {
 // capDNSNames returns those of one zone's names that get one of the places, if there are
 // more names than that. Both lists are sorted.
 //
-// The names in first come first. Then come the zone's own wildcard and apex, then names
-// an existing certificate already carries, the one most likely in use before the others,
-// then the rest in sort order. The cap applies to the zone as a whole under either
-// grouping: it is what bounds how much issuance one zone can be made to ask for.
-func capDNSNames(zone string, names []string, places int, first []string, existing map[string]int) []string {
+// The names in the lists in first come first, one list after the other. In each of them, and
+// among the rest, the zone's own wildcard and apex come first, then names an existing
+// certificate already carries, the one most likely in use before the others, then the others
+// in sort order. The cap applies to the zone as a whole under either grouping: it is what
+// bounds how much issuance one zone can be made to ask for.
+func capDNSNames(zone string, names []string, places int, first [][]string, existing map[string]int) []string {
 	if len(names) <= places {
 		return names
 	}
-	rank := func(name string) int {
-		if slices.Contains(first, name) {
-			return -2
+	list := func(name string) int {
+		i := slices.IndexFunc(first, func(names []string) bool { return slices.Contains(names, name) })
+		if i < 0 {
+			return len(first)
 		}
+		return i
+	}
+	rank := func(name string) int {
 		if name == "*."+zone || name == zone {
 			return -1
 		}
@@ -336,10 +412,61 @@ func capDNSNames(zone string, names []string, places int, first []string, existi
 		return standing(ExistingCertificate{})
 	}
 	names = slices.Clone(names)
-	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+	slices.SortStableFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(list(a), list(b)), cmp.Compare(rank(a), rank(b)))
+	})
 	names = names[:places]
 	slices.Sort(names)
 	return names
+}
+
+// routedNames has the DNS names of the existing certificates. For each of them it has the
+// names that are planned, before any limit applies, for the discovered hostnames that it is
+// good for.
+//
+// The two can differ. "shop.x.com" needs "*.x.com", until it is a zone of its own. The
+// old name goes on serving it, and a listener may still use that.
+type routedNames map[string]map[string]struct{}
+
+func (r routedNames) add(host, planned string) {
+	for _, name := range []string{host, wildcardFor(host)} {
+		if r[name] != nil {
+			r[name][planned] = struct{}{}
+		}
+	}
+}
+
+// need reports whether a hostname needs this name on a certificate with these other names,
+// because the one that is planned for the hostname is not among them.
+func (r routedNames) need(name string, others []string) bool {
+	for planned := range r[name] {
+		if !slices.Contains(others, planned) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyOf reports whether a hostname that this name is good for needs one of these.
+func (r routedNames) anyOf(name string, planned []string) bool {
+	return slices.ContainsFunc(planned, func(other string) bool {
+		_, ok := r[name][other]
+		return ok
+	})
+}
+
+// GoodFor reports whether a certificate with these names is good for a hostname.
+func GoodFor(names []string, host string) bool {
+	return slices.Contains(names, host) || slices.Contains(names, wildcardFor(host))
+}
+
+// wildcardFor returns the wildcard that is good for a hostname, or "" if that is one itself.
+func wildcardFor(host string) string {
+	_, parent, _ := strings.Cut(host, ".")
+	if strings.HasPrefix(host, "*.") {
+		return ""
+	}
+	return "*." + parent
 }
 
 // requiredName maps one discovered hostname to the SAN that must cover it.
@@ -369,8 +496,11 @@ func requiredName(host, zone string) (string, error) {
 
 // The limits Let's Encrypt applies to a name, which hold for every public CA in
 // some form. https://github.com/letsencrypt/boulder/blob/main/policy/pa.go
+//
+// A name in DNS has at most 253 characters. The one that the CA looks up to see whether
+// the domain is ours has to fit as well.
 const (
-	maxNameLength  = 253
+	maxNameLength  = 253 - len("_acme-challenge.")
 	maxNameLabels  = 10
 	maxLabelLength = 63
 )
@@ -484,15 +614,19 @@ func newRequest(zone string, grouping Grouping, nameSeed string, dnsNames []stri
 // applyLimit enforces MaxCertificates. Certificates that a listener may use come
 // first, those of the last pass before the others that exist. Going by sort order
 // alone would let an unrelated zone push one of them out, and it would get no new
-// names from then on.
-func applyLimit(certs []CertificateRequest, max int, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
+// names from then on. No listener uses one that was never issued, so it gives its place
+// back to one that was.
+func (in PlanInput) applyLimit(certs []CertificateRequest, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
+	max := in.MaxCertificates
 	if max <= 0 || len(certs) <= max {
 		return certs, nil
 	}
 	ranked := slices.Clone(certs)
-	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int {
-		return cmp.Compare(standing(existing[a.Name]), standing(existing[b.Name]))
-	})
+	rank := func(cert CertificateRequest) []int64 {
+		have := existing[cert.Name]
+		return []int64{unless(len(have.inUse()) > 0 && !have.over(in.Now)), int64(standing(have))}
+	}
+	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int { return slices.Compare(rank(a), rank(b)) })
 	kept, overflow = ranked[:max], ranked[max:]
 	slices.SortFunc(kept, byName)
 	return kept, overflow

@@ -83,6 +83,9 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
 		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
+		have.ReadySince = since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue)
+		ready := condition(cert, cmapi.CertificateConditionReady)
+		have.Behind = ready != nil && ready.ObservedGeneration != cert.Generation
 
 		// Without the Secret, cert-manager does not know these two times. The certificate
 		// is due then, and the one in Key Vault expires when it always did.
@@ -99,7 +102,7 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.RenewalFailed = cert.Status.LastFailureTime != nil && !cert.Status.LastFailureTime.Time.Before(due)
 		// After a failed renewal the certificate is still Ready, because the one
 		// it has is good. It is not when its names changed.
-		have.Failed = have.RenewalFailed && since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue).IsZero()
+		have.Failed = have.RenewalFailed && have.ReadySince.IsZero()
 		found[cert.Name] = have
 	}
 
@@ -116,7 +119,10 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		mine := secret.Labels[v1alpha1.LabelPolicy] == LabelValue(policy)
 		have, exists := found[name]
 		if !exists || !mine {
-			have = domain.ExistingCertificate{Name: name, Gone: true, Created: secret.CreationTimestamp.Time}
+			have = domain.ExistingCertificate{Name: name, Created: secret.CreationTimestamp.Time, Gone: true}
+			if mine {
+				have.Covers = secret.Annotations[v1alpha1.AnnotationCovers]
+			}
 		}
 		// If nobody can tell what is in there, the name is still taken, except for a
 		// certificate that would get the same one.
@@ -291,6 +297,10 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 				v1alpha1.LabelPolicy:      cert.Labels[v1alpha1.LabelPolicy],
 				v1alpha1.LabelCertificate: cert.Labels[v1alpha1.LabelCertificate],
 			},
+			// The Secret is all that stays if the policy is deleted. This tells a policy that is
+			// created again which certificate was in use. cert-manager writes it to the Secret
+			// without issuing anything.
+			Annotations: map[string]string{v1alpha1.AnnotationCovers: req.Covers},
 		}
 
 		// PKCS#8 is the only private key encoding Key Vault accepts. The

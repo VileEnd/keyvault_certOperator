@@ -5,11 +5,13 @@ package e2e
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +45,7 @@ var (
 // vault that can never be deleted, and a new name takes the certificate away
 // from the listener that uses it.
 //
-// Two things do change, see upgraded.
+// Some things do change, see upgraded.
 //
 // Both programs run with the CRDs and the ClusterRole of this checkout. An
 // upgrade installs those first, and a cluster that pins the old image keeps it
@@ -146,9 +148,17 @@ func testUpgradeFrom(t *testing.T, released string) {
 	if err := poll(time.Minute, func() error { return h.lookedAt(ctx, restart) }); err != nil {
 		t.Errorf("the new program is not done with every object: %v", err)
 	}
+	// cert-manager may still be busy with the Secrets.
+	upgraded := before.upgraded()
+	_ = poll(30*time.Second, func() error {
+		if differences := upgraded.diff(h.snapshot(t)); len(differences) > 0 {
+			return errors.New(differences[0])
+		}
+		return nil
+	})
 	// One change can cause the next: a new spec, a new certificate, an import.
 	time.Sleep(3 * time.Second)
-	for _, difference := range before.upgraded().diff(h.snapshot(t)) {
+	for _, difference := range upgraded.diff(h.snapshot(t)) {
 		t.Error(difference)
 	}
 	if t.Failed() {
@@ -478,14 +488,33 @@ func (s snapshot) upgraded() snapshot {
 			delete(fields, "metadata.finalizers[0]")
 		}
 		// Since 0.4.0 it writes down what it made a resource for.
+		policy, generated := fields["metadata.labels."+v1alpha1.LabelPolicy]
+		if !generated {
+			continue
+		}
+		const covers = "annotations." + v1alpha1.AnnotationCovers
+		purpose := "zone:" + strings.TrimPrefix(policy, "e2e-") + ".example"
 		kind, _, _ := strings.Cut(object, " ")
 		if kind == "Certificate" || kind == "KeyVaultCertificateSync" {
-			if policy, ok := fields["metadata.labels."+v1alpha1.LabelPolicy]; ok {
-				fields["metadata.annotations."+v1alpha1.AnnotationCovers] = "zone:" + strings.TrimPrefix(policy, "e2e-") + ".example"
-			}
+			fields["metadata."+covers] = purpose
+		}
+		// Since 0.5.1 the Secret says it as well. cert-manager takes that from the Certificate
+		// and issues nothing.
+		if template := "spec.secretTemplate." + covers; kind == "Certificate" && fields[template] == "" {
+			fields[template] = purpose
+			fields["metadata.generation"] = nextGeneration(fields["metadata.generation"])
+		}
+		if kind == "Secret" && certManagerRuns() {
+			fields["metadata."+covers] = purpose
 		}
 	}
 	return after
+}
+
+// nextGeneration is what the API server counts up when a spec changes.
+func nextGeneration(generation string) string {
+	n, _ := strconv.Atoi(generation)
+	return strconv.Itoa(n + 1)
 }
 
 // flatten gives every single value a path, so that a difference names the field

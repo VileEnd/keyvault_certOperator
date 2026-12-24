@@ -117,11 +117,15 @@ expect_running() {
 # Prints what must not change in our resources. Another spec makes cert-manager
 # issue a new certificate, and another UID means that something was deleted.
 resources() {
-  # Versions before 0.4.0 do not write down what a certificate is for.
-  local new=""
+  # Versions before 0.4.0 do not write down what a certificate is for, and those before
+  # 0.5.1 not in the template for its Secret. cert-manager issues nothing for a new template.
+  local new="" template=false
   if [[ "$RELEASE" == v0.[1-3].* ]]; then new=certsync.vileend.io/covers; fi
+  if [[ "$RELEASE" == v0.[1-4].* || "$RELEASE" == v0.5.0 ]]; then template=true; fi
   kubectl get wildcardcertificatepolicies,keyvaultcertificatesyncs,certificates.cert-manager.io -A -o json |
-    jq --arg new "$new" '[.items[] | {kind, spec} + (.metadata | {namespace, name, uid, generation, labels, annotations, ownerReferences})
+    jq --arg new "$new" --argjson template "$template" '[.items[]
+      | if $template and .kind == "Certificate" then del(.spec.secretTemplate.annotations, .metadata.generation) else . end
+      | {kind, spec} + (.metadata | {namespace, name, uid, generation, labels, annotations, ownerReferences})
       | .annotations |= ((. // {}) | del(.[$new]))]'
 }
 

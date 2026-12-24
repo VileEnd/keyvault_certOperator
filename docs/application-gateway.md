@@ -26,7 +26,11 @@ For a single sync resource, the same value is at
 `status.secretIdentifier`.
 
 The name at the end of the URI stays the same, whatever hostnames come or go. A
-listener that you wired once keeps getting the certificate for its hostnames.
+listener that you wired once keeps getting the certificate for its hostnames. A new
+cluster can come to other names, unless you
+[take the Secrets along](azure-setup.md#before-another-cluster-takes-over). So can a policy
+with another name, unless you
+[rename it like this](azure-setup.md#rename-a-policy-or-create-it-again).
 
 If the operator cannot be sure that it saw every hostname, for example because a
 source you enabled is missing, this list stays as it was, and the policy's
@@ -173,7 +177,7 @@ Wire up all three:
 # each one about every hour, so a shorter limit fires on a healthy system.
 (time() - certsync_last_success_timestamp_seconds) > 10800
 
-# Hostnames in a zone of a policy that none of its certificates covers
+# Hostnames that a policy has skipped although they are in one of its zones
 certsync_hosts_uncovered > 0
 ```
 

@@ -147,10 +147,10 @@ type WildcardCertificatePolicySpec struct {
 	// MaxCertificates caps how many certificates may be planned. The overflow is
 	// reported in status rather than issued.
 	//
-	// At the cap, certificates that already exist keep their slot and the new
-	// one overflows. The alternative -- planning the first N by name -- means
-	// adding a zone that sorts early evicts an unrelated certificate, which then
-	// gets no new names although it is being served.
+	// At the cap, certificates that were issued keep their slot and the new one
+	// overflows. The alternative -- planning the first N by name -- means adding a
+	// zone that sorts early evicts an unrelated certificate, which then gets no new
+	// names although it is being served.
 	// +optional
 	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=1
@@ -221,7 +221,9 @@ type PlannedCertificate struct {
 	// DNSNames are the subject alternative names it must carry, truncated to
 	// the first 100. The issued Certificate always carries the full set; only
 	// this report is bounded, because an unbounded status field would put every
-	// SAN of every certificate into etcd on every reconcile.
+	// SAN of every certificate into etcd on every reconcile. If one of keptNames is a
+	// wildcard that is good for a name, the certificate has only the wildcard,
+	// because Let's Encrypt refuses to put both on one.
 	// +kubebuilder:validation:MaxItems=100
 	DNSNames []string `json:"dnsNames"`
 	// KeptNames are names the certificate carries in addition, because a listener
@@ -326,8 +328,9 @@ type WildcardCertificatePolicyStatus struct {
 
 	// RetainedCertificates are certificates that this policy generated and does not
 	// require any more. They go on being renewed and synced, but a change to the
-	// policy does not reach them: one whose issuer is removed will expire. When no
-	// listener uses such a certificate, delete its Certificate and its sync resource.
+	// policy does not reach them: one expires if its issuer is removed, or if the CA
+	// refuses one of its names. When no listener uses such a certificate, delete its
+	// Certificate, its Secret and its sync resource.
 	// +optional
 	// +kubebuilder:validation:MaxItems=100
 	RetainedCertificates []RetainedCertificate `json:"retainedCertificates,omitempty"`

@@ -8,8 +8,8 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 ## 0.5.1
 
-It fixes mistakes in zones with more than 100 hostnames, and between policies with the same
-`certificateNamespace`.
+It fixes mistakes in zones with more than 100 hostnames or with one that the CA refuses, and
+between policies with the same `certificateNamespace`.
 
 **New**
 
@@ -23,7 +23,8 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
 - **A full certificate keeps the names that are in use.** A certificate holds 100 names. In
   a zone with more, a new hostname could push out one that a listener still uses. Now the
   new one waits in `status.skippedHosts`, until the certificate renews and one of its names
-  is no longer routed. If all stay in use, add a zone for the new hostname, such as
+  is no longer routed. If its route comes back before the CA has issued the new certificate,
+  it gets the place back. If all stay in use, add a zone for the new hostname, such as
   `new.x.com`, and it gets a certificate of its own. 0.4.0 fixed only a part of this.
 - **Policies no longer take each other's certificate names.** With zones like
   `foo.example.com` and `foo-example.com`, the second policy never got a certificate. With
@@ -33,6 +34,29 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
   your policies says that a certificate belongs to another policy, it gets one under a new
   name with the upgrade. Point your listeners at the name in its
   `status.applicationGateway.listeners`.
+- **A new hostname no longer costs the others their certificate.** The hostnames of a zone
+  share one, and a CA issues it with all of its names or not at all. If it refused a new
+  one, the certificate could not be renewed any more and expired. Now it is renewed in time
+  without the new names. `CertificatesReady` is False and shows what cert-manager says.
+  [What still stops a renewal](README.md#design-decisions-worth-knowing).
+- **A policy that is deleted and created again goes on with the certificates in its listener
+  list.** It could take an older one instead, for example after a change of `grouping`, and
+  nothing renewed the one that the listener uses. Now it does so only if a retained one for
+  the same zone was renewed later.
+- **A name stays on its certificate as long as a routed hostname needs it.** If `shop.x.com`
+  got a zone of its own and nothing else needed `*.x.com`, that name left the old certificate
+  at the next renewal, although the listener of `shop.x.com` still used it.
+- **A wider zone no longer fails at Let's Encrypt.** If `x.com` took the place of the zone
+  `shop.x.com`, the certificate asked for `shop.x.com` and `*.x.com`. Let's Encrypt refuses to
+  put both on one. Now it gets only the wildcard, which is enough.
+- **You can take back a change of the zones that the CA refused.** When you went back to the
+  old zone, the policy made another certificate, and nothing renewed the one that the
+  listener uses. Now that one goes on.
+- **At `maxCertificates`, a certificate that is in use gets its place back from one that was
+  never issued.** Before, that one could keep the place for good, if the last route of the
+  other was gone for a moment.
+- **A hostname with a very long domain no longer blocks its zone.** No public CA can check a
+  domain with more than 237 characters, so the hostname is skipped now.
 - **An upgrade from 0.2.0 or 0.3.0 no longer mixes up two certificates.** If one policy has
   zones like the two above, 0.4.0 and 0.5.0 could take the certificate of one for that of
   the other. They then asked for a third one and, with `orphanPolicy: Prune`, stopped
@@ -43,6 +67,10 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
 
 **Changed**
 
+- The first pass adds the annotation `certsync.vileend.io/covers` to the Secret of every
+  certificate that a policy requires, by way of its `Certificate`. Nothing is issued or
+  imported again. `CertificatesReady` is False until the policy looks at them again, which
+  takes a minute or two.
 - The role no longer allows `get`, nor `patch` for a status, because no version uses them.
   That does not hide any Secret, because `list` shows its content as well.
   [`secretNamespaces`](docs/install.md#read-secrets-in-fewer-namespaces) does.
@@ -58,6 +86,10 @@ there because the certificate already carries 100 names, the older version puts 
 once. It takes off another one for it, and a listener may use that. So first remove the
 routes of the hostnames that wait. If a `*.x.com` waits because of `issueZoneWildcards`,
 switch that off.
+
+Look at `CertificatesReady` as well. If it is False because the CA refuses a new hostname,
+remove the route of that too. As long as it is there, the older version cannot renew the
+certificate of the zone.
 
 ## 0.5.0
 
@@ -122,9 +154,9 @@ A certificate keeps its name in Key Vault.
 **Before you go back to 0.3.0 or older**, set `orphanPolicy: Retain` in every policy that
 has `Prune`. Older versions name the certificates after their hostnames again. If
 hostnames have changed in the meantime, such a version makes a second certificate, and
-with `Prune` it deletes the one that your listener uses. Before you set `Prune` again, in
-any version, point your listeners at the certificates that `status.applicationGateway`
-names.
+with `Prune` it deletes the one that your listener uses. Keep `Retain` until you have
+upgraded again. Before you set `Prune`, point your listeners at the certificates that
+`status.applicationGateway` names.
 
 ## 0.3.0
 
@@ -240,7 +272,10 @@ about six minutes after the upgrade, and the last ones within two hours.
 
 **Before you go back to 0.2.0 or older**, replace a `vaultURL` with `vaultcore`,
 `privatelink.vaultcore` or `:443` in it by `keyVault.name`. Older versions cannot log in
-there, so nothing would renew the certificates in Key Vault.
+there, so nothing would renew the certificates in Key Vault. A policy does not change the
+sync resources of its retained certificates, so do it there too, and write the plain name
+of the vault into `azure.allowedVaults`. If you have set `metrics.serviceMonitor.apiVersion`,
+switch `metrics.serviceMonitor.enabled` off, or Helm refuses the older chart.
 
 ## 0.2.0
 
@@ -254,9 +289,9 @@ One bad entry no longer harms the others.
   renewal or a failed issuance, and longer if something still routes it. The new status
   field `keptNames` shows such names. They never cost you the certificate: if it cannot
   be renewed, they leave it in time.
-- **A hostname that the CA refuses no longer blocks its zone.** The zone's
-  certificate could not be renewed any more, and the policy still said Ready. Names
-  that every public CA refuses are now skipped and listed in `status.skippedHosts`.
+- **A hostname that every public CA refuses no longer blocks its zone.** The zone's
+  certificate could not be renewed any more, and the policy still said Ready. Such
+  names are now skipped and listed in `status.skippedHosts`.
   With a private CA too, except for those that it has already issued.
 - **One typo no longer stops everything.** A `resyncInterval` such as `1d` in a
   single resource stopped the operator for all of them. It now counts as `1h` and
@@ -329,6 +364,8 @@ One bad entry no longer harms the others.
   them, point it at the one that `status.applicationGateway` names for it.
 - With `orphanPolicy: Prune`, set `Retain` first. Version 0.1.x also deletes
   certificates that have no replacement in Key Vault.
+- Remove the routes of hostnames that `status.skippedHosts` lists because a public CA would
+  refuse them. Version 0.1.x asks for them, and then the CA refuses the whole certificate.
 
 ## 0.1.4
 

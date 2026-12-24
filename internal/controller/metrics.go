@@ -53,14 +53,14 @@ var (
 
 	certificatePendingSince = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "certsync_certificate_pending_since_timestamp_seconds",
-		Help: "Since when a certificate a policy requires is not issued or not in Key Vault, in unix seconds. Absent once it is.",
+		Help: "Since when a certificate a policy requires is not issued or not ready in Key Vault, in unix seconds. Absent once it is.",
 	}, []string{"policy", "certificate"})
 
 	// hostsSkipped counts what lies outside of all zones as well, which is not a
 	// problem. This one counts only what somebody has to look at.
 	hostsUncovered = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "certsync_hosts_uncovered",
-		Help: "Hostnames in a zone of a policy that none of its certificates covers, by reason.",
+		Help: "Hostnames that a policy has skipped although they are in one of its zones, by reason.",
 	}, []string{"policy", "reason"})
 )
 

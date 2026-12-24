@@ -331,12 +331,15 @@ func TestRecordPlanKeepsTheListWhileDiscoveryIsInDoubt(t *testing.T) {
 	before := []v1alpha1.PlannedCertificate{
 		entry("a", []string{"*.x.com", "gone.x.com"}, []string{"long-gone.x.com"}),
 		entry("b", []string{"*.b.x.com"}, nil),
-		entry("deleted-by-hand", []string{"*.d.x.com"}, nil),
+		// This one gets wildcards for two of them, and is not good for the last one any more.
+		entry("d", []string{"a.d.x.com", "a.e.x.com", "f.x.com"}, nil),
+		entry("deleted-by-hand", []string{"*.y.x.com"}, nil),
 	}
 	state := app.DesiredState{
 		Certificates: []app.DesiredCertificate{
 			planned("a", []string{"*.x.com"}, []string{"gone.x.com", "long-gone.x.com"}),
 			planned("c", []string{"*.c.x.com"}, nil),
+			planned("d", []string{"*.d.x.com"}, []string{"*.e.x.com"}),
 		},
 		Orphans: []domain.Orphan{{Name: "b"}, {Name: "never-listed"}},
 	}
@@ -351,11 +354,13 @@ func TestRecordPlanKeepsTheListWhileDiscoveryIsInDoubt(t *testing.T) {
 			entry("a", []string{"*.x.com", "gone.x.com"}, []string{"long-gone.x.com"}),
 			entry("b", []string{"*.b.x.com"}, nil),
 			entry("c", []string{"*.c.x.com"}, nil),
-		}, []string{"*.x.com gone.x.com", "*.b.x.com", "*.c.x.com"}, metav1.ConditionFalse},
+			entry("d", []string{"*.d.x.com", "a.d.x.com", "a.e.x.com"}, []string{"*.e.x.com"}),
+		}, []string{"*.x.com gone.x.com", "*.b.x.com", "*.c.x.com", "*.d.x.com a.d.x.com a.e.x.com"}, metav1.ConditionFalse},
 		{"certain", "", []v1alpha1.PlannedCertificate{
 			entry("a", []string{"*.x.com"}, []string{"gone.x.com", "long-gone.x.com"}),
 			entry("c", []string{"*.c.x.com"}, nil),
-		}, []string{"*.x.com", "*.c.x.com"}, metav1.ConditionTrue},
+			entry("d", []string{"*.d.x.com"}, []string{"*.e.x.com"}),
+		}, []string{"*.x.com", "*.c.x.com", "*.d.x.com"}, metav1.ConditionTrue},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

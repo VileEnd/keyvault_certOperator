@@ -188,8 +188,8 @@ tests:
         summary: Certificate wildcard-x-com expires in 13d 22h 59m 0s
         description: >-
           No renewed certificate from certs/wildcard-x-com has reached Key Vault. If cert-manager renews it, look
-          at the Certificate first, then at the sync:
-          kubectl describe certificate -n certs wildcard-x-com
+          at the Certificate first, then at the sync: kubectl describe certificate -n certs wildcard-x-com. If
+          none has this name, take the one with the Secret of the sync: kubectl get certificate -n certs
   - alertname: CertSyncCertificateExpiryImminent
     eval_time: 2h
 
@@ -214,8 +214,9 @@ tests:
         summary: Certificate wildcard-x-com expires in 2d 23h 44m 0s
         description: >-
           Application Gateway will serve an expired certificate for certs/wildcard-x-com unless it is renewed and
-          synced. If cert-manager renews it, look at the Certificate first, then at the sync:
-          kubectl describe certificate -n certs wildcard-x-com
+          synced. If cert-manager renews it, look at the Certificate first, then at the sync: kubectl describe
+          certificate -n certs wildcard-x-com. If none has this name, take the one with the Secret of the sync:
+          kubectl get certificate -n certs
 
 # From 2028-02-16 on, Let's Encrypt issues for 45 days, and cert-manager renews when a
 # third of that is left. This starts one day before the renewal and ends one day after.
@@ -284,7 +285,7 @@ tests:
           condition first:
           kubectl describe wildcardcertificatepolicy public
 
-- name: a hostname without a certificate raises CertSyncHostsNotCovered for its reason
+- name: a skipped hostname raises CertSyncHostsNotCovered for its reason
   interval: 1m
   input_series:
   - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="malformed",pod="a",instance="a:8443"}
@@ -303,7 +304,7 @@ tests:
         policy: public
         reason: max_certificates
       exp_annotations:
-        summary: Policy public leaves 2 hostname(s) without a certificate
+        summary: Policy public has skipped 2 hostname(s) in its zones
         description: >-
           The reason is max_certificates. The policy lists them in status.skippedHosts:
           kubectl describe wildcardcertificatepolicy public
