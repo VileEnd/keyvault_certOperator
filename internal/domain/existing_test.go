@@ -362,6 +362,7 @@ func TestBuildPlanJudgesEachOrphan(t *testing.T) {
 func TestBuildPlanSkipsWhatNoPublicCAIssues(t *testing.T) {
 	t.Parallel()
 	label := strings.Repeat("a", 63)
+	long := strings.Repeat("b", 39) + "." + strings.Repeat(label+".", 3)
 	tests := []struct {
 		name, host string
 		required   string // empty when the host has to be skipped
@@ -376,7 +377,9 @@ func TestBuildPlanSkipsWhatNoPublicCAIssues(t *testing.T) {
 		{"eleven labels in the name", "h.9.8.7.6.5.4.3.2.1.x.com", ""},
 		{"a label of 63 characters", "app." + label + ".x.com", "*." + label + ".x.com"},
 		{"a label of 64 characters", "app." + label + "a.x.com", ""},
-		{"a name over 253 characters", "app." + strings.Repeat(label+".", 4) + "x.com", ""},
+		// The CA looks up "_acme-challenge." in front of it, and DNS stops at 253 characters.
+		{"a name of 237 characters", "app." + long + "x.com", "*." + long + "x.com"},
+		{"a name of 238 characters", "app.a" + long + "x.com", ""},
 		{"an explicit wildcard", "*.pr--42.x.com", ""},
 	}
 	for _, tc := range tests {

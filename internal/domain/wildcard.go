@@ -369,8 +369,11 @@ func requiredName(host, zone string) (string, error) {
 
 // The limits Let's Encrypt applies to a name, which hold for every public CA in
 // some form. https://github.com/letsencrypt/boulder/blob/main/policy/pa.go
+//
+// A name in DNS has at most 253 characters. The one that the CA looks up to see whether
+// the domain is ours has to fit as well.
 const (
-	maxNameLength  = 253
+	maxNameLength  = 253 - len("_acme-challenge.")
 	maxNameLabels  = 10
 	maxLabelLength = 63
 )

@@ -33,6 +33,8 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
   your policies says that a certificate belongs to another policy, it gets one under a new
   name with the upgrade. Point your listeners at the name in its
   `status.applicationGateway.listeners`.
+- **A hostname with a very long domain no longer blocks its zone.** No public CA can check a
+  domain with more than 237 characters, so the hostname is skipped now.
 - **An upgrade from 0.2.0 or 0.3.0 no longer mixes up two certificates.** If one policy has
   zones like the two above, 0.4.0 and 0.5.0 could take the certificate of one for that of
   the other. They then asked for a third one and, with `orphanPolicy: Prune`, stopped
