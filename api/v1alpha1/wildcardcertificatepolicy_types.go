@@ -221,7 +221,9 @@ type PlannedCertificate struct {
 	// DNSNames are the subject alternative names it must carry, truncated to
 	// the first 100. The issued Certificate always carries the full set; only
 	// this report is bounded, because an unbounded status field would put every
-	// SAN of every certificate into etcd on every reconcile.
+	// SAN of every certificate into etcd on every reconcile. If one of keptNames is a
+	// wildcard that is good for a name, the certificate has only the wildcard,
+	// because Let's Encrypt refuses to put both on one.
 	// +kubebuilder:validation:MaxItems=100
 	DNSNames []string `json:"dnsNames"`
 	// KeptNames are names the certificate carries in addition, because a listener

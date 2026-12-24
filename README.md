@@ -434,7 +434,9 @@ hostname disappears, the name stays on the certificate until the next renewal.
 Without it the certificate would be issued again at once, and a listener that still
 serves the name would break. If a name gets another certificate, for example because
 it has a zone of its own now, it stays on the old one as well for as long as something
-routes it. Only you know when your listener uses the new one.
+routes it. Only you know when your listener uses the new one. Let's Encrypt refuses to put
+`shop.x.com` and `*.x.com` on one certificate, so in that case it gets only the wildcard,
+which is enough.
 `status.requiredCertificates[].keptNames` shows these names; the listener list leaves
 them out. One of them may also be the reason why an issuance fails. So the unused ones
 leave after a failure, and if the certificate still cannot be renewed, all of them leave

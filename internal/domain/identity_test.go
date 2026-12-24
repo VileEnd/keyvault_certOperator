@@ -524,7 +524,7 @@ func TestAListenerNeverLosesItsCertificate(t *testing.T) {
 				}
 			}
 			for l := range listeners {
-				if slices.Contains(cluster.certificates[l.certificate], l.dnsName) {
+				if serves(cluster.certificates[l.certificate], l.dnsName) {
 					continue
 				}
 				if cluster.allows(l.dnsName) {
@@ -604,7 +604,7 @@ func TestWhatACertificateIsForDecidesItsName(t *testing.T) {
 				names[cert.Covers], purposes[cert.Name] = cert.Name, cert.Covers
 
 				for _, dnsName := range cluster.certificates[cert.Name] {
-					if !renewal && cluster.allows(dnsName) && !slices.Contains(cert.AllNames(), dnsName) {
+					if !renewal && cluster.allows(dnsName) && !serves(cert.AllNames(), dnsName) {
 						t.Fatalf("seed %d, pass %d: %s has lost %s, and it was not renewed", seed, pass, cert.Name, dnsName)
 					}
 				}

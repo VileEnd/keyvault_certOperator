@@ -55,13 +55,45 @@ type CertificateRequest struct {
 	DNSNames []string
 	// KeptNames are the SANs it carries beyond those, sorted; see keptNames.
 	KeptNames []string
+	// Implied are those of DNSNames that it does not carry, because one of KeptNames is a
+	// wildcard that is good for them.
+	Implied []string
 }
 
 // AllNames returns every SAN the certificate must carry, sorted.
 func (c CertificateRequest) AllNames() []string {
 	names := append(append([]string(nil), c.DNSNames...), c.KeptNames...)
+	names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(c.Implied, name) })
 	sort.Strings(names)
 	return names
+}
+
+// leaveOutImplied leaves out a name such as "shop.x.com" if the certificate gets "*.x.com"
+// as well. Let's Encrypt refuses to put both on one, and the wildcard is enough. If both
+// are in use, the CA has accepted them, and nothing changes.
+//
+// It returns the wildcards that a kept name leaves for. The listener needs these now.
+func (c *CertificateRequest) leaveOutImplied(inUse []string) (needed []string) {
+	names := c.AllNames()
+	implied := func(name string) bool {
+		wildcard := wildcardFor(name)
+		return slices.Contains(names, wildcard) && (!slices.Contains(inUse, name) || !slices.Contains(inUse, wildcard))
+	}
+	for _, name := range c.DNSNames {
+		if implied(name) {
+			c.Implied = append(c.Implied, name)
+		}
+	}
+	var kept []string
+	for _, name := range c.KeptNames {
+		if implied(name) {
+			needed = append(needed, wildcardFor(name))
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	c.KeptNames = kept
+	return needed
 }
 
 // SkippedHost records a hostname that was deliberately not covered, and why.
@@ -305,11 +337,17 @@ func BuildPlan(in PlanInput) (Plan, error) {
 				cert.DNSNames, waiting = waiting, nil // There would be nothing left to renew.
 			}
 			for _, name := range waiting {
+				if goodFor(cert.KeptNames, name) {
+					cert.DNSNames = append(cert.DNSNames, name) // It gets left out below.
+					continue
+				}
 				delete(required[cert.Zone], name)
 				plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonNotRenewed})
 			}
+			slices.Sort(cert.DNSNames)
+			first := append(have.names(), cert.leaveOutImplied(have.inUse())...)
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
-			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, have.names(), requested)
+			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
 		}
 		for _, name := range cert.DNSNames {
 			delete(required[cert.Zone], name)
@@ -365,16 +403,37 @@ func capDNSNames(zone string, names []string, places int, first []string, existi
 type routedNames map[string]map[string]struct{}
 
 func (r routedNames) add(host, planned string) {
-	names := []string{host}
-	if _, parent, ok := strings.Cut(host, "."); ok && !strings.HasPrefix(host, "*.") {
-		names = append(names, "*."+parent)
-	}
-	for _, name := range names {
+	for _, name := range []string{host, wildcardFor(host)} {
 		if r[name] == nil {
 			r[name] = map[string]struct{}{}
 		}
 		r[name][planned] = struct{}{}
 	}
+}
+
+// need reports whether a hostname needs this name on a certificate with these other names,
+// because the one that is planned for the hostname is not among them.
+func (r routedNames) need(name string, others []string) bool {
+	for planned := range r[name] {
+		if !slices.Contains(others, planned) {
+			return true
+		}
+	}
+	return false
+}
+
+// goodFor reports whether a certificate with these names is good for a hostname.
+func goodFor(names []string, host string) bool {
+	return slices.Contains(names, host) || slices.Contains(names, wildcardFor(host))
+}
+
+// wildcardFor returns the wildcard that is good for a hostname, or "" if that is one itself.
+func wildcardFor(host string) string {
+	_, parent, _ := strings.Cut(host, ".")
+	if strings.HasPrefix(host, "*.") {
+		return ""
+	}
+	return "*." + parent
 }
 
 // requiredName maps one discovered hostname to the SAN that must cover it.

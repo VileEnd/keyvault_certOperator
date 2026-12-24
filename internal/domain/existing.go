@@ -170,7 +170,7 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 			continue
 		}
 		asked := slices.Contains(asksFor, name)
-		if _, ok := routed[name]; ok {
+		if routed.need(name, cert.DNSNames) {
 			// Its route may have been gone for a moment. If the certificate has been renewed
 			// without it since then, it is too late.
 			if asked || slices.Contains(inSecret, name) {
@@ -200,12 +200,12 @@ func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zon
 		planned[cert.Name] = cert.DNSNames
 	}
 
-	// The names that are planned for a certificate and in Key Vault on it.
+	// The names that are planned for a certificate, if the one in Key Vault is good for them.
 	served := map[string]struct{}{}
 	for _, have := range existing {
 		issued := normalized(have.Issued)
 		for _, name := range planned[have.Name] {
-			if slices.Contains(issued, name) {
+			if goodFor(issued, name) {
 				served[name] = struct{}{}
 			}
 		}

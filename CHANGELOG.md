@@ -41,6 +41,9 @@ between policies with the same `certificateNamespace`.
 - **A name stays on its certificate as long as a routed hostname needs it.** If `shop.x.com`
   got a zone of its own and nothing else needed `*.x.com`, that name left the old certificate
   at the next renewal, although the listener of `shop.x.com` still used it.
+- **A wider zone no longer fails at Let's Encrypt.** If `x.com` took the place of the zone
+  `shop.x.com`, the certificate asked for `shop.x.com` and `*.x.com`. Let's Encrypt refuses to
+  put both on one. Now it gets only the wildcard, which is enough.
 - **At `maxCertificates`, a certificate that is in use gets its place back from one that was
   never issued.** Before, that one could keep the place for good, if the last route of the
   other was gone for a moment.
