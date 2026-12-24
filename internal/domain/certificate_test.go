@@ -3,8 +3,12 @@ package domain_test
 import (
 	"bytes"
 	"crypto/sha1" // #nosec G505 -- test asserts the identifier Azure uses.
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +131,95 @@ func TestParseBundleErrors(t *testing.T) {
 				t.Errorf("err = %v, want ErrInvalidSource with %q in it", err, tc.text)
 			}
 		})
+	}
+}
+
+func TestParsePrivateKeyRefusesNumbersThatAreTooLarge(t *testing.T) {
+	t.Parallel()
+	// Go computes with the numbers of an RSA key before it compares them. With a made-up key it
+	// would do that for minutes to days, and nothing stops it.
+	type prime struct{ Prime, Exp, Coeff *big.Int }
+	type rsaKey struct {
+		Version              int
+		N                    *big.Int
+		E                    int
+		D, P, Q, Dp, Dq, Inv *big.Int
+		More                 []prime `asn1:"optional,omitempty"`
+	}
+	number := func(bits uint) *big.Int { return new(big.Int).SetBit(big.NewInt(1), int(bits-1), 1) }
+	key := func(change func(*rsaKey)) []byte {
+		small := number(1024)
+		k := rsaKey{N: small, E: 65537, D: small, P: small, Q: small, Dp: small, Dq: small, Inv: small}
+		change(&k)
+		der, err := asn1.Marshal(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	wrapped := func(der []byte) []byte {
+		der, err := asn1.Marshal(struct {
+			Version   int
+			Algorithm pkix.AlgorithmIdentifier
+			Key       []byte
+		}{Algorithm: pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}}, Key: der})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+
+	for name, tc := range map[string]struct {
+		der      []byte
+		tooLarge bool
+	}{
+		// They are made up as well, but Key Vault takes keys of this size.
+		"every number is as large as allowed": {key(func(k *rsaKey) { k.N, k.D, k.P, k.Q = number(4096), number(4096), number(4096), number(4096) }), false},
+		"N":                                   {key(func(k *rsaKey) { k.N = number(4097) }), true},
+		"D":                                   {key(func(k *rsaKey) { k.D = number(4097) }), true},
+		"P":                                   {key(func(k *rsaKey) { k.P = number(4097) }), true},
+		"Q":                                   {key(func(k *rsaKey) { k.Q = number(4097) }), true},
+		"P in PKCS#8":                         {wrapped(key(func(k *rsaKey) { k.P = number(4097) })), true},
+		"many primes": {key(func(k *rsaKey) {
+			k.Version, k.More = 1, slices.Repeat([]prime{{number(1024), number(1024), number(1024)}}, 10)
+		}), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			want := domain.ErrNoPrivateKey
+			if tc.tooLarge {
+				want = domain.ErrUnsupportedKey
+			}
+			_, err := domain.ParsePrivateKey(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: tc.der}))
+			if !errors.Is(err, want) || strings.Contains(err.Error(), "4096 bits") != tc.tooLarge {
+				t.Errorf("err = %v, want %v, and the largest size if it is too large: %v", err, want, tc.tooLarge)
+			}
+		})
+	}
+}
+
+func TestParsePrivateKeyFindsTheKeyBehindALargeBlock(t *testing.T) {
+	t.Parallel()
+	leaf := testutil.SelfSigned(t, testutil.LeafOptions{DNSNames: []string{"a.example.com"}, KeyType: testutil.ECDSAP256})
+	request := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: make([]byte, 5000)})
+	if _, err := domain.ParsePrivateKey(slices.Concat(request, leaf.KeyPEM(t, testutil.PKCS8))); err != nil {
+		t.Errorf("ParsePrivateKey: %v", err)
+	}
+}
+
+func TestParsePrivateKeyTriesTenBlocks(t *testing.T) {
+	t.Parallel()
+	leaf := testutil.SelfSigned(t, testutil.LeafOptions{DNSNames: []string{"a.example.com"}, KeyType: testutil.ECDSAP256})
+	key, certificate := leaf.KeyPEM(t, testutil.SEC1), leaf.CertPEM(t)
+	// openssl writes such a block in front of the key.
+	other := pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: []byte("not a key")})
+
+	file := slices.Concat(bytes.Repeat(certificate, 20), bytes.Repeat(other, 9), key)
+	if _, err := domain.ParsePrivateKey(file); err != nil {
+		t.Errorf("the key is the tenth block that is no certificate: %v", err)
+	}
+	if _, err := domain.ParsePrivateKey(slices.Concat(other, file)); !errors.Is(err, domain.ErrNoPrivateKey) {
+		t.Errorf("err = %v, want %v: every made-up key costs time", err, domain.ErrNoPrivateKey)
 	}
 }
 

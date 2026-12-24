@@ -2,15 +2,23 @@ package domain
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"crypto/x509"
 	"slices"
 	"sort"
 )
 
-// maxChainLinks bounds the walk below. A real chain has two or three links. Each
-// link may check a signature against every other certificate in the Secret, so a
-// large Secret full of CA certificates with one name would take minutes.
-const maxChainLinks = 10
+// A real chain has two or three links, a single certificate for each, and keys of up to 4096
+// bits. A made-up Secret with much more of it would take minutes to hours.
+const (
+	// maxChainLinks bounds the walk below.
+	maxChainLinks = 10
+	// maxSignatureChecks bounds how many certificates with the right name one link tries.
+	maxSignatureChecks = 10
+	// maxIssuerKeyBits bounds the RSA key that a signature is checked with. Go has the same limit
+	// for TLS.
+	maxIssuerKeyBits = 8192
+)
 
 // orderChain arranges the non-leaf certificates into issuer order, walking from
 // the leaf outwards: leaf's issuer first, then that certificate's issuer, and so
@@ -64,23 +72,33 @@ func orderChain(leaf *x509.Certificate, rest []*x509.Certificate) []*x509.Certif
 // findIssuer returns the index of the certificate that issued child, preferring
 // one whose signature actually verifies over a mere name match.
 func findIssuer(child *x509.Certificate, candidates []*x509.Certificate, used []bool) int {
-	nameMatch := -1
+	nameMatch, checks := -1, 0
 	for i, candidate := range candidates {
 		if used[i] || !bytes.Equal(child.RawIssuer, candidate.RawSubject) {
 			continue
 		}
-		if child.CheckSignatureFrom(candidate) == nil {
+		if signedBy(child, candidate) {
 			return i
 		}
 		if nameMatch < 0 {
 			nameMatch = i
 		}
+		if checks++; checks == maxSignatureChecks {
+			break
+		}
 	}
 	return nameMatch
 }
 
+func signedBy(child, issuer *x509.Certificate) bool {
+	if key, ok := issuer.PublicKey.(*rsa.PublicKey); ok && key.N.BitLen() > maxIssuerKeyBits {
+		return false
+	}
+	return child.CheckSignatureFrom(issuer) == nil
+}
+
 func isSelfSigned(cert *x509.Certificate) bool {
-	return bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil
+	return bytes.Equal(cert.RawIssuer, cert.RawSubject) && signedBy(cert, cert)
 }
 
 // lacksIssuer reports whether the certificate that signed the leaf is missing.

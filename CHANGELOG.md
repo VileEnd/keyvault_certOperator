@@ -61,6 +61,11 @@ between policies with the same `certificateNamespace`.
   zones like the two above, 0.4.0 and 0.5.0 could take the certificate of one for that of
   the other. They then asked for a third one and, with `orphanPolicy: Prune`, stopped
   renewing one that was in use.
+- **A Secret with a made-up key no longer holds up the other certificates.** Somebody who may
+  write a Secret for a `KeyVaultCertificateSync` could put an RSA key into it that the operator
+  computes with for minutes to days. With a few of them, nothing else was synced meanwhile.
+  Now a key with more than 4096 bits, which Key Vault does not take, is `SourceInvalid` at
+  once, and a chain with many or huge CA certificates costs little.
 - **A certificate that Key Vault refuses is `SourceInvalid`.** The message ends in Key
   Vault's own words. Before, the operator sent it again and again, in the end about every 17
   minutes.
