@@ -8,8 +8,8 @@ else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
 ## 0.5.1
 
-It fixes mistakes in zones with more than 100 hostnames, and between policies with the same
-`certificateNamespace`.
+It fixes mistakes in zones with more than 100 hostnames or with one that the CA refuses, and
+between policies with the same `certificateNamespace`.
 
 **New**
 
@@ -33,6 +33,11 @@ It fixes mistakes in zones with more than 100 hostnames, and between policies wi
   your policies says that a certificate belongs to another policy, it gets one under a new
   name with the upgrade. Point your listeners at the name in its
   `status.applicationGateway.listeners`.
+- **A new hostname no longer costs the others their certificate.** The hostnames of a zone
+  share one, and a CA issues it with all of its names or not at all. If it refused a new
+  one, the certificate could not be renewed any more and expired. Now it is renewed in time
+  without the new names. `CertificatesReady` is False and shows what cert-manager says.
+  [What still stops a renewal](README.md#design-decisions-worth-knowing).
 - **A name stays on its certificate as long as a routed hostname needs it.** If `shop.x.com`
   got a zone of its own and nothing else needed `*.x.com`, that name left the old certificate
   at the next renewal, although the listener of `shop.x.com` still used it.
@@ -66,6 +71,10 @@ there because the certificate already carries 100 names, the older version puts 
 once. It takes off another one for it, and a listener may use that. So first remove the
 routes of the hostnames that wait. If a `*.x.com` waits because of `issueZoneWildcards`,
 switch that off.
+
+Look at `CertificatesReady` as well. If it is False because the CA refuses a new hostname,
+remove the route of that too. As long as it is there, the older version cannot renew the
+certificate of the zone.
 
 ## 0.5.0
 

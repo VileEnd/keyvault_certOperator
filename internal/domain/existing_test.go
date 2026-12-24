@@ -206,6 +206,111 @@ func TestBuildPlanGivesUpKeptNamesBeforeTheCertificateExpires(t *testing.T) {
 	}
 }
 
+// A hostname comes from whoever may create an Ingress. If the CA cannot issue the name for
+// it, the zone's certificate has to be renewed without that name.
+func TestBuildPlanLeavesOutANewNameBeforeTheCertificateExpires(t *testing.T) {
+	t.Parallel()
+	in := domain.PlanInput{
+		Hosts: []string{"app.x.com", "app.new.x.com", "x.com"}, Zones: []string{"x.com"}, DiscoveryComplete: true,
+	}
+	all := []string{"*.new.x.com", "*.x.com", "x.com"}
+	tests := []struct {
+		name     string
+		grouping domain.Grouping
+		change   func(*domain.ExistingCertificate)
+		want     []string
+	}{
+		{"it runs out", "", func(*domain.ExistingCertificate) {}, []string{"*.x.com"}},
+		{"it runs out, one certificate per wildcard", domain.GroupingPerWildcard, func(*domain.ExistingCertificate) {}, []string{"*.x.com"}},
+		{"there is still time", "", func(c *domain.ExistingCertificate) { c.NotAfter = now.AddDate(0, 0, 40) }, all},
+		{"nothing failed", "", func(c *domain.ExistingCertificate) { c.RenewalFailed = false }, all},
+		{"only the Secret says what is in use", "", func(c *domain.ExistingCertificate) {
+			c.Issued, c.InSecret = nil, []string{"*.x.com"}
+		}, []string{"*.x.com"}},
+		{"none of the names is in use", "", func(c *domain.ExistingCertificate) { c.Issued = []string{"*.old.x.com"} }, all},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			have := served("wildcard-x-com", all...)
+			have.Issued, have.RenewalFailed = []string{"*.x.com"}, true
+			have.RenewalTime, have.NotAfter = now.AddDate(0, 0, -16), now.AddDate(0, 0, 14)
+			tc.change(&have)
+			in := in
+			in.Existing, in.Grouping = []domain.ExistingCertificate{have}, tc.grouping
+
+			got := plan(t, in)
+			i := slices.IndexFunc(got.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == have.Name })
+			if names := got.Certificates[i].AllNames(); !slices.Equal(names, tc.want) {
+				t.Errorf("it asks for %v, want %v", names, tc.want)
+			}
+			// Nothing is dropped silently.
+			var planned []string
+			for _, cert := range got.Certificates {
+				planned = append(planned, cert.DNSNames...)
+			}
+			for _, skipped := range got.Skipped {
+				if skipped.Reason != domain.ReasonNotRenewed {
+					t.Errorf("%s is skipped with the reason %q", skipped.Host, skipped.Reason)
+				}
+				planned = append(planned, skipped.Host)
+			}
+			if slices.Sort(planned); !slices.Equal(planned, all) {
+				t.Errorf("planned or skipped are %v, want %v", planned, all)
+			}
+		})
+	}
+}
+
+// A name that was never issued is the likely reason for a failure. One that another
+// certificate covers now has to go only if that is not it.
+func TestBuildPlanLeavesOutANewNameBeforeAKeptOne(t *testing.T) {
+	t.Parallel()
+	for daysLeft, want := range map[int][]string{
+		16: {"*.b.x.com", "*.new.x.com", "*.x.com"},
+		14: {"*.b.x.com", "*.x.com"},
+		8:  {"*.b.x.com", "*.x.com"},
+		7:  {"*.x.com"},
+	} {
+		have := served("wildcard-x-com", "*.b.x.com", "*.new.x.com", "*.x.com")
+		have.Issued, have.RenewalFailed = []string{"*.b.x.com", "*.x.com"}, true
+		have.RenewalTime, have.NotAfter = now.AddDate(0, 0, daysLeft-30), now.AddDate(0, 0, daysLeft)
+		got := plan(t, domain.PlanInput{
+			Hosts: []string{"app.x.com", "app.b.x.com", "app.new.x.com"}, Zones: []string{"x.com", "b.x.com"},
+			Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: true,
+		}).Certificates[1]
+		if names := got.AllNames(); got.Name != have.Name || !slices.Equal(names, want) {
+			t.Errorf("%d days before it expires, %s asks for %v, want %v", daysLeft, got.Name, names, want)
+		}
+	}
+}
+
+// "shop.x.com" is a zone of its own now, so "*.x.com" is only kept. If that is all that the
+// listener uses, the certificate still has to be renewed for it.
+func TestBuildPlanRenewsACertificateOfWhichOnlyKeptNamesAreInUse(t *testing.T) {
+	t.Parallel()
+	for daysLeft, want := range map[int][]string{
+		16: {"*.new.x.com", "*.x.com"},
+		14: {"*.x.com"},
+		7:  {"*.new.x.com"},
+	} {
+		have := served("wildcard-x-com", "*.new.x.com", "*.x.com")
+		have.Issued, have.RenewalFailed = []string{"*.x.com"}, true
+		have.RenewalTime, have.NotAfter = now.AddDate(0, 0, daysLeft-30), now.AddDate(0, 0, daysLeft)
+		got := plan(t, domain.PlanInput{
+			Hosts: []string{"shop.x.com", "app.new.x.com"}, Zones: []string{"x.com", "shop.x.com"},
+			Existing: []domain.ExistingCertificate{have}, DiscoveryComplete: true,
+		})
+		cert := got.Certificates[1]
+		if names := cert.AllNames(); cert.Name != have.Name || !slices.Equal(names, want) {
+			t.Errorf("%d days before it expires, %s asks for %v, want %v", daysLeft, cert.Name, names, want)
+		}
+		if waits := len(got.Skipped) == 1; waits != (daysLeft == 14) || cert.DNSNames == nil {
+			t.Errorf("%d days before it expires, %v are planned and %v skipped", daysLeft, cert.DNSNames, got.Skipped)
+		}
+	}
+}
+
 // While an issuance keeps failing, a name leaves as soon as nothing routes it. The listener
 // still gets the certificate that has it, so it comes back with its route.
 func TestBuildPlanTakesBackANameWithItsRoute(t *testing.T) {

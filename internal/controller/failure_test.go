@@ -314,7 +314,7 @@ func TestHostnamesWithoutACertificateAreCounted(t *testing.T) {
 	if want := "; 2 hostname(s) in the zones not covered, see status.skippedHosts"; !strings.Contains(ready(got).Message, want) {
 		t.Errorf("message = %q, want it to contain %q", ready(got).Message, want)
 	}
-	want := map[string]float64{"malformed": 0, "not_issuable": 1, "max_certificates": 1, "max_dns_names": 0}
+	want := map[string]float64{"malformed": 0, "not_issuable": 1, "max_certificates": 1, "max_dns_names": 0, "not_renewed": 0}
 	if counts := series(t, hostsUncovered, "reason", policyName); !maps.Equal(counts, want) {
 		t.Errorf("certsync_hosts_uncovered = %v, want %v", counts, want)
 	}

@@ -107,14 +107,37 @@ func (c ExistingCertificate) stuck(now time.Time) bool {
 	return !c.IssuingSince.IsZero() && now.Sub(c.IssuingSince) > nameChangeWindow
 }
 
-// runsOut reports whether the certificate cannot be renewed, and half of the time
-// that was left for it is over. One that nobody has tried to renew is fine: the
-// cluster may have been switched off.
-func (c ExistingCertificate) runsOut(now time.Time) bool {
+// runsOut reports whether the certificate cannot be renewed, and this many quarters of
+// the time that was left for it are over. One that nobody has tried to renew is fine:
+// the cluster may have been switched off.
+func (c ExistingCertificate) runsOut(now time.Time, quarters time.Duration) bool {
 	if !c.RenewalFailed && !c.stuck(now) || c.RenewalTime.IsZero() || c.NotAfter.IsZero() {
 		return false
 	}
-	return now.After(c.RenewalTime.Add(c.NotAfter.Sub(c.RenewalTime) / 2))
+	return now.After(c.RenewalTime.Add(c.NotAfter.Sub(c.RenewalTime) / 4 * quarters))
+}
+
+// renewable splits the names that are planned for a certificate into those to ask for now
+// and those that have to wait.
+//
+// If it cannot be renewed, a name that is not in use yet may be the reason, and without a
+// renewal the listener loses all the others. So once half of the time for it is over, the
+// new ones wait. After the renewal the certificate does not run out any more, and they get
+// another try.
+func (c ExistingCertificate) renewable(planned []string, now time.Time) (names, waiting []string) {
+	if !c.runsOut(now, 2) {
+		return planned, nil
+	}
+	inUse := c.inUse()
+	names = []string{} // Not nil, because status has to have a list.
+	for _, name := range planned {
+		if slices.Contains(inUse, name) {
+			names = append(names, name)
+		} else {
+			waiting = append(waiting, name)
+		}
+	}
+	return names, waiting
 }
 
 // keptNames returns what a certificate goes on carrying beyond the names it is
@@ -129,9 +152,10 @@ func (c ExistingCertificate) runsOut(now time.Time) bool {
 // Key Vault, leaves at once.
 //
 // All of that ends when the certificate runs out, because one of these names may be
-// the reason. Without a renewal, the listener loses every name.
-func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames) []string {
-	if have.runsOut(in.Now) {
+// the reason. Without a renewal, the listener loses every name. While new names wait,
+// one of them is more likely, see renewable. So these get some more time.
+func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames, newOnesWait bool) []string {
+	if have.runsOut(in.Now, 3) || !newOnesWait && have.runsOut(in.Now, 2) {
 		return nil
 	}
 	asksFor, inSecret := have.names(), normalized(have.InSecret)

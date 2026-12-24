@@ -440,6 +440,15 @@ them out. One of them may also be the reason why an issuance fails. So the unuse
 leave after a failure, and if the certificate still cannot be renewed, all of them leave
 before it expires.
 
+**A new hostname does not cost the others their certificate.** Those of a zone share one,
+and a CA issues it with all of its names or not at all. If it refuses a new one, for example
+because a CAA record forbids it, the certificate stays as it is, and no other new name gets
+on it either. Halfway between the time when it was due and its expiry, it is renewed without
+the new names, and then they get another try. `CertificatesReady` is False from the start
+and shows what cert-manager says about it. A name that is on the certificate already and is
+refused from then on still stops the renewal. Give that one a zone of its own, or remove its
+route.
+
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a
 wildcard for its immediate parent. The bare domain is added once something in the

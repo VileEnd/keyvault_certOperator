@@ -550,6 +550,7 @@ func TestUncoveredCountsWhatSomebodyHasToLookAt(t *testing.T) {
 	// reason without a hostname has to be in the result.
 	want := map[domain.SkipReason]int{
 		domain.ReasonMalformed: 1, domain.ReasonNotIssuable: 2, domain.ReasonMaxCertificates: 1, domain.ReasonMaxDNSNames: 0,
+		domain.ReasonNotRenewed: 0,
 	}
 	if got := domain.Uncovered(skipped); !maps.Equal(got, want) {
 		t.Errorf("Uncovered() = %v, want %v", got, want)

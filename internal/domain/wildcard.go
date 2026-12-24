@@ -83,6 +83,7 @@ const (
 	ReasonNotIssuable      SkipReason = "not_issuable"
 	ReasonMaxCertificates  SkipReason = "max_certificates"
 	ReasonMaxDNSNames      SkipReason = "max_dns_names"
+	ReasonNotRenewed       SkipReason = "not_renewed"
 )
 
 var skipMessages = map[SkipReason]string{
@@ -91,6 +92,8 @@ var skipMessages = map[SkipReason]string{
 	ReasonNotIssuable:      "a public CA would refuse the certificate because of this name",
 	ReasonMaxCertificates:  "maxCertificates reached; certificate not planned",
 	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
+	ReasonNotRenewed: "the certificate could not be renewed with this new name and expires soon, " +
+		"so it is renewed without the name first",
 }
 
 // Uncovered counts the hostnames inside a zone that get no certificate, by reason.
@@ -295,7 +298,16 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			if grouping == GroupingPerZone {
 				cert.DNSNames = sortedKeys(required[cert.Zone])
 			}
-			cert.KeptNames = in.keptNames(*cert, have, zones, routed)
+			var waiting []string
+			cert.DNSNames, waiting = have.renewable(cert.DNSNames, in.Now)
+			cert.KeptNames = in.keptNames(*cert, have, zones, routed, len(waiting) > 0)
+			if len(cert.DNSNames)+len(cert.KeptNames) == 0 {
+				cert.DNSNames, waiting = waiting, nil // There would be nothing left to renew.
+			}
+			for _, name := range waiting {
+				delete(required[cert.Zone], name)
+				plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonNotRenewed})
+			}
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
 			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, have.names(), requested)
 		}
