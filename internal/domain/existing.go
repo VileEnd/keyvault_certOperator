@@ -88,13 +88,18 @@ const nameChangeWindow = time.Hour
 // mayLoseNames reports whether this is the moment to leave out a name that
 // nothing routes any more. A changed list is issued again at once, so that waits
 // for the next renewal. It does not wait when an issuance failed or is stuck,
-// because the name may be the reason.
-func (c ExistingCertificate) mayLoseNames(now time.Time) bool {
+// because the name may be the reason. But if a name that never got issued leaves now,
+// that is more likely to be it.
+func (c ExistingCertificate) mayLoseNames(planned []string, now time.Time) bool {
+	inUse := c.inUse()
+	newOneLeaves := slices.ContainsFunc(c.names(), func(name string) bool {
+		return !slices.Contains(inUse, name) && !slices.Contains(planned, name)
+	})
 	switch {
-	case c.Failed:
+	case c.Failed && !newOneLeaves:
 		return true
 	case !c.IssuingSince.IsZero():
-		return c.stuck(now)
+		return c.stuck(now) && !newOneLeaves
 	case c.RenewalTime.IsZero():
 		return false
 	default:
@@ -128,16 +133,21 @@ func (c ExistingCertificate) renewable(planned []string, now time.Time) (names, 
 	if !c.runsOut(now, 2) {
 		return planned, nil
 	}
+	return c.split(planned)
+}
+
+// split tells the names that are in use from the new ones.
+func (c ExistingCertificate) split(names []string) (used, fresh []string) {
 	inUse := c.inUse()
-	names = []string{} // Not nil, because status has to have a list.
-	for _, name := range planned {
+	used = []string{} // Not nil, because status has to have a list.
+	for _, name := range names {
 		if slices.Contains(inUse, name) {
-			names = append(names, name)
+			used = append(used, name)
 		} else {
-			waiting = append(waiting, name)
+			fresh = append(fresh, name)
 		}
 	}
-	return names, waiting
+	return used, fresh
 }
 
 // keptNames returns what a certificate goes on carrying beyond the names it is
@@ -153,27 +163,37 @@ func (c ExistingCertificate) renewable(planned []string, now time.Time) (names, 
 //
 // All of that ends when the certificate runs out, because one of these names may be
 // the reason. Without a renewal, the listener loses every name. While new names wait,
-// one of them is more likely, see renewable. So these get some more time.
-func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames, newOnesWait bool) []string {
-	if have.runsOut(in.Now, 3) || !newOnesWait && have.runsOut(in.Now, 2) {
-		return nil
+// one of them is more likely, see renewable. So these get some more time. They always get
+// a try without the new ones, also if the operator learns only now that time runs out.
+func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed routedNames, waiting []string) []string {
+	inUse, asksFor, inSecret := have.inUse(), have.names(), normalized(have.InSecret)
+	givenUp := have.runsOut(in.Now, 3) || len(waiting) == 0 && have.runsOut(in.Now, 2)
+	if used, fresh := have.split(asksFor); len(used) > 0 && len(fresh) > 0 {
+		givenUp = false
 	}
-	asksFor, inSecret := have.names(), normalized(have.InSecret)
-	mayLose := in.DiscoveryComplete && have.mayLoseNames(in.Now)
+	trying := !have.IssuingSince.IsZero() && !have.stuck(in.Now)
+	mayLose := in.DiscoveryComplete && have.mayLoseNames(slices.Concat(cert.DNSNames, waiting), in.Now)
 
 	var kept, unrouted []string
-	for _, name := range have.inUse() {
+	for _, name := range inUse {
 		if slices.Contains(cert.DNSNames, name) {
+			continue
+		}
+		if givenUp && (!trying || !slices.Contains(asksFor, name)) {
 			continue
 		}
 		if _, allowed := longestMatchingZone(name, zones); !allowed {
 			continue
 		}
-		asked := slices.Contains(asksFor, name)
+		// If it was left out for its wildcard, it can come back until that is in use.
+		wildcard := wildcardFor(name)
+		asked := slices.Contains(asksFor, name) ||
+			slices.Contains(asksFor, wildcard) && !slices.Contains(inUse, wildcard)
 		if routed.need(name, cert.DNSNames) {
 			// Its route may have been gone for a moment. If the certificate has been renewed
 			// without it since then, it is too late.
-			if asked || slices.Contains(inSecret, name) {
+			renewed := len(inSecret) > 0 && !slices.Contains(inSecret, name)
+			if asked || !renewed {
 				kept = append(kept, name)
 			}
 		} else if asked && !mayLose {
@@ -205,7 +225,7 @@ func findOrphans(certs []CertificateRequest, existing []ExistingCertificate, zon
 	for _, have := range existing {
 		issued := normalized(have.Issued)
 		for _, name := range planned[have.Name] {
-			if goodFor(issued, name) {
+			if GoodFor(issued, name) {
 				served[name] = struct{}{}
 			}
 		}

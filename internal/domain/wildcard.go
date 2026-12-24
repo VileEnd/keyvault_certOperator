@@ -76,8 +76,11 @@ func (c CertificateRequest) AllNames() []string {
 func (c *CertificateRequest) leaveOutImplied(inUse []string) (needed []string) {
 	names := c.AllNames()
 	implied := func(name string) bool {
+		// Most names are wildcards themselves. Without a look at that first, a zone with very
+		// many names would take minutes.
 		wildcard := wildcardFor(name)
-		return slices.Contains(names, wildcard) && (!slices.Contains(inUse, name) || !slices.Contains(inUse, wildcard))
+		return wildcard != "" && slices.Contains(names, wildcard) &&
+			(!slices.Contains(inUse, name) || !slices.Contains(inUse, wildcard))
 	}
 	for _, name := range c.DNSNames {
 		if implied(name) {
@@ -233,18 +236,19 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	var plan Plan
 	// zone -> set of required DNS names
 	required := map[string]map[string]struct{}{}
-	routed := routedNames{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
-	requested, issued := map[string]int{}, map[string]struct{}{}
+	requested, issued, routed := map[string]int{}, map[string]struct{}{}, routedNames{}
 	for _, cert := range in.Existing {
 		existing[cert.Name] = cert
 		for _, name := range cert.names() {
+			routed[name] = map[string]struct{}{}
 			if best, ok := requested[name]; !ok || standing(cert) < best {
 				requested[name] = standing(cert)
 			}
 		}
 		for _, name := range cert.inUse() {
+			routed[name] = map[string]struct{}{}
 			issued[name] = struct{}{}
 		}
 	}
@@ -332,20 +336,32 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			}
 			var waiting []string
 			cert.DNSNames, waiting = have.renewable(cert.DNSNames, in.Now)
-			cert.KeptNames = in.keptNames(*cert, have, zones, routed, len(waiting) > 0)
+			cert.KeptNames = in.keptNames(*cert, have, zones, routed, waiting)
 			if len(cert.DNSNames)+len(cert.KeptNames) == 0 {
 				cert.DNSNames, waiting = waiting, nil // There would be nothing left to renew.
 			}
+			var later, instead []string
 			for _, name := range waiting {
-				if goodFor(cert.KeptNames, name) {
+				if GoodFor(cert.KeptNames, name) {
 					cert.DNSNames = append(cert.DNSNames, name) // It gets left out below.
 					continue
 				}
+				later = append(later, name)
 				delete(required[cert.Zone], name)
 				plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonNotRenewed})
 			}
+			// The hostname of such a name can have another one here, from before the zones
+			// changed. Until then, its listener needs that one, so it is planned instead.
+			cert.KeptNames = slices.DeleteFunc(cert.KeptNames, func(name string) bool {
+				if !routed.anyOf(name, later) {
+					return false
+				}
+				instead = append(instead, name)
+				return true
+			})
+			cert.DNSNames = append(cert.DNSNames, instead...)
 			slices.Sort(cert.DNSNames)
-			first := append(have.names(), cert.leaveOutImplied(have.inUse())...)
+			first := slices.Concat(have.names(), instead, cert.leaveOutImplied(have.inUse()))
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
 			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
 		}
@@ -395,8 +411,9 @@ func capDNSNames(zone string, names []string, places int, first []string, existi
 	return names
 }
 
-// routedNames has every DNS name that is good for a discovered hostname, before any limit
-// applies, with the names that are planned for these hostnames.
+// routedNames has the DNS names of the existing certificates. For each of them it has the
+// names that are planned, before any limit applies, for the discovered hostnames that it is
+// good for.
 //
 // The two can differ. "shop.x.com" needs "*.x.com", until it is a zone of its own. The
 // old name goes on serving it, and a listener may still use that.
@@ -404,10 +421,9 @@ type routedNames map[string]map[string]struct{}
 
 func (r routedNames) add(host, planned string) {
 	for _, name := range []string{host, wildcardFor(host)} {
-		if r[name] == nil {
-			r[name] = map[string]struct{}{}
+		if r[name] != nil {
+			r[name][planned] = struct{}{}
 		}
-		r[name][planned] = struct{}{}
 	}
 }
 
@@ -422,8 +438,16 @@ func (r routedNames) need(name string, others []string) bool {
 	return false
 }
 
-// goodFor reports whether a certificate with these names is good for a hostname.
-func goodFor(names []string, host string) bool {
+// anyOf reports whether a hostname that this name is good for needs one of these.
+func (r routedNames) anyOf(name string, planned []string) bool {
+	return slices.ContainsFunc(planned, func(other string) bool {
+		_, ok := r[name][other]
+		return ok
+	})
+}
+
+// GoodFor reports whether a certificate with these names is good for a hostname.
+func GoodFor(names []string, host string) bool {
 	return slices.Contains(names, host) || slices.Contains(names, wildcardFor(host))
 }
 

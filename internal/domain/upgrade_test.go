@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -69,7 +70,7 @@ func newRandomCluster(seed uint64) *randomCluster {
 		expires:      map[string]time.Time{},
 		// Names that are close to each other on purpose: "foo-x.com" and
 		// "foo.x.com" lead to the same Key Vault name.
-		possibleZones:   []string{"x.com", "b.x.com", "foo.x.com", "foo-x.com", "y.com", "a.y.com", "1z.com"},
+		possibleZones:   []string{"x.com", "b.x.com", "foo.b.x.com", "foo.x.com", "foo-x.com", "y.com", "a.y.com", "1z.com"},
 		possibleHosts:   []string{"elsewhere.com", "*.b.y.com", "y.com", "*.*.x.com"},
 		certificateTime: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	}
@@ -157,13 +158,16 @@ func (c *randomCluster) input() domain.PlanInput {
 		Grouping: c.grouping, IssueZoneWildcards: c.zoneWildcards,
 		Now: c.certificateTime, DiscoveryComplete: len(c.hosts) > 0,
 	}
-	for name, dnsNames := range c.certificates {
+	for _, name := range slices.Sorted(maps.Keys(c.certificates)) { // The same story each time.
+		dnsNames := c.certificates[name]
 		have := domain.ExistingCertificate{
 			Name: name, Covers: c.covers[name], Required: c.required[name],
 			DNSNames: dnsNames, Issued: dnsNames, InSecret: dnsNames, RenewalTime: c.certificateTime.AddDate(0, 0, 60),
 		}
 		if c.gone[name] {
-			have = domain.ExistingCertificate{Name: name, InSecret: dnsNames, Gone: true, NotAfter: c.expires[name]}
+			have = domain.ExistingCertificate{
+				Name: name, Covers: c.covers[name], InSecret: dnsNames, Gone: true, NotAfter: c.expires[name],
+			}
 		}
 		in.Existing = append(in.Existing, have)
 	}

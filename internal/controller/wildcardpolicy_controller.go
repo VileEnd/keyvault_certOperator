@@ -491,9 +491,9 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 
 // requiredCertificates is the list that status shows.
 //
-// While discovery is in doubt, what the list had before stays in it, as far as
-// it still exists. Terraform takes the listeners from here, so a hostname that
-// is missing for one pass would take its listener down.
+// While discovery is in doubt, what the list had before stays in it, as long as
+// its certificate exists and is good for it. Terraform takes the listeners from
+// here, so a hostname that is missing for one pass would take its listener down.
 func requiredCertificates(
 	state app.DesiredState, before []v1alpha1.PlannedCertificate, inDoubt bool,
 ) []v1alpha1.PlannedCertificate {
@@ -507,10 +507,13 @@ func requiredCertificates(
 	required := make([]v1alpha1.PlannedCertificate, 0, len(state.Certificates))
 	for _, cert := range state.Certificates {
 		names, kept := slices.Clone(cert.DNSNames), []string(nil)
-		for _, name := range cert.KeptNames {
-			if slices.Contains(listed[cert.Name].DNSNames, name) {
+		for _, name := range listed[cert.Name].DNSNames {
+			if !slices.Contains(names, name) && domain.GoodFor(cert.AllNames(), name) {
 				names = append(names, name)
-			} else {
+			}
+		}
+		for _, name := range cert.KeptNames {
+			if !slices.Contains(names, name) {
 				kept = append(kept, name)
 			}
 		}

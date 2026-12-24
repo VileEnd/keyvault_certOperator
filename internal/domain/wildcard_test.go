@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/VileEnd/keyvault_certOperator/internal/domain"
 )
@@ -537,6 +538,34 @@ func TestBuildPlanCapsTheNamesOnOneCertificate(t *testing.T) {
 		if want := 154 - domain.MaxDNSNamesPerCertificate; dropped != want {
 			t.Errorf("reported %d names over the cap, want %d", dropped, want)
 		}
+	}
+}
+
+// Whoever can create an Ingress can put very many hostnames into it. The cap leaves them out,
+// but every one of them is looked at first, and all other policies wait for that. So it has to
+// stay about as cheap as without a certificate.
+func TestBuildPlanStaysFastWithVeryManyNames(t *testing.T) {
+	hosts := []string{"app.x.com"}
+	for i := range 30_000 {
+		hosts = append(hosts, fmt.Sprintf("app.a%d.x.com", i))
+	}
+	alone, with := time.Hour, time.Hour
+	for range 3 {
+		measure := func(existing ...domain.ExistingCertificate) time.Duration {
+			start := time.Now()
+			if _, err := domain.BuildPlan(domain.PlanInput{
+				Hosts: hosts, Zones: []string{"x.com"}, MaxCertificates: 10, Existing: existing,
+				Now: now, DiscoveryComplete: true,
+			}); err != nil {
+				t.Fatalf("BuildPlan: %v", err)
+			}
+			return time.Since(start)
+		}
+		alone = min(alone, measure())
+		with = min(with, measure(served("wildcard-x-com", "*.x.com")))
+	}
+	if with > 4*alone {
+		t.Errorf("a plan takes %v with a certificate, but only %v without one", with, alone)
 	}
 }
 
