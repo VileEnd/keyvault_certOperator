@@ -119,6 +119,7 @@ const (
 	ReasonMaxCertificates  SkipReason = "max_certificates"
 	ReasonMaxDNSNames      SkipReason = "max_dns_names"
 	ReasonNotRenewed       SkipReason = "not_renewed"
+	ReasonOrdering         SkipReason = "ordering"
 )
 
 var skipMessages = map[SkipReason]string{
@@ -129,21 +130,27 @@ var skipMessages = map[SkipReason]string{
 	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
 	ReasonNotRenewed: "the certificate could not be renewed with this new name and expires soon, " +
 		"so it is renewed without the name first",
+	ReasonOrdering: "the CA is issuing the zone's certificate right now; this name follows after that, or after an hour",
 }
 
-// Uncovered counts the hostnames inside a zone that get no certificate, by reason.
-// Every reason is in the result, also with 0. A hostname outside of all zones is
-// none of the policy's business and does not count.
-func Uncovered(skipped []SkippedHost) map[SkipReason]int {
-	counts := map[SkipReason]int{}
+// SkipCounts says how many hostnames get no certificate, by reason.
+type SkipCounts map[SkipReason]int
+
+// Total counts all of them.
+func (c SkipCounts) Total() (total int) {
+	for _, count := range c {
+		total += count
+	}
+	return total
+}
+
+// Uncovered counts only the hostnames inside a zone. Every reason is in the result, also with
+// 0. A hostname outside of all zones is none of the policy's business.
+func (c SkipCounts) Uncovered() SkipCounts {
+	counts := SkipCounts{}
 	for reason := range skipMessages {
 		if reason != ReasonOutsideAllowlist {
-			counts[reason] = 0
-		}
-	}
-	for _, host := range skipped {
-		if _, ok := counts[host.Reason]; ok {
-			counts[host.Reason]++
+			counts[reason] = c[reason]
 		}
 	}
 	return counts
@@ -200,10 +207,23 @@ type PlanInput struct {
 	IssueZoneWildcards bool
 }
 
+// Whoever may create routes decides how many hostnames there are. The planner looks at all of
+// them, but these limits keep it from remembering more than it can use.
+const (
+	maxSkippedHosts = 1000
+	// maxNamesPerZone is how many names beyond those of the existing certificates get a chance.
+	// The places are MaxDNSNamesPerCertificate, and the first in sort order get them.
+	maxNamesPerZone = 1000
+)
+
 // Plan is the desired certificate state derived from discovered hostnames.
 type Plan struct {
 	Certificates []CertificateRequest
-	Skipped      []SkippedHost
+	// Skipped are the first maxSkippedHosts hostnames that get no certificate, those inside a
+	// zone before the others. SkipCounts counts all. If a zone has thousands of names too many,
+	// it can count one of them more than once.
+	Skipped    []SkippedHost
+	SkipCounts SkipCounts
 	// Orphans are the existing certificates that are not in Certificates.
 	Orphans []Orphan
 }
@@ -233,9 +253,8 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		return Plan{}, err
 	}
 
-	var plan Plan
-	// zone -> set of required DNS names
-	required := map[string]map[string]struct{}{}
+	plan := Plan{SkipCounts: SkipCounts{}}
+	required := map[string]*zoneNames{}
 
 	existing := make(map[string]ExistingCertificate, len(in.Existing))
 	requested, issued, routed := map[string]int{}, map[string]struct{}{}, routedNames{}
@@ -254,32 +273,36 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 
 	hosts := in.Hosts
+	seeded := make([]string, 0, len(zones))
 	if in.IssueZoneWildcards {
 		// Seeded rather than special-cased downstream: "*.zone" is a hostname
 		// like any other, so it picks up the guards, the grouping and the
 		// naming without a second code path that could drift from the first.
-		seeded := make([]string, 0, len(zones)+len(hosts))
 		for _, zone := range zones {
 			seeded = append(seeded, "*."+zone)
 		}
-		hosts = append(seeded, hosts...)
 	}
 
-	for _, raw := range hosts {
-		host := NormalizeHost(raw)
+	for i := range len(seeded) + len(hosts) {
+		var host string
+		if i < len(seeded) {
+			host = seeded[i]
+		} else {
+			host = NormalizeHost(hosts[i-len(seeded)])
+		}
 		if host == "" {
 			continue
 		}
 
 		zone, ok := longestMatchingZone(host, zones)
 		if !ok {
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: host, Reason: ReasonOutsideAllowlist})
+			plan.skip(SkippedHost{Host: host, Reason: ReasonOutsideAllowlist})
 			continue
 		}
 
 		name, err := requiredName(host, zone)
 		if err != nil {
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: host, Reason: ReasonMalformed})
+			plan.skip(SkippedHost{Host: host, Reason: ReasonMalformed})
 			continue
 		}
 
@@ -287,7 +310,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		// CA may be a private one.
 		if _, ok := issued[name]; !ok {
 			if problem := whyNotIssuable(name); problem != "" {
-				plan.Skipped = append(plan.Skipped, SkippedHost{
+				plan.skip(SkippedHost{
 					Host: host, Reason: ReasonNotIssuable, Detail: name + " " + problem,
 				})
 				// A certificate may have another name for the hostname, from before the
@@ -299,9 +322,13 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		}
 
 		if required[zone] == nil {
-			required[zone] = map[string]struct{}{}
+			required[zone] = &zoneNames{names: map[string]struct{}{}}
 		}
-		required[zone][name] = struct{}{}
+		// routed has the names of all existing certificates, whether in use or only asked for.
+		first := routed[name] != nil || name == zone || name == "*."+zone
+		for _, name := range required[zone].add(name, first) {
+			plan.skip(SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
+		}
 		routed.add(host, name)
 	}
 
@@ -310,8 +337,8 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		grouping = GroupingPerZone
 	}
 	planned := make(map[string][]string, len(required))
-	for zone, names := range required {
-		planned[zone] = capDNSNames(zone, sortedKeys(names), MaxDNSNamesPerCertificate, nil, requested)
+	for zone, all := range required {
+		planned[zone] = capDNSNames(zone, all.sorted(), MaxDNSNamesPerCertificate, nil, requested)
 	}
 	certs, err := group(planned, grouping)
 	if err != nil {
@@ -322,8 +349,8 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	certs, overflow := in.applyLimit(certs, existing)
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
-			delete(required[cert.Zone], name)
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxCertificates})
+			delete(required[cert.Zone].names, name)
+			plan.skip(SkippedHost{Host: name, Reason: ReasonMaxCertificates})
 		}
 	}
 
@@ -332,7 +359,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 		if have, ok := existing[cert.Name]; ok {
 			// Only now is it clear which certificate goes on. What is on it comes first.
 			if grouping == GroupingPerZone {
-				cert.DNSNames = sortedKeys(required[cert.Zone])
+				cert.DNSNames = required[cert.Zone].sorted()
 			}
 			var waiting []string
 			cert.DNSNames, waiting = have.renewable(cert.DNSNames, in.Now)
@@ -347,8 +374,8 @@ func BuildPlan(in PlanInput) (Plan, error) {
 					continue
 				}
 				later = append(later, name)
-				delete(required[cert.Zone], name)
-				plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonNotRenewed})
+				delete(required[cert.Zone].names, name)
+				plan.skip(SkippedHost{Host: name, Reason: ReasonNotRenewed})
 			}
 			// The hostname of such a name can have another one here, from before the zones
 			// changed. Until then, its listener needs that one, so it is planned instead.
@@ -366,22 +393,77 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			first := [][]string{have.latest(), cert.leaveOutImplied(have.inUse()), have.names()}
 			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
 			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
+			for _, name := range in.hold(cert, have, zones) {
+				delete(required[cert.Zone].names, name)
+				plan.skip(SkippedHost{Host: name, Reason: ReasonOrdering})
+			}
 		}
 		for _, name := range cert.DNSNames {
-			delete(required[cert.Zone], name)
+			delete(required[cert.Zone].names, name)
 		}
 	}
-	for _, names := range required {
-		for name := range names {
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
+	for _, left := range required {
+		for name := range left.names {
+			plan.skip(SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
 		}
 	}
 
 	plan.Certificates = certs
 	plan.Orphans = findOrphans(certs, in.Existing, zones, routed)
 	sortSkipped(plan.Skipped)
+	plan.Skipped = plan.Skipped[:min(len(plan.Skipped), maxSkippedHosts)]
 	return plan, nil
 }
+
+// skip counts a hostname that gets no certificate, and keeps it if it is among the first.
+func (p *Plan) skip(host SkippedHost) {
+	p.SkipCounts[host.Reason]++
+	if p.Skipped = append(p.Skipped, host); len(p.Skipped) < 2*maxSkippedHosts {
+		return
+	}
+	sortSkipped(p.Skipped)
+	p.Skipped = slices.Compact(p.Skipped)
+	p.Skipped = p.Skipped[:min(len(p.Skipped), maxSkippedHosts)]
+}
+
+// zoneNames are the names that the hostnames of one zone need, except for those that cannot get
+// a place.
+type zoneNames struct {
+	names map[string]struct{}
+	// others are the names that compete for the places in sort order.
+	others []string
+	// last is the last one that still has a chance. It is empty while all have.
+	last string
+}
+
+// add returns the names that have lost their chance. The names of existing certificates and the
+// two of the zone itself are first, so they never do.
+func (z *zoneNames) add(name string, first bool) (lost []string) {
+	if _, ok := z.names[name]; ok {
+		return nil
+	}
+	if !first && z.last != "" && name > z.last {
+		return []string{name}
+	}
+	z.names[name] = struct{}{}
+	if first {
+		return nil
+	}
+	if z.others = append(z.others, name); len(z.others) < 2*maxNamesPerZone {
+		return nil
+	}
+	slices.Sort(z.others)
+	lost = slices.Clone(z.others[maxNamesPerZone:])
+	z.others = z.others[:maxNamesPerZone]
+	z.last = z.others[maxNamesPerZone-1]
+	for _, name := range lost {
+		delete(z.names, name)
+	}
+	return lost
+}
+
+// sorted returns the names in sort order.
+func (z *zoneNames) sorted() []string { return sortedKeys(z.names) }
 
 // capDNSNames returns those of one zone's names that get one of the places, if there are
 // more names than that. Both lists are sorted.

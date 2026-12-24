@@ -174,7 +174,8 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 
 	// Reconciles run repeatedly, so a second Ensure over unchanged input must not
 	// churn the resource.
-	for range 3 {
+	for i := range 3 {
+		request.Now = time.Date(2026, 12, 24, 12, i, 0, 0, time.UTC)
 		if _, err := writer.Ensure(t.Context(), policy, request); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
@@ -186,6 +187,9 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 	}
 	if len(list.Items) != 1 {
 		t.Fatalf("certificates = %d, want 1", len(list.Items))
+	}
+	if since, ok := list.Items[0].Annotations[v1alpha1.AnnotationNamesChanged]; ok {
+		t.Errorf("%s = %s, but its names never changed", v1alpha1.AnnotationNamesChanged, since)
 	}
 
 	// A newly discovered hostname must widen the existing certificate rather
@@ -201,6 +205,15 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 	}
 	if len(got.Spec.DNSNames) != 2 {
 		t.Errorf("dnsNames = %v, want both names", got.Spec.DNSNames)
+	}
+	changed := request.Now
+	request.Now = request.Now.Add(time.Hour)
+	if _, err := writer.Ensure(t.Context(), policy, request); err != nil {
+		t.Fatalf("Ensure without a change: %v", err)
+	}
+	have, _, err := writer.Existing(t.Context(), "cert-system", "public")
+	if err != nil || len(have) != 1 || !have[0].NamesChanged.Equal(changed) {
+		t.Errorf("Existing() = %+v, %v; want that the names changed at %s", have, err, changed)
 	}
 }
 

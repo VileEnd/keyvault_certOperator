@@ -292,6 +292,9 @@ tests:
     values: 0x60
   - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="max_certificates",pod="a",instance="a:8443"}
     values: 2x60
+  # These only wait until the CA has issued the certificate.
+  - series: certsync_hosts_uncovered{namespace="operator",policy="public",reason="ordering",pod="a",instance="a:8443"}
+    values: 1x60
   alert_rule_test:
   - alertname: CertSyncHostsNotCovered
     eval_time: 29m

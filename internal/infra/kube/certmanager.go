@@ -82,6 +82,8 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Covers = cmp.Or(cert.Annotations[v1alpha1.AnnotationCovers], have.Covers)
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
+		// If nobody can read it, that is like a certificate whose names never changed.
+		have.NamesChanged, _ = time.Parse(time.RFC3339, cert.Annotations[v1alpha1.AnnotationNamesChanged])
 		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
 		have.ReadySince = since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue)
 		ready := condition(cert, cmapi.CertificateConditionReady)
@@ -269,6 +271,8 @@ type CertificateRequest struct {
 	SecretName string
 	DNSNames   []string
 	IssuerRef  cmmeta.IssuerReference
+	// Now is written down if the names change.
+	Now time.Time
 }
 
 // Ensure creates or updates the Certificate, leaving it owned by the policy, and
@@ -284,6 +288,9 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 		}
 		cert.Labels[v1alpha1.LabelManaged] = v1alpha1.LabelManagedValue
 
+		if cert.ResourceVersion != "" && !slices.Equal(cert.Spec.DNSNames, req.DNSNames) {
+			cert.Annotations[v1alpha1.AnnotationNamesChanged] = req.Now.UTC().Format(time.RFC3339)
+		}
 		cert.Spec.SecretName = req.SecretName
 		cert.Spec.DNSNames = req.DNSNames
 		cert.Spec.IssuerRef = req.IssuerRef

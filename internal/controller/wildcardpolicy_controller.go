@@ -16,11 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -57,8 +59,8 @@ const maxReportedErrors = 5
 // DefaultDiscoveryInterval is how often discovery re-runs without an event.
 const DefaultDiscoveryInterval = 10 * time.Minute
 
-// PendingInterval replaces it while a certificate is not ready. No event says that
-// cert-manager has finished one.
+// PendingInterval replaces it while a certificate is not ready, or a hostname waits for one that
+// is being issued. No event says that cert-manager has finished one.
 const PendingInterval = time.Minute
 
 // WildcardCertificatePolicyReconciler discovers the hostnames the cluster
@@ -184,7 +186,9 @@ func (r *WildcardCertificatePolicyReconciler) Reconcile(ctx context.Context, req
 	if err := r.updateStatus(ctx, &policy); err != nil {
 		return ctrl.Result{}, err
 	}
-	if meta.IsStatusConditionTrue(policy.Status.Conditions, v1alpha1.ConditionCertificatesReady) {
+	// While a certificate is renewed, it stays Ready. A hostname that waits for that wants to
+	// know when it is over.
+	if state.SkipCounts[domain.ReasonOrdering] == 0 && meta.IsStatusConditionTrue(policy.Status.Conditions, v1alpha1.ConditionCertificatesReady) {
 		return ctrl.Result{RequeueAfter: jitter(DefaultDiscoveryInterval)}, nil
 	}
 	return ctrl.Result{RequeueAfter: jitter(PendingInterval)}, nil
@@ -287,6 +291,7 @@ func (r *WildcardCertificatePolicyReconciler) apply(
 			Covers:     cert.Covers,
 			SecretName: cert.SecretName,
 			DNSNames:   cert.AllNames(),
+			Now:        r.Clock.Now(),
 			IssuerRef: cmmeta.IssuerReference{
 				Name:  policy.Spec.IssuerRef.Name,
 				Kind:  policy.Spec.IssuerRef.Kind,
@@ -376,7 +381,7 @@ func found(state app.DesiredState) string {
 	message := fmt.Sprintf("%d certificate(s) required from %d discovered hostname(s)",
 		len(state.Certificates), len(state.DiscoveredHosts))
 	uncovered := 0
-	for _, count := range domain.Uncovered(state.Skipped) {
+	for _, count := range state.SkipCounts.Uncovered() {
 		uncovered += count
 	}
 	if uncovered > 0 {
@@ -455,7 +460,7 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 	now := metav1.NewTime(r.Clock.Now())
 	policy.Status.ObservedGeneration = policy.Generation
 	policy.Status.DiscoveredHosts = int32(len(state.DiscoveredHosts))
-	policy.Status.SkippedHostCount = int32(len(state.Skipped))
+	policy.Status.SkippedHostCount = int32(state.SkipCounts.Total())
 	policy.Status.LastDiscoveryTime = &now
 
 	if doubt == "" {
@@ -486,8 +491,8 @@ func (r *WildcardCertificatePolicyReconciler) recordPlan(
 	}
 
 	certificatesRequired.WithLabelValues(policy.Name).Set(float64(len(required)))
-	hostsSkipped.WithLabelValues(policy.Name).Set(float64(len(state.Skipped)))
-	for reason, count := range domain.Uncovered(state.Skipped) {
+	hostsSkipped.WithLabelValues(policy.Name).Set(float64(state.SkipCounts.Total()))
+	for reason, count := range state.SkipCounts.Uncovered() {
 		hostsUncovered.WithLabelValues(policy.Name, string(reason)).Set(float64(count))
 	}
 }
@@ -611,24 +616,37 @@ func (r *WildcardCertificatePolicyReconciler) SetupWithManager(mgr ctrl.Manager,
 	return b.Complete(r)
 }
 
+// routePause is how long a routing change waits for others. A pass looks at every hostname in
+// the cluster, so however often somebody changes a route, there is one pass for all of it. And
+// the routes of a new app, which come one after the other, lead to one order instead of several.
+const routePause = 2 * time.Second
+
 // enqueueAllPolicies re-runs every policy on any routing change. Policies are a
 // handful of cluster-scoped objects, so a full sweep is cheaper and simpler than
 // working out which policy a given hostname might belong to.
 func (r *WildcardCertificatePolicyReconciler) enqueueAllPolicies() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+	enqueue := func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		var list v1alpha1.WildcardCertificatePolicyList
 		if err := r.List(ctx, &list); err != nil {
 			logf.FromContext(ctx).Error(err, "listing policies for a routing change")
-			return nil
+			return
 		}
-		requests := make([]reconcile.Request, 0, len(list.Items))
 		for i := range list.Items {
-			requests = append(requests, reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&list.Items[i]),
-			})
+			// If it is waiting already, the earlier time counts.
+			queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}, routePause)
 		}
-		return requests
-	})
+	}
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, _ event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, queue)
+		},
+		UpdateFunc: func(ctx context.Context, _ event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, queue)
+		},
+		DeleteFunc: func(ctx context.Context, _ event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, queue)
+		},
+	}
 }
 
 func namespaceSelector(discovery *v1alpha1.DiscoverySpec) *metav1.LabelSelector {

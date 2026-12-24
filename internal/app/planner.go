@@ -48,8 +48,10 @@ type DesiredCertificate struct {
 
 // DesiredState is the full result of a discovery pass.
 type DesiredState struct {
-	Certificates    []DesiredCertificate
+	Certificates []DesiredCertificate
+	// Skipped are the first of the hostnames that SkipCounts counts.
 	Skipped         []domain.SkippedHost
+	SkipCounts      domain.SkipCounts
 	DiscoveredHosts []string
 	// TooLarge are the routes of which some hostnames are not in DiscoveredHosts.
 	TooLarge []string
@@ -111,6 +113,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 
 	state := DesiredState{
 		Skipped:         plan.Skipped,
+		SkipCounts:      plan.SkipCounts,
 		DiscoveredHosts: hosts,
 		TooLarge:        tooLarge,
 		Orphans:         plan.Orphans,

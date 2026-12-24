@@ -35,6 +35,9 @@ type ExistingCertificate struct {
 	RenewalTime time.Time
 	// IssuingSince is when the running issuance began. Zero means none is running.
 	IssuingSince time.Time
+	// NamesChanged is when the operator last changed DNSNames. Zero means that it has not, or
+	// that a version before 0.5.2 did.
+	NamesChanged time.Time
 	// ReadySince is since when the certificate has all that it asks for. Zero means that it
 	// has not.
 	ReadySince time.Time
@@ -99,6 +102,9 @@ type Orphan struct {
 // before it counts as stuck.
 const nameChangeWindow = time.Hour
 
+// orderGrace is how long names may still change after an issuance began.
+const orderGrace = 5 * time.Minute
+
 // mayLoseNames reports whether this is the moment to leave out a name that
 // nothing routes any more. A changed list is issued again at once, so that waits
 // for the next renewal. It does not wait when an issuance failed or is stuck,
@@ -129,6 +135,29 @@ func (c ExistingCertificate) stuck(now time.Time) bool {
 // was. But once they are what the certificate has, that is ready, so the time counts from then on.
 func (c ExistingCertificate) trying(now time.Time) bool {
 	return c.Behind || now.Sub(c.ReadySince) <= nameChangeWindow || !c.IssuingSince.IsZero() && !c.stuck(now)
+}
+
+// ordering reports whether the CA is working on the names that the certificate asks for, so that
+// they should stay as they are. With each change, cert-manager begins again. The hostnames come
+// from whoever may create a route, and without this, somebody whose routes change every few
+// minutes could keep the certificate from being renewed until it expires.
+//
+// At the beginning, names may still change, because the routes of a new app come one after the
+// other. And an order that takes too long may do so because of one of its names, so after
+// that time they may change once. Then the same time counts again.
+func (c ExistingCertificate) ordering(now time.Time) bool {
+	began := c.IssuingSince
+	if began.IsZero() && c.Behind {
+		began = c.NamesChanged // cert-manager begins in a moment.
+	}
+	if began.IsZero() || now.Sub(began) < orderGrace {
+		return false
+	}
+	// Whoever may edit the Certificate can write a time in the future. That would never be over.
+	if c.NamesChanged.After(began) && !c.NamesChanged.After(now) {
+		began = c.NamesChanged
+	}
+	return now.Sub(began) <= nameChangeWindow
 }
 
 // runsOut reports whether the certificate cannot be renewed, and this many quarters of
@@ -235,6 +264,51 @@ func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate,
 	kept = kept[:min(len(kept), max(0, MaxDNSNamesPerCertificate-first))]
 	slices.Sort(kept)
 	return kept
+}
+
+// hold leaves the names of a certificate as they are while the CA works on them. It returns the
+// planned ones that have to wait. What the zones no longer allow leaves all the same.
+func (in PlanInput) hold(cert *CertificateRequest, have ExistingCertificate, zones []string) (waiting []string) {
+	asksFor := slices.DeleteFunc(have.names(), func(name string) bool {
+		_, allowed := longestMatchingZone(name, zones)
+		return !allowed
+	})
+	wants := cert.AllNames()
+	if len(have.DNSNames) == 0 || len(asksFor) == 0 || !have.ordering(in.Now) || slices.Equal(wants, asksFor) {
+		return nil
+	}
+
+	// A name in use can have left while its route was gone for a moment. The listener needs it, so
+	// it comes back at once. That is one new order for each name at most: none leaves meanwhile.
+	inUse := have.inUse()
+	for _, name := range wants {
+		together := func(other string) bool { return wildcardFor(other) == name }
+		if len(asksFor) < MaxDNSNamesPerCertificate && slices.Contains(inUse, name) &&
+			!GoodFor(asksFor, name) && !slices.ContainsFunc(asksFor, together) {
+			asksFor = append(asksFor, name)
+		}
+	}
+
+	planned := cert.DNSNames
+	cert.DNSNames, cert.KeptNames, cert.Implied = []string{}, nil, nil
+	for _, name := range planned {
+		switch {
+		case slices.Contains(asksFor, name):
+			cert.DNSNames = append(cert.DNSNames, name)
+		case GoodFor(asksFor, name):
+			cert.DNSNames = append(cert.DNSNames, name)
+			cert.Implied = append(cert.Implied, name)
+		default:
+			waiting = append(waiting, name)
+		}
+	}
+	for _, name := range asksFor {
+		if !slices.Contains(cert.DNSNames, name) {
+			cert.KeptNames = append(cert.KeptNames, name)
+		}
+	}
+	slices.Sort(cert.KeptNames)
+	return waiting
 }
 
 // findOrphans lists the existing certificates that are not planned any more.
