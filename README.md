@@ -412,17 +412,22 @@ a zone and the zones inside it, such as `example.com` and `dev.example.com`, int
 policy. The same zone for a second vault needs a policy with another
 `certificateNamespace`.
 
-What a certificate is for is written on its `Certificate` and its sync resource, in the
-annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
-you want that, delete both, and the Secret as well:
+What a certificate is for is written on its `Certificate`, its sync resource and its Secret,
+in the annotation `certsync.vileend.io/covers`. If you delete a policy, the Secrets stay,
+unless cert-manager runs with `--enable-certificate-owner-ref`. By them, a policy that you
+create again usually finds the certificates in its listener list. But nothing renews the
+others any more. So better delete nothing but the policy, with
+`kubectl delete wcp <name> --cascade=orphan`.
+
+Do that also if a new certificate would get another name by now and you want that. While
+there is no policy, delete these three, because otherwise it makes them again at once:
 
 ```bash
 kubectl delete -n <certificateNamespace> certificate/<name> secret/<name>-tls kvcs/<name>
 ```
 
-The next pass has a new certificate issued under a new name. Point the listener at it,
-because nothing renews the old one any more. If the old name comes back, the operator
-was faster than `kubectl`. Then run it again.
+When you create the policy again, it has a new certificate issued under a new name. Point
+the listener at it, because nothing renews the old one any more.
 
 If you make a zone narrower, its certificate stays as it was, because a listener may
 still use the names that are no longer in the zone. What is still in it gets a new

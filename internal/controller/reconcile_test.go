@@ -163,7 +163,8 @@ func (c *cluster) issue(t *testing.T) {
 		leaf := ca.Issue(t, testutil.LeafOptions{DNSNames: cert.Spec.DNSNames, KeyType: testutil.ECDSAP256})
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cert.Namespace, Name: cert.Spec.SecretName}}
 		_, err := controllerutil.CreateOrUpdate(t.Context(), c.Client, secret, func() error {
-			secret.Labels, secret.Data = cert.Spec.SecretTemplate.Labels, map[string][]byte{corev1.TLSCertKey: leaf.CertPEM(t)}
+			secret.Labels, secret.Annotations = cert.Spec.SecretTemplate.Labels, cert.Spec.SecretTemplate.Annotations
+			secret.Data = map[string][]byte{corev1.TLSCertKey: leaf.CertPEM(t)}
 			return nil
 		})
 		var sync v1alpha1.KeyVaultCertificateSync
@@ -800,7 +801,7 @@ func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
 	if !maps.Equal(cert.Annotations, annotated) || !maps.Equal(sync.Annotations, annotated) {
 		t.Fatalf("annotations = %v and %v, want %v", cert.Annotations, sync.Annotations, annotated)
 	}
-	cert.Annotations, sync.Annotations = nil, nil
+	cert.Annotations, cert.Spec.SecretTemplate.Annotations, sync.Annotations = nil, nil, nil
 	if err := errors.Join(c.Update(t.Context(), &cert), c.Update(t.Context(), &sync)); err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +813,7 @@ func TestTheFirstPassAfterAnUpgradeOnlyAddsTheAnnotation(t *testing.T) {
 	for _, obj := range []client.Object{&cert, &sync, &certAfter, &syncAfter} {
 		obj.SetResourceVersion("")
 	}
-	cert.Annotations, sync.Annotations = annotated, annotated
+	cert.Annotations, cert.Spec.SecretTemplate.Annotations, sync.Annotations = annotated, annotated, annotated
 	if !reflect.DeepEqual(certAfter, cert) || !reflect.DeepEqual(syncAfter, sync) {
 		t.Errorf("after the first pass:\n%+v\n%+v\nwant only the annotation added to\n%+v\n%+v", certAfter, syncAfter, cert, sync)
 	}
@@ -856,6 +857,63 @@ func TestAPrunedCertificateKeepsItsName(t *testing.T) {
 	c.route(t, bystander, "app.b.foo-example.com", "app.a.foo.example.com", "app.b.foo.example.com")
 	if got, want := c.asksFor(t, name), []string{"*.a.foo.example.com", "*.b.foo.example.com"}; !slices.Equal(got, want) {
 		t.Errorf("%s asks for %v, want %v", name, got, want)
+	}
+}
+
+// If a policy is deleted, only the Secrets stay, and Kubernetes needs a moment for the rest.
+// When it is created again, for example because Flux applies it from another place now, the
+// listeners still use what it named before. A retained certificate may have been renewed
+// after that one.
+func TestAPolicyThatIsCreatedAgainNamesTheSameListeners(t *testing.T) {
+	t.Parallel()
+	for _, deleted := range []string{"nothing yet", "the one in use", "the retained one", "both"} {
+		t.Run(deleted, func(t *testing.T) {
+			t.Parallel()
+			policy, hosts := testPolicy("x.com"), []string{"app.a.x.com", "app.b.x.com"}
+			policy.Spec.Grouping = v1alpha1.GroupingPerWildcard
+			c := newCluster(t, interceptor.Funcs{}, policy, routes())
+			c.route(t, hosts...)
+			c.issue(t)
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
+				t.Fatal(err)
+			}
+			policy.Spec.Grouping = v1alpha1.GroupingPerZone
+			if err := c.Update(t.Context(), policy); err != nil {
+				t.Fatal(err)
+			}
+			before := c.route(t, hosts...)
+			c.issue(t)
+			if len(before.Status.RequiredCertificates) != 1 || len(before.Status.RetainedCertificates) != 1 {
+				t.Fatalf("status = %+v, want one certificate in use and a retained one", before.Status)
+			}
+			inUse, retained := before.Status.RequiredCertificates[0].Name, before.Status.RetainedCertificates[0].Name
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: certsNS, Name: retained + "-tls"}}
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret); err != nil {
+				t.Fatal(err)
+			}
+			secret.Data[corev1.TLSCertKey] = testutil.NewRootCA(t, "ca").Issue(t, testutil.LeafOptions{
+				DNSNames: hosts, KeyType: testutil.ECDSAP256, NotAfter: time.Now().AddDate(0, 0, 200),
+			}).CertPEM(t)
+
+			again := testPolicy("x.com")
+			again.UID = "another-uid"
+			errs := []error{c.Update(t.Context(), secret), c.Delete(t.Context(), policy), c.Create(t.Context(), again)}
+			for _, name := range map[string][]string{"the one in use": {inUse}, "the retained one": {retained}, "both": {inUse, retained}}[deleted] {
+				meta := metav1.ObjectMeta{Namespace: certsNS, Name: name}
+				errs = append(errs, c.Delete(t.Context(), &cmapi.Certificate{ObjectMeta: meta}),
+					c.Delete(t.Context(), &v1alpha1.KeyVaultCertificateSync{ObjectMeta: meta}))
+			}
+			if err := errors.Join(errs...); err != nil {
+				t.Fatal(err)
+			}
+			after := c.route(t, hosts...)
+			if got, want := after.Status.ApplicationGateway.Listeners, before.Status.ApplicationGateway.Listeners; !reflect.DeepEqual(got, want) {
+				t.Errorf("listeners = %+v, want what they were before, %+v", got, want)
+			}
+			if certificate, sync := c.exists(t, inUse); !certificate || !sync {
+				t.Errorf("nothing renews %s, which the listeners use", inUse)
+			}
+		})
 	}
 }
 

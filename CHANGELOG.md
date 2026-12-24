@@ -38,6 +38,10 @@ between policies with the same `certificateNamespace`.
   one, the certificate could not be renewed any more and expired. Now it is renewed in time
   without the new names. `CertificatesReady` is False and shows what cert-manager says.
   [What still stops a renewal](README.md#design-decisions-worth-knowing).
+- **A policy that is deleted and created again goes on with the certificates in its listener
+  list.** It could take an older one instead, for example after a change of `grouping`, and
+  nothing renewed the one that the listener uses. Now it does so only if a retained one for
+  the same zone was renewed later.
 - **A name stays on its certificate as long as a routed hostname needs it.** If `shop.x.com`
   got a zone of its own and nothing else needed `*.x.com`, that name left the old certificate
   at the next renewal, although the listener of `shop.x.com` still used it.
@@ -59,6 +63,10 @@ between policies with the same `certificateNamespace`.
 
 **Changed**
 
+- The first pass adds the annotation `certsync.vileend.io/covers` to the Secret of every
+  certificate that a policy requires, by way of its `Certificate`. Nothing is issued or
+  imported again. `CertificatesReady` is False until the policy looks at them again, which
+  takes a minute or two.
 - The role no longer allows `get`, nor `patch` for a status, because no version uses them.
   That does not hide any Secret, because `list` shows its content as well.
   [`secretNamespaces`](docs/install.md#read-secrets-in-fewer-namespaces) does.

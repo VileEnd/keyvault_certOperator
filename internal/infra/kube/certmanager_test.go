@@ -143,9 +143,9 @@ func TestCertificateWriterEnsureCreatesACorrectCertificate(t *testing.T) {
 	if got.Annotations[v1alpha1.AnnotationCovers] != "zone:x.com" {
 		t.Errorf("annotations = %v, want what it covers, so that a later pass finds it again", got.Annotations)
 	}
-	// A change of the template has cert-manager write the Secret again.
-	if len(got.Spec.SecretTemplate.Annotations) != 0 {
-		t.Errorf("annotations of the Secret = %v, want none", got.Spec.SecretTemplate.Annotations)
+	// Nothing but the Secret is left after the policy was deleted.
+	if covers := map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}; !maps.Equal(got.Spec.SecretTemplate.Annotations, covers) {
+		t.Errorf("annotations of the Secret = %v, want %v", got.Spec.SecretTemplate.Annotations, covers)
 	}
 	if got.Spec.RevisionHistoryLimit == nil || *got.Spec.RevisionHistoryLimit != 1 {
 		t.Errorf("revisionHistoryLimit = %v, want 1 so renewals do not accumulate", got.Spec.RevisionHistoryLimit)
@@ -360,6 +360,14 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 	temporary.Annotations = map[string]string{cmapi.CertificateNameKey: "temporary"}
 	elsewhere := secret("elsewhere-tls", "public", issued)
 	elsewhere.Namespace = "other"
+	annotated := func(name, policy, covers string) *corev1.Secret {
+		out := secret(name, policy, issued)
+		out.Annotations = map[string]string{v1alpha1.AnnotationCovers: covers}
+		return out
+	}
+	// cert-manager has not brought the last change to the Secret yet.
+	ahead := &cmapi.Certificate{ObjectMeta: generatedMeta("ahead", "public")}
+	ahead.Annotations = map[string]string{v1alpha1.AnnotationCovers: "zone:x.com"}
 	backup := secret("backup-tls", "public", issued)
 	backup.Labels[v1alpha1.LabelCertificate] = "pruned"
 	byHand := secret("by-hand-tls", "", issued)
@@ -371,8 +379,9 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(certManagerScheme(t)).WithObjects(
 		secret("pruned-tls", "public", issued), secret("empty-tls", "public", nil), secret("broken-tls", "public", []byte("x")), temporary,
-		elsewhere, byHand,
-		secret("another-policy-tls", "private", issued), secret("another-policy-backup", "private", issued),
+		elsewhere, byHand, annotated("annotated-tls", "public", "zone:x.com"), annotated("ahead-tls", "public", "name:x.com"), ahead,
+		// What another policy has a certificate for says nothing about this one.
+		annotated("another-policy-tls", "private", "zone:x.com"), secret("another-policy-backup", "private", issued),
 		// Another policy had the name before, and cert-manager has not issued the new one yet.
 		secret("taken-over-tls", "private", issued), &cmapi.Certificate{ObjectMeta: generatedMeta("taken-over", "public")},
 		// The policy makes none like these, and their names are of no use in Key Vault.
@@ -397,6 +406,8 @@ func TestCertificateWriterExistingReadsTheSecrets(t *testing.T) {
 	}
 	names := []string{"*.x.com", "x.com"}
 	want := []domain.ExistingCertificate{
+		{Name: "ahead", Covers: "zone:x.com", InSecret: names},
+		{Name: "annotated", Covers: "zone:x.com", Gone: true, InSecret: names, Created: created.Time, NotAfter: expiry},
 		{Name: "broken", Gone: true, Created: created.Time},
 		{Name: "crowded", Gone: true, Created: created.Time},
 		{Name: "empty", Gone: true, Created: created.Time},

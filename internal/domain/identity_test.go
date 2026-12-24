@@ -419,6 +419,11 @@ func TestBuildPlanContinuesTheClosestCertificate(t *testing.T) {
 		{"pruned last", []domain.ExistingCertificate{
 			older(until(-1, left("wildcard-one", "*.a.x.com", "*.b.x.com"))), left("wildcard-two", "*.b.x.com"),
 		}, "wildcard-two"},
+		// If the policy was deleted, a retained one can be the last that was renewed. Only the
+		// other one says what it was for.
+		{"deleted with the policy", []domain.ExistingCertificate{
+			covering("zone:x.com", until(10, left("wildcard-one", "*.a.x.com"))), until(60, left("wildcard-two", "*.a.x.com")),
+		}, "wildcard-one"},
 		// The first one had a name of another certificate on it, so it may have been that one.
 		{"pruned, and certain", []domain.ExistingCertificate{
 			left("wildcard-one", "*.a.x.com", "*.b.x.com", "*.a.y.com"), until(-1, left("wildcard-two", "*.b.x.com")),

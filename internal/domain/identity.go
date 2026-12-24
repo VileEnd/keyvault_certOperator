@@ -64,7 +64,8 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 		what := purposeOf(have, zones, grouping)
 		lastUse := int64(0)
 		if have.Gone && what != "" {
-			// What is in use gets renewed, so it expires last.
+			// What is in use gets renewed, so it expires last, unless a retained one was
+			// renewed after it.
 			lastUse = have.NotAfter.Unix()
 		}
 		for i, cert := range certs {
@@ -74,8 +75,9 @@ func nameCertificates(certs []CertificateRequest, existing, others []ExistingCer
 			matches = append(matches, match{cert: i, name: have.Name, rank: []int64{
 				// The last list comes first, because people were told to use what is on it. An
 				// older version may have given another one the name since this was written down.
-				int64(standing(have)),
+				unless(have.Required),
 				unless(have.Covers == cert.Covers),
+				int64(standing(have)),
 				unless(what != ""), // To know the purpose is better than to guess it.
 				-lastUse,
 				unless(have.Name == cert.Name),

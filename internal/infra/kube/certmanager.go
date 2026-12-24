@@ -116,7 +116,10 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		mine := secret.Labels[v1alpha1.LabelPolicy] == LabelValue(policy)
 		have, exists := found[name]
 		if !exists || !mine {
-			have = domain.ExistingCertificate{Name: name, Gone: true, Created: secret.CreationTimestamp.Time}
+			have = domain.ExistingCertificate{Name: name, Created: secret.CreationTimestamp.Time, Gone: true}
+			if mine {
+				have.Covers = secret.Annotations[v1alpha1.AnnotationCovers]
+			}
 		}
 		// If nobody can tell what is in there, the name is still taken, except for a
 		// certificate that would get the same one.
@@ -291,6 +294,10 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 				v1alpha1.LabelPolicy:      cert.Labels[v1alpha1.LabelPolicy],
 				v1alpha1.LabelCertificate: cert.Labels[v1alpha1.LabelCertificate],
 			},
+			// The Secret is all that stays if the policy is deleted. This tells a policy that is
+			// created again which certificate was in use. cert-manager writes it to the Secret
+			// without issuing anything.
+			Annotations: map[string]string{v1alpha1.AnnotationCovers: req.Covers},
 		}
 
 		// PKCS#8 is the only private key encoding Key Vault accepts. The
