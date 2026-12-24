@@ -7,10 +7,22 @@ import (
 	"crypto/sha1" // #nosec G505 -- SHA-1 here is an identifier (Azure's x5t), not a security primitive.
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"time"
+)
+
+const (
+	// maxKeyBits is the size of the largest RSA key that Key Vault takes.
+	maxKeyBits = 4096
+	// maxKeyBytes is more than such a key needs, which is 2375 bytes in PKCS#8.
+	maxKeyBytes = 4096
+	// maxKeyBlocks bounds the attempts to find the key. A Secret has one, and sometimes the
+	// parameters of an elliptic curve in front of it.
+	maxKeyBlocks = 10
 )
 
 // Bundle is a parsed, validated TLS certificate together with its private key
@@ -88,14 +100,20 @@ func ParseCertificates(certPEM []byte) ([]*x509.Certificate, error) {
 // and SEC1 ("EC PRIVATE KEY") encodings. Each parser is tried regardless of the
 // PEM header, because some tools mislabel the block.
 func ParsePrivateKey(keyPEM []byte) (crypto.PrivateKey, error) {
-	rest := keyPEM
-	for {
+	rest, problem := keyPEM, ErrNoPrivateKey
+	for tried := 0; tried < maxKeyBlocks; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
 			break
 		}
 		if block.Type == "CERTIFICATE" {
+			continue
+		}
+		tried++
+		if tooLarge(block.Bytes) {
+			// It can also be something else, with the key behind it.
+			problem = fmt.Errorf("%w: the key is too large, Key Vault takes RSA keys with up to %d bits", ErrUnsupportedKey, maxKeyBits)
 			continue
 		}
 		if key, ok := tryParseKey(block.Bytes); ok {
@@ -107,7 +125,36 @@ func ParsePrivateKey(keyPEM []byte) (crypto.PrivateKey, error) {
 			}
 		}
 	}
-	return nil, ErrNoPrivateKey
+	return nil, problem
+}
+
+// tooLarge finds the keys that Go must not get. Go computes with the numbers of an RSA key
+// before it compares them. With a made-up key it does that for minutes to days, and nothing
+// stops it. A few of them would hold up every other certificate.
+func tooLarge(der []byte) bool {
+	var wrapper struct { // PKCS#8
+		Version   int
+		Algorithm asn1.RawValue
+		Key       []byte
+	}
+	if len(der) > maxKeyBytes {
+		return true
+	}
+	if _, err := asn1.Unmarshal(der, &wrapper); err == nil {
+		der = wrapper.Key
+	}
+	// These are the first fields of the type that Go reads the key into. So whatever Go
+	// can read is read here too.
+	var key struct { // PKCS#1
+		Version int
+		N       *big.Int
+		E       int
+		D, P, Q *big.Int
+	}
+	if _, err := asn1.Unmarshal(der, &key); err != nil {
+		return false // not an RSA key
+	}
+	return max(key.N.BitLen(), key.D.BitLen(), key.P.BitLen(), key.Q.BitLen()) > maxKeyBits
 }
 
 func tryParseKey(der []byte) (crypto.PrivateKey, bool) {

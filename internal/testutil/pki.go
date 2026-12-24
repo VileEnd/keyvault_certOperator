@@ -72,7 +72,11 @@ type LeafOptions struct {
 // NewRootCA creates a self-signed certificate authority.
 func NewRootCA(t *testing.T, commonName string) *Authority {
 	t.Helper()
-	key := newKey(t, ECDSAP256)
+	return rootCA(t, commonName, newKey(t, ECDSAP256))
+}
+
+func rootCA(t *testing.T, commonName string, key crypto.Signer) *Authority {
+	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial(t),
 		Subject:               pkix.Name{CommonName: commonName},
@@ -83,6 +87,29 @@ func NewRootCA(t *testing.T, commonName string) *Authority {
 		IsCA:                  true,
 	}
 	return &Authority{Cert: signCert(t, tmpl, tmpl, key.Public(), key), Key: key}
+}
+
+// NewRSACA is NewRootCA with an RSA key of up to this many bits, a multiple of 1024. Many
+// small primes are found much faster than two large ones.
+func NewRSACA(t *testing.T, commonName string, bits int) *Authority {
+	t.Helper()
+	n, phi, primes := big.NewInt(1), big.NewInt(1), make([]*big.Int, bits/1024)
+	for i := range primes {
+		prime, err := rand.Prime(rand.Reader, 1024)
+		if err != nil {
+			t.Fatalf("finding a prime: %v", err)
+		}
+		primes[i] = prime
+		n.Mul(n, prime)
+		phi.Mul(phi, new(big.Int).Sub(prime, big.NewInt(1)))
+	}
+	const e = 65537
+	key := &rsa.PrivateKey{
+		PublicKey: rsa.PublicKey{N: n, E: e},
+		D:         new(big.Int).ModInverse(big.NewInt(e), phi),
+		Primes:    primes,
+	}
+	return rootCA(t, commonName, key)
 }
 
 // Intermediate issues a subordinate CA under a.

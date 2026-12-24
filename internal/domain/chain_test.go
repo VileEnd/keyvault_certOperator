@@ -124,6 +124,67 @@ func TestParseBundleStopsWalkingAfterTenLinks(t *testing.T) {
 	}
 }
 
+func TestParseBundleChecksFewSignatures(t *testing.T) {
+	t.Parallel()
+	// A signature check against a huge key takes minutes.
+	root := testutil.NewRootCA(t, "same name")
+	for name, tc := range map[string]struct {
+		issuer *testutil.Authority
+		others int
+		found  bool
+	}{
+		"the tenth certificate with the name":    {root, 9, true},
+		"the eleventh certificate with the name": {root, 10, false},
+		"an RSA key with 8192 bits":              {testutil.NewRSACA(t, "same name", 8192), 1, true},
+		"a larger RSA key":                       {testutil.NewRSACA(t, "same name", 9216), 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var chain []*x509.Certificate
+			for range tc.others {
+				chain = append(chain, testutil.NewRootCA(t, "same name").Cert)
+			}
+			want := chain[0] // The first one with the right name is the best guess.
+			if tc.found {
+				want = tc.issuer.Cert
+			}
+			leaf := tc.issuer.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}}).
+				WithChain(append(chain, tc.issuer.Cert)...)
+
+			bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
+			if err != nil {
+				t.Fatalf("ParseBundle: %v", err)
+			}
+			if len(bundle.Chain) != tc.others+1 {
+				t.Errorf("chain = %d certificates, want %d", len(bundle.Chain), tc.others+1)
+			}
+			if !bundle.Chain[0].Equal(want) {
+				t.Errorf("the wrong certificate leads the chain, the issuer has to be found: %v", tc.found)
+			}
+		})
+	}
+}
+
+// A root ends the chain, and the others are sorted behind it. But whether it is one, only its
+// own key can tell.
+func TestParseBundleDoesNotCheckAHugeRoot(t *testing.T) {
+	t.Parallel()
+	huge := testutil.NewRSACA(t, "same name", 9216)
+	first, second := testutil.NewRootCA(t, "same name").Cert, testutil.NewRootCA(t, "same name").Cert
+	if bytes.Compare(first.Raw, second.Raw) < 0 {
+		first, second = second, first
+	}
+	leaf := huge.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}}).WithChain(huge.Cert, first, second)
+
+	bundle, err := domain.ParseBundle(leaf.CertPEM(t), leaf.KeyPEM(t, testutil.PKCS8))
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	if !bundle.Chain[0].Equal(huge.Cert) || !bundle.Chain[1].Equal(first) {
+		t.Error("the chain ends at the huge root, so its signature was checked")
+	}
+}
+
 func TestParseBundleHandlesALeafOnlySecret(t *testing.T) {
 	t.Parallel()
 	// Valid input, though Application Gateway wants intermediates too. It must
