@@ -224,6 +224,71 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			in:       domain.PlanInput{Zones: []string{"x.com", "y.com"}, Hosts: []string{"app.x.com"}},
 			want:     map[string]string{"zone:x.com": "wildcard-x-com"},
 		},
+		{
+			name: "another policy has the name for other hostnames",
+			in: domain.PlanInput{
+				Zones: []string{"foo-example.com"}, Hosts: []string{"app.foo-example.com"},
+				Others: []domain.ExistingCertificate{left(collision, "*.foo.example.com")},
+			},
+			want: map[string]string{
+				"zone:foo-example.com": domain.DisambiguateVaultName(collision, "zone:foo-example.com"),
+			},
+		},
+		{
+			name: "another policy has the name for a wider zone",
+			in: domain.PlanInput{
+				Zones: []string{"b.x.com"}, Hosts: []string{"app.b.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-b-x-com", "*.b.x.com", "*.x.com")},
+			},
+			want: map[string]string{
+				"zone:b.x.com": domain.DisambiguateVaultName("wildcard-b-x-com", "zone:b.x.com"),
+			},
+		},
+		{
+			name: "another policy has the name for another hostname in the zone",
+			in: domain.PlanInput{
+				Zones: []string{"x.com"}, Hosts: []string{"app.a-b.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-a-b-x-com", "*.a.b.x.com")},
+			},
+			want: map[string]string{
+				"zone:x.com": domain.DisambiguateVaultName("wildcard-a-b-x-com", "zone:x.com"),
+			},
+		},
+		{
+			// As if the policy had been deleted and created again under another name.
+			name: "another policy has the name for the same zone",
+			in: domain.PlanInput{
+				Zones: []string{"x.com"}, Hosts: []string{"app.b.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-b-x-com", "*.x.com")},
+			},
+			want: map[string]string{"zone:x.com": "wildcard-b-x-com"},
+		},
+		{
+			// The same, while nothing routes one of the two hostnames that lead to the name.
+			name: "another policy has the name for this hostname and another one",
+			in: domain.PlanInput{
+				Zones: []string{"x.com"}, Hosts: []string{"app.a-b.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-a-b-x-com", "*.a-b.x.com", "*.a.b.x.com")},
+			},
+			want: map[string]string{"zone:x.com": "wildcard-a-b-x-com"},
+		},
+		{
+			name: "another policy's Secret cannot be read",
+			in: domain.PlanInput{
+				Zones: []string{"x.com"}, Hosts: []string{"app.x.com"},
+				Others: []domain.ExistingCertificate{left("wildcard-x-com")},
+			},
+			want: map[string]string{"zone:x.com": "wildcard-x-com"},
+		},
+		{
+			name:     "another policy had the name before",
+			existing: []domain.ExistingCertificate{covering("zone:foo-example.com", served(collision, "*.foo-example.com"))},
+			in: domain.PlanInput{
+				Zones: []string{"foo-example.com"}, Hosts: []string{"app.foo-example.com"},
+				Others: []domain.ExistingCertificate{left(collision, "*.foo.example.com")},
+			},
+			want: map[string]string{"zone:foo-example.com": collision},
+		},
 
 		// Versions before 0.4.0 did not write down what a certificate is for.
 		{
@@ -282,6 +347,19 @@ func TestBuildPlanKeepsTheNameOfACertificate(t *testing.T) {
 			},
 			want:    map[string]string{"zone:foo-example.com": collision, "zone:foo.example.com": collision + "-11111111"},
 			orphans: []string{collision + "-00000000"},
+		},
+		{
+			// The first one has names of both zones, so it could be for either.
+			name: "from an older version that gave it a digest, after the other one took in its names",
+			existing: []domain.ExistingCertificate{
+				required(served(collision, "*.foo-example.com", "*.foo.example.com", "foo.example.com")),
+				required(served(collision+"-11111111", "*.foo.example.com", "foo.example.com")),
+			},
+			in: domain.PlanInput{
+				Zones: []string{"foo-example.com", "foo.example.com"},
+				Hosts: []string{"app.foo-example.com", "app.foo.example.com", "foo.example.com"},
+			},
+			want: map[string]string{"zone:foo-example.com": collision, "zone:foo.example.com": collision + "-11111111"},
 		},
 		{
 			name:     "from an older version, not in Key Vault yet, and its Certificate deleted",
@@ -400,12 +478,15 @@ func TestBuildPlanFindsAFreeName(t *testing.T) {
 		covering("zone:foo.example.com", served(name, "*.foo.example.com")),
 		covering("zone:other.com", served(domain.DisambiguateVaultName(name, covers), "*.other.com")),
 	}
-	got := plan(t, domain.PlanInput{Zones: []string{"foo-example.com"}, IssueZoneWildcards: true, Existing: taken})
-	if len(got.Certificates) != 1 {
-		t.Fatalf("certificates = %+v, want one", got.Certificates)
-	}
-	if free := got.Certificates[0].Name; free == taken[0].Name || free == taken[1].Name || !strings.HasPrefix(free, name+"-") {
-		t.Errorf("name = %q, want one that starts with %q and is not taken", free, name)
+	for _, in := range []domain.PlanInput{{Existing: taken}, {Others: taken}} {
+		in.Zones, in.IssueZoneWildcards = []string{"foo-example.com"}, true
+		got := plan(t, in)
+		if len(got.Certificates) != 1 {
+			t.Fatalf("certificates = %+v, want one", got.Certificates)
+		}
+		if free := got.Certificates[0].Name; free == taken[0].Name || free == taken[1].Name || !strings.HasPrefix(free, name+"-") {
+			t.Errorf("name = %q, want one that starts with %q and is not taken", free, name)
+		}
 	}
 }
 

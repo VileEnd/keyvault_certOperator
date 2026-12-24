@@ -65,15 +65,16 @@ func TestANewPodIsReadyOnlyIfItCanDoTheWork(t *testing.T) {
 	// OpenShift turns this on. A certificate then needs the permission to block the
 	// deletion of the policy that owns it.
 	env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("starting envtest: %v", err)
-	}
+	// Also if the start fails, because parts of it are running then.
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Errorf("stopping envtest: %v", err)
 		}
 	})
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("starting envtest: %v", err)
+	}
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -341,8 +342,17 @@ func doesItsWork(t *testing.T, admin client.Client, create func(client.Object)) 
 	}
 	policy := policyFor("my-vault")
 	create(policy)
-	generated("Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
-		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h")
+	want := []string{
+		"Certificate wildcard-gateway-com from any", "Certificate wildcard-route-com from any",
+		"sync wildcard-gateway-com every 1h", "sync wildcard-route-com every 1h",
+	}
+	generated(want...)
+	// One that somebody deletes comes back, and not only with the next resync.
+	deleted := &v1alpha1.KeyVaultCertificateSync{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "wildcard-route-com"}}
+	if err := admin.Delete(t.Context(), deleted); err != nil {
+		t.Fatal(err)
+	}
+	generated(want...)
 	eventually(t, func() error {
 		if err := admin.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
 			return err

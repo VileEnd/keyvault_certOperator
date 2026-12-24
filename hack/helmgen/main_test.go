@@ -12,7 +12,7 @@ const (
 	deployment = "---\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: manager\n        image: " + testImage + "\n"
 	helmCRD    = "---\nkind: CustomResourceDefinition\nmetadata:\n  name: a\n  annotations:\n    helm.sh/resource-policy: keep\n"
 	fluxCRD    = "---\nkind: CustomResourceDefinition\nmetadata:\n  name: b\n  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n"
-	readOnly   = "  verbs:\n  - get\n  - list\n  - watch\n"
+	readOnly   = "  verbs:\n  - list\n  - watch\n"
 	secrets    = "- apiGroups:\n  - \"\"\n  resources:\n  - secrets\n"
 )
 
@@ -60,15 +60,15 @@ func TestCheck(t *testing.T) {
 		},
 		{
 			name: "a permission is missing", manifest: strings.Replace(good, "  - gateways\n", "", 1),
-			want: `does not grant "ClusterRole: get gateway.networking.k8s.io/gateways"`,
+			want: `does not grant "ClusterRole: list gateway.networking.k8s.io/gateways"`,
 		},
 		{
 			name: "a permission too many", manifest: strings.Replace(good, "  - secrets\n", "  - secrets\n  - configmaps\n", 1),
-			want: `it grants "ClusterRole: get core/configmaps"`,
+			want: `it grants "ClusterRole: list core/configmaps"`,
 		},
 		{
 			name: "every URL", manifest: strings.Replace(good, "\nrules:\n", "\nrules:\n- nonResourceURLs:\n  - '*'\n"+readOnly, 1),
-			want: `it grants "ClusterRole: get *"`,
+			want: `it grants "ClusterRole: list *"`,
 		},
 		{
 			name: "every lease instead of one", manifest: strings.Replace(good, `  resourceNames: ["keyvault-certoperator.certsync.vileend.io"]`+"\n", "", 1),
@@ -79,7 +79,7 @@ func TestCheck(t *testing.T) {
 			manifest: strings.Replace(good, "kind: Role\nmetadata:\n  name: leader-election-role", "kind: ClusterRole\nmetadata:\n  name: leader-election-role", 1),
 			want:     `it grants "ClusterRole: create coordination.k8s.io/leases"`,
 		},
-		{name: "no roles", manifest: deployment + helmCRD + fluxCRD, want: `does not grant "ClusterRole: get core/secrets"`},
+		{name: "no roles", manifest: deployment + helmCRD + fluxCRD, want: `does not grant "ClusterRole: list core/secrets"`},
 		{
 			name: "a role from elsewhere", manifest: strings.Replace(good, "  name: manager-role\nsubjects:", "  name: cluster-admin\nsubjects:", 1),
 			want: "ClusterRoleBinding manager-rolebinding grants ClusterRole cluster-admin",

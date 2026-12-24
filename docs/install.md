@@ -38,7 +38,7 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 0.5.0
+    tag: 0.5.1
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -87,7 +87,7 @@ serviceAccount:
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.1 \
   --namespace keyvault-certoperator-system --create-namespace \
   --values values.yaml --wait
 ```
@@ -109,7 +109,7 @@ vaults. Set both in a `kustomization.yaml`:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.5.0/install.yaml
+- https://github.com/VileEnd/keyvault_certOperator/releases/download/v0.5.1/install.yaml
 patches:
 - patch: |
     apiVersion: v1
@@ -163,8 +163,8 @@ kubectl get kvcs -A
   what is in Key Vault stays as it is.
 - With kustomize, add `--secret-namespaces=cert-system` the way `--allowed-vaults` is
   added above. Then take `secrets` out of the ClusterRole
-  `keyvault-certoperator-manager-role`, and allow `get`, `list` and `watch` on them
-  with a Role in each of the namespaces.
+  `keyvault-certoperator-manager-role`, and allow `list` and `watch` on them with a Role
+  in each of the namespaces.
 
 ## Upgrade
 

@@ -28,6 +28,8 @@ HELM3_VERSION ?= $(call tool-version,helm.sh/helm/v3)
 
 # These four are raised by hand: Kubernetes here, Terraform, k3s and Prometheus below.
 ENVTEST_K8S_VERSION ?= 1.36
+# This one stays, because CONTRIBUTING.md promises it.
+OLDEST_K8S_VERSION ?= 1.26
 
 # A placeholder client ID, so linting does not need a real Azure identity.
 CHART_LINT_FLAGS := --set azure.clientId=00000000-0000-0000-0000-000000000000
@@ -118,6 +120,13 @@ test-race: setup-envtest ## Run all tests, without generating or vetting anythin
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 		go test -race $$(go list ./... | grep -v /test/e2e) -coverprofile cover.out
 
+# Newer versions do not check again what did not change in a resource. So only an old one
+# shows that a new rule in a CRD breaks the resources that exist.
+.PHONY: test-oldest
+test-oldest: setup-envtest ## Run the controller tests on the oldest Kubernetes that the CRDs support.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(OLDEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		go test -race ./internal/controller
+
 .PHONY: test-unit
 test-unit: ## Run only the tests that need neither a cluster nor Azure.
 	go test ./cmd/... ./internal/domain/... ./internal/app/... ./internal/infra/...
@@ -155,6 +164,7 @@ build-installer: manifests generate kustomize ## Render a single-file install ma
 
 .PHONY: install
 install: manifests kustomize ## Install the CRDs.
+	$(CONFIRM_CLUSTER) "make install"
 	$(LOCALBIN)/kustomize build config/crd | kubectl apply -f -
 
 .PHONY: uninstall
@@ -164,6 +174,7 @@ uninstall: manifests kustomize ## Uninstall the CRDs, and with them every resour
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy the operator.
+	$(CONFIRM_CLUSTER) "make deploy"
 	cd config/manager && $(LOCALBIN)/kustomize edit set image controller=$(IMG)
 	$(LOCALBIN)/kustomize build config/default | kubectl apply -f -
 

@@ -319,6 +319,27 @@ func TestChartGrantsNothingNew(t *testing.T) {
 	})
 }
 
+// The operator reads through a cache, which lists and watches, and it writes a status
+// with an update. The markers that kubebuilder suggests allow more than that.
+func TestRoleAllowsNoUnusedVerbs(t *testing.T) {
+	t.Parallel()
+	content, err := os.ReadFile("../config/rbac/role.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range documents(t, string(content)) {
+		for _, rule := range role.Rules {
+			for _, resource := range rule.Resources {
+				for _, verb := range rule.Verbs {
+					if verb == "get" || verb == "patch" && strings.HasSuffix(resource, "/status") {
+						t.Errorf("the role allows to %s %s, and the operator never does", verb, resource)
+					}
+				}
+			}
+		}
+	}
+}
+
 // Somebody may bring a ServiceAccount of their own. Then the operator runs as this one,
 // and every right has to go to it.
 func TestChartWithAnotherServiceAccount(t *testing.T) {
@@ -382,7 +403,7 @@ func TestChartLetsTheOperatorReadSecretsOnlyWhereItIsTold(t *testing.T) {
 
 		everywhere := render(t, helm, chart)
 		limited := render(t, helm, chart, "secretNamespaces={certs,web,certs}")
-		const may = "ServiceAccount default/ci-keyvault-certoperator: [get list watch] [secrets] in "
+		const may = "ServiceAccount default/ci-keyvault-certoperator: [list watch] [secrets] in "
 		secrets, others := rights(everywhere)
 		if want := []string{may + "every namespace"}; !slices.Equal(secrets, want) {
 			t.Errorf("by default: %q, want %q", secrets, want)

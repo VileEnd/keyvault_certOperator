@@ -84,7 +84,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 	// What exists already decides how certificates are called, which of them and of
 	// their names come first at a limit, and which names stay although nothing
 	// routes them.
-	existing, err := p.Inventory.Existing(ctx, spec.CertificateNamespace, spec.Name)
+	existing, others, err := p.Inventory.Existing(ctx, spec.CertificateNamespace, spec.Name)
 	if err != nil {
 		return DesiredState{}, err
 	}
@@ -97,6 +97,7 @@ func (p *Planner) Plan(ctx context.Context, spec PolicySpec) (DesiredState, erro
 		Zones:              spec.Zones,
 		MaxCertificates:    spec.MaxCertificates,
 		Existing:           existing,
+		Others:             others,
 		Now:                p.Clock.Now(),
 		DiscoveryComplete:  !spec.SourceMissing && len(hosts) > 0,
 		Grouping:           spec.Grouping,

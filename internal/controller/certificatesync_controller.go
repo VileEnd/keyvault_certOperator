@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -74,9 +75,9 @@ type KeyVaultCertificateSyncReconciler struct {
 	SecretNamespaces []string
 }
 
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs,verbs=list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=certsync.vileend.io,resources=keyvaultcertificatesyncs/status,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile brings one certificate into Key Vault.
@@ -157,6 +158,12 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 	if err := requireNamespace(r.SecretNamespaces, sync.Namespace, settingSecretNamespaces); err != nil {
 		return app.SyncOutcome{}, err
 	}
+	// The API server refuses such a name only in a new resource. Later errors repeat the
+	// name, and some of them show a command to run.
+	secretName := sync.Spec.Source.SecretRef.Name
+	if len(content.IsDNS1123Subdomain(secretName)) > 0 {
+		return app.SyncOutcome{}, fmt.Errorf("%w: no Secret can have the name in spec.source.secretRef", domain.ErrInvalidSource)
+	}
 
 	vaultURL, err := azure.ResourceVaultURL(vaultTarget(sync.Spec.KeyVault), vaultCloud(sync.Spec.KeyVault, r.Cloud))
 	if err != nil {
@@ -176,7 +183,7 @@ func (r *KeyVaultCertificateSyncReconciler) sync(
 	return syncer.Sync(ctx, app.SyncRequest{
 		// Cross-namespace references are not offered, so the Secret is always in
 		// the resource's own namespace.
-		Source: app.SecretRef{Namespace: sync.Namespace, Name: sync.Spec.Source.SecretRef.Name},
+		Source: app.SecretRef{Namespace: sync.Namespace, Name: secretName},
 		Vault: app.VaultRef{
 			VaultURL:        vaultURL,
 			CertificateName: sync.Spec.KeyVault.CertificateName,

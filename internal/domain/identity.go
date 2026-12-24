@@ -50,7 +50,10 @@ func purposeOf(have ExistingCertificate, zones []string, grouping Grouping) stri
 // A planned certificate continues one with the same purpose. If nobody can tell the
 // purpose, because an older version made the certificate or because there is no such
 // zone any more, it continues one that shares a DNS name with it.
-func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate, zones []string, grouping Grouping) {
+//
+// A new one does not get a name that another policy uses for something else. If it is for
+// the same, that policy may have been deleted and created again as this one.
+func nameCertificates(certs []CertificateRequest, existing, others []ExistingCertificate, zones []string, grouping Grouping) {
 	type match struct {
 		cert int
 		name string
@@ -65,7 +68,7 @@ func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate
 			lastUse = have.NotAfter.Unix()
 		}
 		for i, cert := range certs {
-			if what != cert.Covers && (what != "" || !canTakeOver(cert, have, zones)) {
+			if !canContinue(cert, have, what, zones) {
 				continue
 			}
 			matches = append(matches, match{cert: i, name: have.Name, rank: []int64{
@@ -73,6 +76,7 @@ func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate
 				// older version may have given another one the name since this was written down.
 				int64(standing(have)),
 				unless(have.Covers == cert.Covers),
+				unless(what != ""), // To know the purpose is better than to guess it.
 				-lastUse,
 				unless(have.Name == cert.Name),
 				int64(-shared(cert, have)),
@@ -96,13 +100,20 @@ func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate
 	for _, have := range existing {
 		taken[have.Name] = true
 	}
+	takenByOthers := func(cert CertificateRequest) bool {
+		return slices.ContainsFunc(others, func(have ExistingCertificate) bool {
+			return have.Name == cert.Name &&
+				(!canContinue(cert, have, purposeOf(have, zones, grouping), zones) ||
+					shared(cert, have) == 0 && namedDifferently(cert, have))
+		})
+	}
 	for i, cert := range certs {
 		if continued[i] {
 			continue
 		}
 		// "foo.example.com" and "foo-example.com" lead to the same name, and to the
 		// same place in Key Vault, so the second one gets a digest.
-		for seed := cert.Covers; taken[certs[i].Name]; seed += "#" {
+		for seed := cert.Covers; taken[certs[i].Name] || takenByOthers(certs[i]); seed += "#" {
 			certs[i].Name = DisambiguateVaultName(cert.Name, seed)
 		}
 		taken[certs[i].Name] = true
@@ -112,9 +123,12 @@ func nameCertificates(certs []CertificateRequest, existing []ExistingCertificate
 
 func byName(a, b CertificateRequest) int { return strings.Compare(a.Name, b.Name) }
 
-// canTakeOver reports whether a planned certificate can continue one whose purpose
-// nobody can tell.
-func canTakeOver(cert CertificateRequest, have ExistingCertificate, zones []string) bool {
+// canContinue reports whether a planned certificate can continue an existing one. what
+// is its purpose, see purposeOf.
+func canContinue(cert CertificateRequest, have ExistingCertificate, what string, zones []string) bool {
+	if what != "" {
+		return what == cert.Covers
+	}
 	if len(have.names()) == 0 {
 		return have.Name == cert.Name // Nothing else is known about it.
 	}
@@ -123,6 +137,15 @@ func canTakeOver(cert CertificateRequest, have ExistingCertificate, zones []stri
 	return shared(cert, have) > 0 && !slices.ContainsFunc(have.names(), func(name string) bool {
 		_, allowed := longestMatchingZone(name, zones)
 		return !allowed
+	})
+}
+
+// namedDifferently reports whether two certificates with the same name have it from
+// different DNS names, such as "*.a.b.x.com" and "*.a-b.x.com".
+func namedDifferently(cert CertificateRequest, have ExistingCertificate) bool {
+	return slices.ContainsFunc(have.names(), func(dnsName string) bool {
+		name, err := DeriveVaultCertificateName(dnsName)
+		return err == nil && name == have.Name && !slices.Contains(cert.DNSNames, dnsName)
 	})
 }
 

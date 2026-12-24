@@ -10,7 +10,6 @@ rules:
   - namespaces
   - secrets
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
@@ -20,7 +19,6 @@ rules:
   verbs:
   - create
   - delete
-  - get
   - list
   - update
   - watch
@@ -31,7 +29,6 @@ rules:
   verbs:
   - create
   - delete
-  - get
   - list
   - patch
   - update
@@ -40,27 +37,19 @@ rules:
   - certsync.vileend.io
   resources:
   - keyvaultcertificatesyncs/status
+  - wildcardcertificatepolicies/finalizers
   - wildcardcertificatepolicies/status
   verbs:
-  - get
-  - patch
   - update
 - apiGroups:
   - certsync.vileend.io
   resources:
   - wildcardcertificatepolicies
   verbs:
-  - get
   - list
   - patch
   - update
   - watch
-- apiGroups:
-  - certsync.vileend.io
-  resources:
-  - wildcardcertificatepolicies/finalizers
-  verbs:
-  - update
 - apiGroups:
   - events.k8s.io
   resources:
@@ -74,7 +63,6 @@ rules:
   - gateways
   - httproutes
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
@@ -82,6 +70,5 @@ rules:
   resources:
   - ingresses
   verbs:
-  - get
   - list
   - watch

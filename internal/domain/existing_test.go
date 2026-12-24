@@ -197,6 +197,93 @@ func TestBuildPlanKeepsNoMoreThanFits(t *testing.T) {
 	}
 }
 
+// wildcards returns that many names of the form "*.n000.x.com".
+func wildcards(count int, zone string) []string {
+	var names []string
+	for i := range count {
+		names = append(names, fmt.Sprintf("*.n%03d.%s", i, zone))
+	}
+	return names
+}
+
+// A listener may use every name on a certificate that has 100 of them. So a new one has
+// to wait until there is a place for it, which can be at the next renewal.
+func TestBuildPlanLetsANewNameWaitForAPlace(t *testing.T) {
+	t.Parallel()
+	names := wildcards(domain.MaxDNSNamesPerCertificate-1, "x.com")
+	full := append(slices.Clone(names), "*.old.x.com")
+	good := covering("zone:x.com", required(served("wildcard-x-com", full...)))
+	renewing, expired := good, left("wildcard-x-com", full...)
+	renewing.RenewalTime, expired.NotAfter = now, now.AddDate(0, 0, -1)
+	waits := func(name string) []domain.SkippedHost {
+		return []domain.SkippedHost{{Host: name, Reason: domain.ReasonMaxDNSNames}}
+	}
+	oneZone, twoZones := []string{"x.com"}, []string{"x.com", "old.x.com"}
+	tests := []struct {
+		name     string
+		existing []domain.ExistingCertificate
+		zones    []string
+		hosts    []string // Besides the 99.
+		last     string   // The name in the last place.
+		skipped  []domain.SkippedHost
+	}{
+		{"a route is gone for a moment", []domain.ExistingCertificate{good}, oneZone,
+			[]string{"*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"a route is gone at the renewal", []domain.ExistingCertificate{renewing}, oneZone,
+			[]string{"*.new.x.com"}, "*.new.x.com", nil},
+		{"one gets its own zone", []domain.ExistingCertificate{good}, twoZones,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"one is on another certificate at the renewal, but a listener may still use this one",
+			[]domain.ExistingCertificate{renewing, served("wildcard-old-x-com", "*.old.x.com")}, twoZones,
+			[]string{"*.old.x.com", "*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"the zone's own wildcard is new", []domain.ExistingCertificate{good}, oneZone,
+			[]string{"*.old.x.com", "*.x.com"}, "*.old.x.com", waits("*.x.com")},
+		{"it was pruned", []domain.ExistingCertificate{left("wildcard-x-com", full...)}, oneZone,
+			[]string{"*.new.x.com"}, "*.old.x.com", waits("*.new.x.com")},
+		{"it was pruned and has expired", []domain.ExistingCertificate{expired}, oneZone,
+			[]string{"*.new.x.com"}, "*.new.x.com", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := plan(t, domain.PlanInput{
+				Zones: tc.zones, Hosts: append(slices.Clone(names), tc.hosts...), DiscoveryComplete: true,
+				Existing: tc.existing,
+			})
+			i := slices.IndexFunc(got.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == good.Name })
+			if all := got.Certificates[i].AllNames(); !slices.Equal(all, append(slices.Clone(names), tc.last)) {
+				t.Errorf("the certificate has %d names, and the last one is %s, want %s", len(all), all[len(all)-1], tc.last)
+			}
+			if !slices.Equal(got.Skipped, tc.skipped) {
+				t.Errorf("skipped = %v, want %v", got.Skipped, tc.skipped)
+			}
+		})
+	}
+}
+
+// Without the inner zone its names belong to the outer one. They get the places that are
+// free there, those in use first, and take none from a name that is on the certificate.
+func TestBuildPlanTakesInTheNamesOfAZoneThatIsGone(t *testing.T) {
+	t.Parallel()
+	outer, inner := wildcards(95, "x.com"), wildcards(20, "a.x.com")
+	got := plan(t, domain.PlanInput{
+		Zones: []string{"x.com"}, Hosts: append(slices.Clone(outer), inner...), DiscoveryComplete: true,
+		Existing: []domain.ExistingCertificate{
+			covering("zone:x.com", required(served("wildcard-x-com", outer...))),
+			covering("zone:a.x.com", required(served("wildcard-a-x-com", inner[10:]...))),
+			left("wildcard-old-x-com", inner...), // Nobody has needed it lately.
+		},
+	})
+	want := append(slices.Clone(outer), inner[10:15]...)
+	slices.Sort(want)
+	if len(got.Certificates) != 1 || !slices.Equal(got.Certificates[0].DNSNames, want) {
+		t.Errorf("certificates = %+v, want one with %v", got.Certificates, want)
+	}
+	if len(got.Skipped) != 15 {
+		t.Errorf("skipped = %v, want the 15 that did not fit", got.Skipped)
+	}
+}
+
 // Deleting an orphan ends the renewal of what a listener may be serving. That is
 // only right once the certificate that replaces it is there.
 func TestBuildPlanJudgesEachOrphan(t *testing.T) {
@@ -354,9 +441,19 @@ func TestBuildPlanNeverLosesANameInUse(t *testing.T) {
 		clock := now
 		for pass := range 12 {
 			cluster.change()
+			hosts := slices.Clone(cluster.hosts)
+			if seed%4 == 0 && (cluster.max > 0 || cluster.grouping != domain.GroupingPerWildcard) {
+				// More than fit on a certificate, but each time some or all are missing.
+				missing := []int{1, 1, 10, 20}[cluster.IntN(4)]
+				for _, name := range append(wildcards(90, "x.com"), wildcards(20, "b.x.com")...) {
+					if cluster.IntN(20) >= missing {
+						hosts = append(hosts, name)
+					}
+				}
+			}
 			clock = clock.AddDate(0, 0, cluster.IntN(20))
 			in := domain.PlanInput{
-				Hosts: cluster.hosts, Zones: cluster.zones, MaxCertificates: cluster.max,
+				Hosts: hosts, Zones: cluster.zones, MaxCertificates: cluster.max,
 				Grouping: cluster.grouping, IssueZoneWildcards: cluster.zoneWildcards,
 				Now: clock, DiscoveryComplete: cluster.IntN(4) != 0,
 			}
@@ -369,6 +466,9 @@ func TestBuildPlanNeverLosesANameInUse(t *testing.T) {
 				for _, name := range cert.DNSNames {
 					routed[name] = true
 				}
+			}
+			for _, skipped := range first.Skipped {
+				routed[skipped.Host] = true
 			}
 
 			for _, cert := range first.Certificates {
@@ -395,7 +495,12 @@ func TestBuildPlanNeverLosesANameInUse(t *testing.T) {
 				if !slices.Equal(have.Issued, names) || !have.RenewalTime.After(clock) {
 					have = domain.ExistingCertificate{Name: cert.Name, DNSNames: names, Issued: names, RenewalTime: clock.AddDate(0, 0, 60)}
 				}
+				have.Covers = cert.Covers
 				certificates[cert.Name] = have
+			}
+			for name, have := range certificates {
+				have.Required = slices.ContainsFunc(first.Certificates, func(cert domain.CertificateRequest) bool { return cert.Name == name })
+				certificates[name] = have
 			}
 			for _, orphan := range first.Orphans {
 				if orphan.Removable && cluster.IntN(2) == 0 {

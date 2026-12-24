@@ -124,7 +124,7 @@ func (c ExistingCertificate) runsOut(now time.Time) bool {
 //
 // All of that ends when the certificate runs out, because one of these names may be
 // the reason. Without a renewal, the listener loses every name.
-func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
+func (in PlanInput) keptNames(cert CertificateRequest, have ExistingCertificate, zones []string, routed map[string]struct{}) []string {
 	if have.runsOut(in.Now) {
 		return nil
 	}
@@ -133,7 +133,7 @@ func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones 
 
 	var kept, unrouted []string
 	for _, name := range have.names() {
-		if slices.Contains(planned, name) || !slices.Contains(inUse, name) {
+		if slices.Contains(cert.DNSNames, name) || !slices.Contains(inUse, name) {
 			continue
 		}
 		if _, allowed := longestMatchingZone(name, zones); !allowed {
@@ -146,9 +146,14 @@ func (in PlanInput) keptNames(planned []string, have ExistingCertificate, zones 
 		}
 	}
 
-	// When there is not enough room, the routed ones matter more.
+	// When there is not enough room, the routed ones matter more. A new name has to wait
+	// until one of them leaves, unless nobody can use the certificate any more.
+	first := shared(cert, have)
+	if have.Gone && in.Now.After(have.NotAfter) {
+		first = len(cert.DNSNames)
+	}
 	kept = append(kept, unrouted...)
-	kept = kept[:min(len(kept), MaxDNSNamesPerCertificate-len(planned))]
+	kept = kept[:min(len(kept), max(0, MaxDNSNamesPerCertificate-first))]
 	slices.Sort(kept)
 	return kept
 }

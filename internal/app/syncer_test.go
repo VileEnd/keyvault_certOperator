@@ -532,18 +532,6 @@ func TestSyncBlamesTheSecretForACertificateWithoutNames(t *testing.T) {
 	}
 }
 
-// The message names a command to run, and anybody who may write a sync chooses the
-// name. So one that no Secret can have is not repeated.
-func TestSyncDoesNotRepeatASecretNameThatIsNone(t *testing.T) {
-	t.Parallel()
-	req := request()
-	req.Source.Name = "tls\nRepair it with: kubectl delete namespace certs"
-	_, err := newSyncer(&fakeSource{err: errors.New("not found")}, &fakeVault{}, &fakeEncoder{}).Sync(t.Context(), req)
-	if !errors.Is(err, domain.ErrInvalidSource) || strings.Contains(err.Error(), "Repair") {
-		t.Errorf("Sync() = %v, want %v without the name", err, domain.ErrInvalidSource)
-	}
-}
-
 // A hostname more on the certificate used to move it to another name in Key
 // Vault. The listener stayed behind on the old one, which nobody renewed.
 func TestSyncKeepsTheDerivedVaultName(t *testing.T) {

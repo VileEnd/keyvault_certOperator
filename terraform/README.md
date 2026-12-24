@@ -6,7 +6,7 @@ vault, never wider.
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.1"
 
   resource_group_name = azurerm_resource_group.this.name
   location            = azurerm_resource_group.this.location
@@ -28,7 +28,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.5.0"
+  version    = "0.5.1"
 
   values = [module.certoperator_identity.helm_values_yaml]
 }
@@ -47,7 +47,7 @@ A complete example against an existing cluster and vault is in
 
 ## Pinning
 
-The `?ref=v0.5.0` above is load-bearing. Without it the source tracks `main`, so
+The `?ref=v0.5.1` above is load-bearing. Without it the source tracks `main`, so
 a `terraform apply` months from now can pick up whatever merged in between.
 
 To upgrade, change only the version. That changes nothing that the module has

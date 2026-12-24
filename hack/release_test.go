@@ -3,6 +3,7 @@ package hack_test
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,15 +142,41 @@ func (r release) read(name string) string {
 }
 
 func (r release) run(step string, env ...string) (string, error) {
+	r.t.Helper()
 	cmd := exec.Command("bash", "hack/release.sh", step)
 	cmd.Dir = r.dir
-	cmd.Env = append(withStubs(r.programs), "TAG=v1.2.3", "COMMIT=new", "DIGEST="+digestOf(ours),
-		"GH_TOKEN=secret", "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
-		"DEFAULT_BRANCH=main", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=new",
+	// These GitHub always sets.
+	cmd.Env = append(withStubs(r.programs), "GITHUB_ACTOR=me", "GITHUB_REPOSITORY=O/Repo",
+		"GITHUB_REF=refs/heads/main", "GITHUB_SHA=new",
 		"GITHUB_OUTPUT="+filepath.Join(r.dir, "output"), "GITHUB_STEP_SUMMARY="+filepath.Join(r.dir, "summary"))
+	// The others are there only if the workflow hands them over.
+	values := map[string]string{
+		"TAG": "v1.2.3", "COMMIT": "new", "DIGEST": digestOf(ours), "GH_TOKEN": "secret", "DEFAULT_BRANCH": "main",
+	}
+	for name := range releaseEnv(r.t, step) {
+		cmd.Env = append(cmd.Env, name+"="+values[name])
+	}
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// releaseEnv returns the variables that the Release workflow sets for a step of release.sh.
+func releaseEnv(t *testing.T, step string) map[string]string {
+	t.Helper()
+	var release workflow
+	readYAML(t, "../.github/workflows/release.yaml", &release)
+	for _, job := range release.Jobs {
+		for _, have := range job.Steps {
+			if have.Run == "hack/release.sh "+step {
+				env := maps.Clone(release.Env)
+				maps.Copy(env, have.Env)
+				return env
+			}
+		}
+	}
+	t.Fatalf("the Release workflow has no step %q", step)
+	return nil
 }
 
 // The manifests of two images: the one that this workflow builds, and one that somebody

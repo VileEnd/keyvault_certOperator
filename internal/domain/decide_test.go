@@ -33,7 +33,7 @@ func TestDecide(t *testing.T) {
 		t.Fatalf("ParseBundle: %v", err)
 	}
 
-	other := inter.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}})
+	other := inter.Issue(t, testutil.LeafOptions{DNSNames: []string{"*.x.com"}, NotAfter: leaf.Cert.NotAfter})
 	otherBundle, err := domain.ParseBundle(other.CertPEM(t), other.KeyPEM(t, testutil.PKCS8))
 	if err != nil {
 		t.Fatalf("ParseBundle: %v", err)

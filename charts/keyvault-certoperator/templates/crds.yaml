@@ -139,6 +139,9 @@ spec:
                           kubernetes.io/tls.
                         minLength: 1
                         type: string
+                        x-kubernetes-validations:
+                        - message: no Secret can have this name
+                          rule: self == oldSelf || (size(self) <= 253 && self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
                     required:
                     - name
                     type: object
@@ -173,6 +176,7 @@ spec:
             - source
             type: object
           status:
+            default: {}
             description: KeyVaultCertificateSyncStatus reports the observed state
               of one sync.
             properties:
@@ -293,6 +297,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'spec.source.secretRef.name: no Secret can have this name'
+          rule: has(self.status) || (size(self.spec.source.secretRef.name) <= 253
+            && self.spec.source.secretRef.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))
     served: true
     storage: true
     subresources:

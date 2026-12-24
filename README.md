@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.0"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.1"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.1 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -173,7 +173,7 @@ for a commented example.
 |---|---|---|
 | `zones` | — | **Required allowlist.** Nothing outside these zones is ever issued. |
 | `maxCertificates` | `10` | Overflow is reported in status, not issued. |
-| *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`, and names already issued keep their place. |
+| *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`. Names in use keep their place. So a new one, even `*.x.com` or `x.com` itself, waits for a renewal at which one of them is no longer routed. If all stay in use, add a zone for the new hostname, such as `new.x.com`, and it gets a certificate of its own. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
 | `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
 | `discovery.gateways` | `true` | Gateway listener hostnames. The same goes for them. See below. |
@@ -229,8 +229,8 @@ Operational notes:
   `PruneWithheld` and deletes nothing, because a pruned certificate is no longer
   renewed or synced: a listener that still uses it would one day serve an expired
   one. When its hostnames are back, it continues under the same name, as long as its
-  Secret is there and no other policy has taken the name in the meantime. cert-manager
-  leaves the Secret, unless it runs with `--enable-certificate-owner-ref`.
+  Secret is there and no other policy has taken the name. cert-manager leaves the
+  Secret, unless it runs with `--enable-certificate-owner-ref`.
   `issueZoneWildcards: true` plans the wildcard of every zone without discovery, but
   all other names still depend on it. Even in a good pass, a certificate goes only
   once Key Vault holds the ones that are now planned for its hostnames.
@@ -347,7 +347,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.0 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.1 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
@@ -396,10 +396,23 @@ CA refuses, for example one with more than ten labels, is skipped as well, becau
 it would block all other names on the same certificate. Anything skipped is
 reported in `status.skippedHosts` with a reason — never dropped silently.
 
+Whoever may create Ingresses or routes can still fill the 100 places of a zone. Then no
+new name gets on its certificate, not even `*.x.com`, until the first renewal after they
+are gone. `discovery.namespaceSelector` says whose hostnames count, and
+`issueZoneWildcards: true` holds a place for `*.x.com` if you set it before.
+
 **A certificate keeps its name in Key Vault.** A listener refers to it by name, so
 the name stays, whatever hostnames come or go. A new one is called `wildcard-x-com`
-if it covers `*.x.com`, and otherwise after its first name in the alphabet. What a
-certificate is for is written on its `Certificate` and its sync resource, in the
+if it covers `*.x.com`, and otherwise after its first name in the alphabet.
+`foo.example.com` and `foo-example.com` lead to the same name, so the second one gets a
+few more characters at the end. That also works between policies with the same
+`certificateNamespace`, as soon as the first certificate is issued. So give all policies
+for one vault the same `certificateNamespace`, and name each zone in only one of them. Put
+a zone and the zones inside it, such as `example.com` and `dev.example.com`, into the same
+policy. The same zone for a second vault needs a policy with another
+`certificateNamespace`.
+
+What a certificate is for is written on its `Certificate` and its sync resource, in the
 annotation `certsync.vileend.io/covers`. If a new one would get another name by now and
 you want that, delete both, and the Secret as well:
 
@@ -419,10 +432,13 @@ one, so set `Retain` until your listeners use that.
 **A certificate keeps its names until it renews.** When the last route for a
 hostname disappears, the name stays on the certificate until the next renewal.
 Without it the certificate would be issued again at once, and a listener that still
-serves the name would break. `status.requiredCertificates[].keptNames` shows these
-names; the listener list leaves them out. One of them may also be the reason why an
-issuance fails. So the unused ones leave after a failure, and if the certificate still
-cannot be renewed, all of them leave before it expires.
+serves the name would break. If a name gets another certificate, for example because
+it has a zone of its own now, it stays on the old one as well for as long as something
+routes it. Only you know when your listener uses the new one.
+`status.requiredCertificates[].keptNames` shows these names; the listener list leaves
+them out. One of them may also be the reason why an issuance fails. So the unused ones
+leave after a failure, and if the certificate still cannot be renewed, all of them leave
+before it expires.
 
 **A certificate's wildcard covers exactly one label.** `*.x.com` covers `a.x.com`,
 but neither `a.b.x.com` nor the bare domain `x.com`. So a deeper host gets a
@@ -471,20 +487,28 @@ in `domain.Decide`. The host-to-certificate rule exists once, in
 
 ## Development
 
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rules for a change. These are the commands:
+
 ```bash
 make test          # unit suites + envtest controller suite
 make test-race     # the same tests alone, the way CI runs them
 make test-unit     # no cluster, no Azure
+make test-oldest   # the controllers, on the oldest Kubernetes that the CRDs support
 make lint
 make check-manifests   # fail if generated files drift
+make check-helm-manifests   # the same for those in the chart
+make check-version # one version everywhere
 make helm-lint     # the chart, with Helm 4 and Helm 3
 make check-alerts  # each alert fires when it should, and only then
+make tf-fmt tf-validate   # the Terraform module
+make vulncheck     # known vulnerabilities that this code can reach
 make run           # against a local cluster, using az-CLI credentials
 ```
 
-`make run`, `make e2e`, `make undeploy` and `make uninstall` stop unless kubectl
-points at a cluster on this machine, because they can damage a live one. For any
-other cluster, name its context: `make undeploy CLUSTER=my-context`.
+`make run`, `make e2e`, and the targets that install or remove something (`install`,
+`deploy`, `uninstall`, `undeploy`) stop unless kubectl points at a cluster on this
+machine, because they can damage a live one. For any other cluster, name its context:
+`make deploy CLUSTER=my-context`.
 
 You need Go 1.21 or newer, which fetches the version named in `go.mod` by itself.
 Everything else is installed into `./bin` on demand. `tools/go.mod` names the
@@ -494,6 +518,9 @@ is built with.
 
 To try a change on a cluster, run `make deploy IMG=<your-image>`, or install the
 chart from `./charts/keyvault-certoperator`.
+
+`hack/` holds the scripts for working on the project, and their tests. Nothing in it gets
+into the image. Many Kubernetes projects use this name.
 
 ### Test layers
 

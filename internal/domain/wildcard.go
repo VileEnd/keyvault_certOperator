@@ -3,6 +3,7 @@ package domain
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -137,6 +138,9 @@ type PlanInput struct {
 	// rather than one the certificate already carries. Otherwise a zone or a
 	// hostname that merely sorts early would push out one that is being served.
 	Existing []ExistingCertificate
+	// Others are the certificates other policies generated in the same place. They only
+	// matter for the name of a new certificate.
+	Others []ExistingCertificate
 	// Now is the time the renewal of an existing certificate is compared with.
 	Now time.Time
 	// DiscoveryComplete means that Hosts can be believed. When it is false, no
@@ -263,30 +267,42 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	if grouping == "" {
 		grouping = GroupingPerZone
 	}
+	planned := make(map[string][]string, len(required))
 	for zone, names := range required {
-		kept, dropped := capDNSNames(zone, names, requested)
-		required[zone] = kept
-		for _, name := range dropped {
-			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
-		}
+		planned[zone] = capDNSNames(zone, sortedKeys(names), MaxDNSNamesPerCertificate, nil, requested)
 	}
-
-	certs, err := group(required, grouping)
+	certs, err := group(planned, grouping)
 	if err != nil {
 		return Plan{}, err
 	}
-	nameCertificates(certs, in.Existing, zones, grouping)
+	nameCertificates(certs, in.Existing, in.Others, zones, grouping)
 
 	certs, overflow := applyLimit(certs, in.MaxCertificates, existing)
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
+			delete(required[cert.Zone], name)
 			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxCertificates})
 		}
 	}
 
-	for i, cert := range certs {
+	for i := range certs {
+		cert := &certs[i]
 		if have, ok := existing[cert.Name]; ok {
-			certs[i].KeptNames = in.keptNames(cert.DNSNames, have, zones, routed)
+			// Only now is it clear which certificate goes on. What is on it comes first.
+			if grouping == GroupingPerZone {
+				cert.DNSNames = sortedKeys(required[cert.Zone])
+			}
+			cert.KeptNames = in.keptNames(*cert, have, zones, routed)
+			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
+			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, have.names(), requested)
+		}
+		for _, name := range cert.DNSNames {
+			delete(required[cert.Zone], name)
+		}
+	}
+	for _, names := range required {
+		for name := range names {
+			plan.Skipped = append(plan.Skipped, SkippedHost{Host: name, Reason: ReasonMaxDNSNames})
 		}
 	}
 
@@ -296,19 +312,21 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	return plan, nil
 }
 
-// capDNSNames bounds one zone's names to MaxDNSNamesPerCertificate.
+// capDNSNames returns those of one zone's names that get one of the places, if there are
+// more names than that. Both lists are sorted.
 //
-// The zone's own wildcard and apex come first, then names an existing
-// certificate already carries, the one most likely in use before the others, then
-// the rest in sort order. The cap applies to the zone as a whole under either
+// The names in first come first. Then come the zone's own wildcard and apex, then names
+// an existing certificate already carries, the one most likely in use before the others,
+// then the rest in sort order. The cap applies to the zone as a whole under either
 // grouping: it is what bounds how much issuance one zone can be made to ask for.
-func capDNSNames(zone string, names map[string]struct{}, existing map[string]int) (kept map[string]struct{}, dropped []string) {
-	if len(names) <= MaxDNSNamesPerCertificate {
-		return names, nil
+func capDNSNames(zone string, names []string, places int, first []string, existing map[string]int) []string {
+	if len(names) <= places {
+		return names
 	}
-
-	sorted := sortedKeys(names)
 	rank := func(name string) int {
+		if slices.Contains(first, name) {
+			return -2
+		}
 		if name == "*."+zone || name == zone {
 			return -1
 		}
@@ -317,13 +335,11 @@ func capDNSNames(zone string, names map[string]struct{}, existing map[string]int
 		}
 		return standing(ExistingCertificate{})
 	}
-	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
-
-	kept = make(map[string]struct{}, MaxDNSNamesPerCertificate)
-	for _, name := range sorted[:MaxDNSNamesPerCertificate] {
-		kept[name] = struct{}{}
-	}
-	return kept, sorted[MaxDNSNamesPerCertificate:]
+	names = slices.Clone(names)
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+	names = names[:places]
+	slices.Sort(names)
+	return names
 }
 
 // requiredName maps one discovered hostname to the SAN that must cover it.
@@ -390,19 +406,13 @@ func whyNotIssuable(name string) string {
 	return ""
 }
 
-// group packs required SANs into certificates. Each has the name that it would get
-// as a new one, and they are sorted by that.
-func group(required map[string]map[string]struct{}, grouping Grouping) ([]CertificateRequest, error) {
+// group packs the SANs of each zone, which have to be sorted, into certificates. Each has
+// the name that it would get as a new one, and they are sorted by that.
+func group(planned map[string][]string, grouping Grouping) ([]CertificateRequest, error) {
 	var certs []CertificateRequest
 
-	zones := make([]string, 0, len(required))
-	for zone := range required {
-		zones = append(zones, zone)
-	}
-	sort.Strings(zones)
-
-	for _, zone := range zones {
-		names := sortedKeys(required[zone])
+	for _, zone := range slices.Sorted(maps.Keys(planned)) {
+		names := planned[zone]
 		switch grouping {
 		case GroupingPerZone:
 			cert, err := newRequest(zone, grouping, perZoneNameSeed(zone, names), names)

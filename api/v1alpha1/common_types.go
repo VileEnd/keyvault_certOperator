@@ -47,6 +47,7 @@ type LocalSecretReference struct {
 	// Name is the Secret's name. It must be of type kubernetes.io/tls.
 	// +required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf || (size(self) <= 253 && self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))",message="no Secret can have this name"
 	Name string `json:"name"`
 }
 

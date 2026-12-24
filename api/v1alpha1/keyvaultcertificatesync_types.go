@@ -79,6 +79,11 @@ type KeyVaultCertificateSyncStatus struct {
 	LastSyncTime *metav1.Time `json:"lastSyncTime,omitempty"`
 }
 
+// A sync would wait for ever for a Secret that cannot exist, so a new one is refused. One
+// that is there already has to stay valid. The API server drops the status of a new
+// resource before it applies the rules, and adds the default to every one that it reads.
+// So only a new one has none.
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kvcs,categories=certsync
@@ -93,6 +98,7 @@ type KeyVaultCertificateSyncStatus struct {
 //
 // Deleting this resource does not delete the Key Vault certificate. Application
 // Gateway may still be serving it, and removing it would disable the listener.
+// +kubebuilder:validation:XValidation:rule="has(self.status) || (size(self.spec.source.secretRef.name) <= 253 && self.spec.source.secretRef.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'))",message="spec.source.secretRef.name: no Secret can have this name"
 type KeyVaultCertificateSync struct {
 	metav1.TypeMeta `json:",inline"`
 	// +optional
@@ -101,6 +107,7 @@ type KeyVaultCertificateSync struct {
 	// +required
 	Spec KeyVaultCertificateSyncSpec `json:"spec"`
 	// +optional
+	// +kubebuilder:default={}
 	Status KeyVaultCertificateSyncStatus `json:"status,omitempty"`
 }
 
