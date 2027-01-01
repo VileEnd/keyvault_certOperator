@@ -145,7 +145,9 @@ type WildcardCertificatePolicySpec struct {
 	IssueZoneWildcards bool `json:"issueZoneWildcards,omitempty"`
 
 	// MaxCertificates caps how many certificates may be planned. The overflow is
-	// reported in status rather than issued.
+	// reported in status rather than issued. A new certificate that is not planned
+	// any more counts for 24 hours, so that a hostname that changes again and again cannot
+	// use up what the CA issues.
 	//
 	// At the cap, certificates that were issued keep their slot and the new one
 	// overflows. The alternative -- planning the first N by name -- means adding a

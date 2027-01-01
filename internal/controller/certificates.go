@@ -26,6 +26,8 @@ type generated struct {
 	err error
 	// retained means that the policy does not require the certificate any more.
 	retained bool
+	// leaving means that Prune removes it as soon as it is a day old.
+	leaving bool
 }
 
 // problem is what keeps a certificate from being served.
@@ -87,7 +89,7 @@ func (r *WildcardCertificatePolicyReconciler) recordCertificates(
 	var retained []v1alpha1.RetainedCertificate
 	var first *problem
 	var firstName string
-	waiting := 0
+	waiting, total := 0, len(certs)
 	for _, cert := range certs {
 		name := cert.name
 		if cert.retained {
@@ -101,6 +103,10 @@ func (r *WildcardCertificatePolicyReconciler) recordCertificates(
 
 		found := cert.problem()
 		if found == nil {
+			continue
+		}
+		if cert.leaving {
+			total--
 			continue
 		}
 		if waiting++; first == nil {
@@ -119,11 +125,11 @@ func (r *WildcardCertificatePolicyReconciler) recordCertificates(
 
 	if first == nil {
 		setTrue(&policy.Status.Conditions, v1alpha1.ConditionCertificatesReady, ReasonSynced,
-			fmt.Sprintf("%d certificate(s) issued and in Key Vault", len(certs)), policy.Generation)
+			fmt.Sprintf("%d certificate(s) issued and in Key Vault", total), policy.Generation)
 		return
 	}
 	setFalse(&policy.Status.Conditions, v1alpha1.ConditionCertificatesReady, first.reason,
-		fmt.Sprintf("%d of %d certificate(s) not ready, first %s: %s", waiting, len(certs), firstName, first.message),
+		fmt.Sprintf("%d of %d certificate(s) not ready, first %s: %s", waiting, total, firstName, first.message),
 		policy.Generation)
 }
 
@@ -137,6 +143,7 @@ func (r *WildcardCertificatePolicyReconciler) orphaned(
 	for _, orphan := range orphans {
 		cert := generated{name: orphan.Name, retained: !slices.ContainsFunc(policy.Status.RequiredCertificates,
 			func(required v1alpha1.PlannedCertificate) bool { return required.Name == orphan.Name })}
+		cert.leaving = cert.retained && orphan.OnlyNew && policy.Spec.OrphanPolicy == v1alpha1.OrphanPrune
 		key := client.ObjectKey{Namespace: policy.Spec.CertificateNamespace, Name: orphan.Name}
 
 		certificate, sync := &cmapi.Certificate{}, &v1alpha1.KeyVaultCertificateSync{}

@@ -371,7 +371,7 @@ func (r *WildcardCertificatePolicyReconciler) handleOrphans(
 	}
 	if len(kept) > 0 {
 		outcome += fmt.Sprintf("; %d no longer planned, but kept until other certificates in Key Vault cover "+
-			"every hostname on them", len(kept))
+			"every hostname on them, and for at least a day", len(kept))
 	}
 	return outcome, kept, r.Certificates.Remove(ctx, policy.Spec.CertificateNamespace, policy.Name, removable)
 }
@@ -411,6 +411,10 @@ func listErrors(errs []error) string {
 func (r *WildcardCertificatePolicyReconciler) discoveryDoubt(
 	policy *v1alpha1.WildcardCertificatePolicy, state app.DesiredState,
 ) string {
+	if len(state.Certificates) == 0 && state.SkipCounts[domain.ReasonMaxCertificates] > 0 {
+		return "certificates of the last 24 hours that are not planned any more take all places of maxCertificates; " +
+			"raise it, or wait until they are a day old"
+	}
 	// A plan with nothing in it means either the cluster routes nothing at all
 	// or discovery is misconfigured -- a namespaceSelector matching no
 	// namespace, or every source switched off. Those are the same observation,

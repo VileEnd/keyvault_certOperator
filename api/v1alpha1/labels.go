@@ -23,8 +23,9 @@ const (
 	// because that stays when the policy is deleted.
 	AnnotationCovers = "certsync.vileend.io/covers"
 
-	// AnnotationNamesChanged records when the operator last changed the DNS names of a
-	// generated Certificate. While the CA works on them, they stay for an hour from then on.
+	// AnnotationNamesChanged records the last times that the operator changed the DNS names of a
+	// generated Certificate, separated by spaces. While the CA works on them, they stay for an
+	// hour from then on, and after ten changes within a day, new names wait.
 	AnnotationNamesChanged = "certsync.vileend.io/names-changed"
 
 	// FinalizerName is what versions before 0.2.0 set on their resources. The

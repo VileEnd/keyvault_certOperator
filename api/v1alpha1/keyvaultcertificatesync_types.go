@@ -51,7 +51,7 @@ type KeyVaultCertificateSyncStatus struct {
 	// +optional
 	SecretIdentifier string `json:"secretIdentifier,omitempty"`
 
-	// VaultCertificateVersion is the version created by the most recent import.
+	// VaultCertificateVersion is the version that Key Vault had after the last sync.
 	// +optional
 	VaultCertificateVersion string `json:"vaultCertificateVersion,omitempty"`
 

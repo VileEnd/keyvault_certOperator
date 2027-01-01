@@ -272,8 +272,8 @@ spec:
                   pins the listener to one version and silently disables that rotation.
                 type: string
               vaultCertificateVersion:
-                description: VaultCertificateVersion is the version created by the
-                  most recent import.
+                description: VaultCertificateVersion is the version that Key Vault
+                  had after the last sync.
                 type: string
             type: object
             x-kubernetes-validations:

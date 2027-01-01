@@ -271,6 +271,55 @@ func TestAPolicyFollowsItsCertificates(t *testing.T) {
 	check(metav1.ConditionTrue, PendingInterval)
 }
 
+// Prune keeps a new certificate for a day. Until then it may fail, because nobody wants it.
+func TestANewCertificateThatPruneWillRemoveIsNoProblem(t *testing.T) {
+	t.Parallel()
+	for orphans, want := range map[v1alpha1.OrphanPolicy]string{
+		v1alpha1.OrphanPrune: "1 of 1 certificate(s) not ready", v1alpha1.OrphanRetain: "2 of 2 certificate(s) not ready",
+	} {
+		policy := testPolicy("x.com")
+		policy.Spec.Grouping, policy.Spec.OrphanPolicy = v1alpha1.GroupingPerWildcard, orphans
+		objects := append(issued("wildcard-typo-x-com", "*.typo.x.com"), policy, routes("www.x.com"))
+		objects[0].SetCreationTimestamp(metav1.NewTime(fixedClock{}.Now().Add(-time.Hour)))
+		c := newCluster(t, interceptor.Funcs{}, objects...)
+		got, _, err := c.pass(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if certificate, sync := c.exists(t, "wildcard-typo-x-com"); !certificate || !sync || len(got.Status.RetainedCertificates) != 1 {
+			t.Errorf("%s: Certificate %v, sync %v, status %+v; want it to stay for now", orphans, certificate, sync, got.Status.RetainedCertificates)
+		}
+		condition := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCertificatesReady)
+		if condition == nil || !strings.Contains(condition.Message, want) {
+			t.Errorf("%s: CertificatesReady = %+v, want %q", orphans, condition, want)
+		}
+	}
+}
+
+// If new certificates that are not planned any more take all places, the reason is not that
+// discovery is misconfigured. Nothing leaves the lists in status meanwhile.
+func TestNewCertificatesThatTakeAllPlacesAreNamed(t *testing.T) {
+	t.Parallel()
+	policy := testPolicy("x.com")
+	policy.Spec.Grouping, policy.Spec.OrphanPolicy, policy.Spec.MaxCertificates = v1alpha1.GroupingPerWildcard, v1alpha1.OrphanPrune, 1
+	objects := append(issued("wildcard-typo-x-com", "*.typo.x.com"), policy, routes("www.x.com"))
+	objects[0].SetCreationTimestamp(metav1.NewTime(fixedClock{}.Now().Add(-time.Hour)))
+	c := newCluster(t, interceptor.Funcs{}, objects...)
+	got, _, err := c.pass(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{v1alpha1.ConditionReady, v1alpha1.ConditionDiscovered} {
+		condition := meta.FindStatusCondition(got.Status.Conditions, kind)
+		if condition == nil || condition.Status != metav1.ConditionFalse || !strings.Contains(condition.Message, "take all places of maxCertificates") {
+			t.Errorf("%s = %+v, want that it names maxCertificates", kind, condition)
+		}
+	}
+	if certificate, sync := c.exists(t, "wildcard-typo-x-com"); !certificate || !sync {
+		t.Errorf("Certificate %v, sync %v; want both to stay", certificate, sync)
+	}
+}
+
 // A retained certificate is renewed by the issuer it was made with. If that goes,
 // nobody would notice before it expires.
 func TestRetainedCertificatesAreNamed(t *testing.T) {

@@ -38,7 +38,7 @@ data "azurerm_key_vault" "this" {
 }
 
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.2"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.3"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -60,7 +60,7 @@ resource "helm_release" "certoperator" {
 
   repository = "oci://ghcr.io/vileend/charts"
   chart      = "keyvault-certoperator"
-  version    = "0.5.2"
+  version    = "0.5.3"
 
   values = [module.certoperator_identity.helm_values_yaml]
 }
@@ -211,13 +211,20 @@ A resource that names a wrong vault by mistake is harmless but noisy without the
 list: Azure answers 403, which looks like a passing fault, so the operator tries
 again for as long as the resource exists.
 
+### Bounding which certificates the operator may replace
+
 The allowlist bounds *which vault*. Which certificate inside it is bounded
 separately: the name is also chosen by whoever writes the resource, and a
 listener serves whatever is stored under the name it was given. So a sync will
 not import over a certificate that was synced from a different Secret. One the
 operator never touched -- uploaded by hand -- is still adopted, which is how an
-existing certificate is taken over. Once every certificate in the vault is
-operator-managed, close that too:
+existing certificate is taken over.
+
+That does not take a sync resource of somebody else. A policy names a new certificate after
+its hostnames. So whoever may create Ingresses or routes in a namespace that the policy looks
+at can choose one that leads to the name of a certificate uploaded by hand, and the new one
+may have fewer names. Once the operator has taken over all certificates that it should, close
+that:
 
 ```yaml
 azure:
@@ -479,7 +486,8 @@ The Secret cannot be used as it is, and the message says why:
 - Key Vault refuses the certificate. The message ends in its own words.
   [Microsoft lists](https://learn.microsoft.com/azure/key-vault/keys/about-keys#key-types-and-protection-methods)
   RSA keys with 2048, 3072 or 4096 bits, and ECDSA keys on the curves P-256, P-384 and
-  P-521.
+  P-521. It also refuses a certificate that is too large. That can happen with many very long
+  hostnames. Remove the routes of some of them.
 - No Secret can have the name in `spec.source.secretRef`. Only lower-case letters,
   digits, hyphens and dots are possible. A new resource with such a name is refused.
 

@@ -6,6 +6,39 @@ What each version changes for you. The pull requests behind it are listed in the
 Unless a section says otherwise, an upgrade is a new version number and nothing
 else. [How to upgrade and how to go back](docs/install.md#upgrade).
 
+## 0.5.3
+
+It sets limits for how often changing hostnames lead to new certificates.
+
+**Changed**
+
+- **Hostnames that change all the time no longer lead to one certificate after the other.** A
+  certificate that is less than a day old and that is not planned any more now counts for
+  `maxCertificates`. So if you try out many hostnames on one day, a new one may have to wait, and
+  `status.skippedHosts` says so. What exists always keeps its place. For the same reason,
+  `orphanPolicy: Prune` deletes a certificate only once it is a day old, unless you took its zone
+  away.
+- **The names of one certificate change at most ten times in 24 hours**, and once a minute.
+  After that, new ones wait until the first of these changes is a day old or the certificate is
+  renewed. If the certificate was never issued or its renewal is due, names still change, but
+  only once an hour. A name that is in use comes back at once all the same.
+  `status.skippedHosts` lists those that wait, and `certsync_hosts_uncovered` counts them with
+  the new reason `changes_too_often`. The annotation `certsync.vileend.io/names-changed` now
+  holds the last ten times instead of one.
+- **All names of a zone's certificate together have at most 10,000 characters.** Key Vault
+  refuses a certificate that is too large. Names that are in use stay, and 100 names of up to 100
+  characters fit as before.
+
+**Fixed**
+
+- `status.vaultCertificateVersion` is right again after the next sync, if it could not be written
+  after an import.
+- A new hostname that the CA does not issue now also leaves a certificate that runs out if
+  hostnames that are in use come back at the same time.
+- The operator no longer remembers each vault that a sync resource has ever named.
+- The guides say when `install.yaml` serves metrics, what the operator may do for that, and
+  [when to set `azure.vaultOwnership: strict`](docs/azure-setup.md#bounding-which-certificates-the-operator-may-replace).
+
 ## 0.5.2
 
 It needs less memory in clusters with large Ingresses, and it leaves a certificate alone while

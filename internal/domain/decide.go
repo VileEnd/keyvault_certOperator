@@ -66,6 +66,8 @@ type VaultSnapshot struct {
 	ChainDigest string
 	Enabled     bool
 	NotAfter    time.Time
+	// Version is the one that is in use, which is the newest.
+	Version string
 	// ManagedSource is the "namespace/name" of the Secret this operator last
 	// imported the certificate from, read back from the tags stamped on import.
 	// Empty means the certificate carries no such tags: it was uploaded by

@@ -177,6 +177,62 @@ func TestSnapshotReportsWhichSecretACertificateWasSyncedFrom(t *testing.T) {
 	}
 }
 
+func TestSnapshotReportsTheVersionInUse(t *testing.T) {
+	t.Parallel()
+	id := azcertificates.ID(testVaultURL + "/certificates/wildcard-x-com/abc123")
+	for want, given := range map[string]*azcertificates.ID{"abc123": &id, "": nil} {
+		server := &fake.Server{
+			GetCertificate: func(testContext, string, string, *azcertificates.GetCertificateOptions) (
+				resp azfake.Responder[azcertificates.GetCertificateResponse], errResp azfake.ErrorResponder) {
+				resp.SetResponse(http.StatusOK, azcertificates.GetCertificateResponse{
+					Certificate: azcertificates.Certificate{ID: given},
+				}, nil)
+				return
+			},
+		}
+		if snapshot, err := newRepository(t, server).Snapshot(t.Context(), testRef()); err != nil || snapshot.Version != want {
+			t.Errorf("version = %q, %v; want %q", snapshot.Version, err, want)
+		}
+	}
+}
+
+// Each vault has its own client. But whoever writes a sync resource chooses the URL, so the
+// number of clients has a limit.
+func TestTheClientsDoNotPileUp(t *testing.T) {
+	t.Parallel()
+	made := map[string]int{}
+	repository := azure.NewRepository(func(vaultURL string) (*azcertificates.Client, error) {
+		made[vaultURL]++
+		server := &fake.Server{GetCertificate: func(testContext, string, string, *azcertificates.GetCertificateOptions) (
+			resp azfake.Responder[azcertificates.GetCertificateResponse], errResp azfake.ErrorResponder) {
+			resp.SetResponse(http.StatusOK, azcertificates.GetCertificateResponse{}, nil)
+			return
+		}}
+		return azcertificates.NewClient(vaultURL, &azfake.TokenCredential{}, &azcertificates.ClientOptions{
+			ClientOptions: azcore.ClientOptions{Transport: checkedTransport{t, fake.NewServerTransport(server)}},
+		})
+	})
+	read := func(i int) string {
+		ref := testRef()
+		ref.VaultURL = fmt.Sprintf("https://vault-%d.vault.azure.net", i)
+		if _, err := repository.Snapshot(t.Context(), ref); err != nil {
+			t.Fatal(err)
+		}
+		return ref.VaultURL
+	}
+	for range 2 {
+		for i := range 100 {
+			if url := read(i); made[url] != 1 {
+				t.Fatalf("%d clients for %s, want one", made[url], url)
+			}
+		}
+	}
+	read(100)
+	if url := read(0); made[url] != 2 {
+		t.Errorf("%d clients for %s, want that the first one was given up", made[url], url)
+	}
+}
+
 func TestImportSendsBase64PayloadContentTypeAndTags(t *testing.T) {
 	t.Parallel()
 	var got azcertificates.ImportCertificateParameters

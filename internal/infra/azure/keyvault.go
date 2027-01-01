@@ -28,6 +28,9 @@ func NewClientFactory(cred azcore.TokenCredential, opts *azcertificates.ClientOp
 	}
 }
 
+// maxClients is how many clients are kept. Each vault needs one.
+const maxClients = 100
+
 // Repository implements app.VaultRepository against Azure Key Vault.
 //
 // Clients are cached per vault URL because each one carries its own
@@ -79,6 +82,9 @@ func (r *Repository) Snapshot(ctx context.Context, ref app.VaultRef) (domain.Vau
 		snapshot.ChainDigest = *value
 	}
 	snapshot.ManagedSource = managedSource(resp.Tags)
+	if resp.ID != nil {
+		snapshot.Version = resp.ID.Version()
+	}
 	if attrs := resp.Attributes; attrs != nil {
 		if attrs.Enabled != nil {
 			snapshot.Enabled = *attrs.Enabled
@@ -156,6 +162,11 @@ func (r *Repository) clientFor(vaultURL string) (*azcertificates.Client, error) 
 	client, err := r.newClient(vaultURL)
 	if err != nil {
 		return nil, fmt.Errorf("creating Key Vault client for %q: %w", vaultURL, err)
+	}
+	// Whoever may write a sync resource can name any vault, or one in many spellings. A call that is
+	// still running keeps its client.
+	if len(r.clients) >= maxClients {
+		clear(r.clients)
 	}
 	r.clients[vaultURL] = client
 	return client, nil

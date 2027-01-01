@@ -273,6 +273,7 @@ func TestPolicyPrunesOnlyWhenAskedAndNeverTouchesKeyVault(t *testing.T) {
 	testVault.seed("wildcard-beta-com")
 
 	// beta.com loses its last hostname.
+	aDayLater(t)
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current networkingv1.Ingress
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ingress), &current); err != nil {
@@ -538,6 +539,7 @@ func TestPolicyPrunesWhenDiscoveryOmitsTheUnavailableSource(t *testing.T) {
 		return k8sClient.Get(ctx, dropKey, &cert)
 	})
 
+	aDayLater(t)
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current networkingv1.Ingress
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ingress), &current); err != nil {

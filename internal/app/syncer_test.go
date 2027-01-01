@@ -100,6 +100,7 @@ func TestSyncDoesNotReimportAnUnchangedCertificate(t *testing.T) {
 		Thumbprint:  bundle.Thumbprint(),
 		ChainDigest: bundle.ChainDigest(),
 		NotAfter:    bundle.NotAfter(),
+		Version:     "v7",
 	}}
 	encoder := &fakeEncoder{}
 
@@ -110,6 +111,10 @@ func TestSyncDoesNotReimportAnUnchangedCertificate(t *testing.T) {
 
 	if outcome.Action != domain.ActionNone {
 		t.Errorf("action = %q, want None", outcome.Action)
+	}
+	// The last pass may have failed to write it to the status.
+	if outcome.Version != "v7" {
+		t.Errorf("version = %q, want the one in Key Vault", outcome.Version)
 	}
 	if len(vault.imports) != 0 {
 		t.Errorf("performed %d imports, want 0", len(vault.imports))

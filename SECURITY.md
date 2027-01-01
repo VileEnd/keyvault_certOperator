@@ -28,6 +28,9 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
   sync resources. It changes policies, but cannot create or delete them. And it writes
   events.
 - It reads namespaces, Ingresses, Gateways and HTTPRoutes.
+- It keeps a lease in its own namespace, so that only one replica works.
+- Where metrics are on, which is always so with `install.yaml`, it may ask the API server
+  whom a token belongs to and what somebody may do. That gives it no further access.
 
 **In Azure**
 
@@ -43,7 +46,7 @@ To get a fix, [change the version](docs/install.md#upgrade) and nothing else.
 |---|---|
 | `azure.allowedVaults: ["my-vault"]` | A sync resource that sends a certificate, with its private key, to [somebody else's vault](docs/azure-setup.md#bounding-which-vault-the-operator-may-write-to). |
 | [`secretNamespaces: ["cert-system"]`](docs/install.md#read-secrets-in-fewer-namespaces) | A stolen token that reads Secrets anywhere else in the cluster. And a sync resource anywhere else that takes a name in the vault before your policy does. |
-| `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Set it once all certificates in the vault come from the operator. |
+| `azure.vaultOwnership: strict` | A sync resource that replaces a certificate which this operator did not create. Whoever may create Ingresses or routes in a namespace that a policy looks at can cause that as well, with a [hostname that leads to the same name](docs/azure-setup.md#bounding-which-certificates-the-operator-may-replace). Set it once the operator has taken over all certificates that it should. |
 | The [import-only role](docs/azure-setup.md#the-operators-role) | A stolen token that deletes or purges certificates. The setup script assigns this role from 0.2.0 on. In Terraform, set `use_import_only_role = true`. |
 
 ## Two namespaces to keep others out of

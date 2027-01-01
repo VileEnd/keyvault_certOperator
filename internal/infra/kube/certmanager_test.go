@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,8 +213,29 @@ func TestCertificateWriterEnsureIsIdempotentAndUpdatesSANs(t *testing.T) {
 		t.Fatalf("Ensure without a change: %v", err)
 	}
 	have, _, err := writer.Existing(t.Context(), "cert-system", "public")
-	if err != nil || len(have) != 1 || !have[0].NamesChanged.Equal(changed) {
+	if err != nil || len(have) != 1 || !slices.EqualFunc(have[0].NameChanges, []time.Time{changed}, time.Time.Equal) {
 		t.Errorf("Existing() = %+v, %v; want that the names changed at %s", have, err, changed)
+	}
+
+	// Only the last ones count, and somebody may have written something else.
+	got = cmapi.Certificate{}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "cert-system", Name: "wildcard-x-com"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	got.Annotations[v1alpha1.AnnotationNamesChanged] = "yesterday " + got.Annotations[v1alpha1.AnnotationNamesChanged]
+	if err := c.Update(t.Context(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 11 {
+		request.Now = request.Now.Add(time.Hour)
+		request.DNSNames = []string{"*.x.com", fmt.Sprintf("*.n%d.x.com", i)}
+		if _, err := writer.Ensure(t.Context(), policy, request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	have, _, err = writer.Existing(t.Context(), "cert-system", "public")
+	if changes := have[0].NameChanges; err != nil || len(changes) != 10 || !changes[9].Equal(request.Now) || !changes[0].Equal(request.Now.Add(-9*time.Hour)) {
+		t.Errorf("the names changed at %v, %v; want the last 10 times until %s", changes, err, request.Now)
 	}
 }
 

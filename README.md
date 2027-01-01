@@ -80,7 +80,7 @@ Full setup guide, including troubleshooting: **[docs/azure-setup.md](docs/azure-
 
 ```hcl
 module "certoperator_identity" {
-  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.2"
+  source = "github.com/VileEnd/keyvault_certOperator//terraform?ref=v0.5.3"
 
   resource_group_name = "my-rg"
   location            = "westeurope"
@@ -114,7 +114,7 @@ The vault must use RBAC authorization, not access policies
 
 ```bash
 helm upgrade --install keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.2 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.3 \
   --namespace keyvault-certoperator-system --create-namespace \
   --set azure.clientId=<managed-identity-client-id> \
   --set 'azure.allowedVaults={my-vault}' \
@@ -172,7 +172,7 @@ for a commented example.
 | Field | Default | Notes |
 |---|---|---|
 | `zones` | — | **Required allowlist.** Nothing outside these zones is ever issued. |
-| `maxCertificates` | `10` | Overflow is reported in status, not issued. |
+| `maxCertificates` | `10` | Overflow is reported in status, not issued. A new one that is not planned any more still [counts for a day](#design-decisions-worth-knowing). |
 | *(fixed)* | `100` | Names per zone. Let's Encrypt refuses more on one certificate; the overflow is reported in `status.skippedHosts`. Names in use keep their place. So a new one, even `*.x.com` or `x.com` itself, waits for a renewal at which one of them is no longer routed. If all stay in use, add a zone for the new hostname, such as `new.x.com`, and it gets a certificate of its own. |
 | `discovery.ingress` | `true` | Discover from `networking.k8s.io` Ingresses. |
 | `discovery.httpRoutes` | `true` | Only watched if Gateway API CRDs exist at operator start. If you write `true` yourself, they have to: without them, the policy takes nothing away. |
@@ -233,7 +233,8 @@ Operational notes:
   Secret, unless it runs with `--enable-certificate-owner-ref`.
   `issueZoneWildcards: true` plans the wildcard of every zone without discovery, but
   all other names still depend on it. Even in a good pass, a certificate goes only
-  once Key Vault holds the ones that are now planned for its hostnames.
+  once Key Vault holds the ones that are now planned for its hostnames, and not before
+  it is a day old, unless you took its zone away.
 - As long as a pass cannot be trusted, nothing that is in Key Vault leaves the
   lists in `status`, and the `Discovered` condition says why.
 - Pruning leaves the issued Secret behind, because cert-manager keeps it unless
@@ -275,7 +276,7 @@ not ready. `kubectl describe` shows the whole message.
 | Kind | Condition | True means |
 |---|---|---|
 | policy | `Ready` | The policy did its part: it found the hostnames and asked for the certificates. Flux waits for this one. |
-| policy | `CertificatesReady` | Every certificate is issued and in Key Vault, the retained ones as well. If not, the message names the first one, what is wrong with it, and where to look. |
+| policy | `CertificatesReady` | Every certificate is issued and in Key Vault, the retained ones as well. One that `Prune` deletes as soon as it is a day old does not count. If not, the message names the first one, what is wrong with it, and where to look. |
 | policy | `Discovered` | Every source could be read, so the plan is complete. |
 | policy | `CertManagerAvailable` | cert-manager is installed. |
 | sync | `Ready` | The certificate is in Key Vault, and Application Gateway can use it. |
@@ -293,11 +294,12 @@ uses it, delete its `Certificate`, its Secret and its `KeyVaultCertificateSync`.
 
 ## Monitoring
 
-Metrics are off by default. `metrics.enabled=true` serves them over HTTPS on
-`:8443`, gated by TokenReview and SubjectAccessReview; add
-`metrics.service.create=true` and `metrics.serviceMonitor.enabled=true` for the
-Prometheus Operator to scrape them. The Prometheus that Azure Monitor runs in AKS also
-needs `metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1`.
+In the chart, metrics are off by default, and `metrics.enabled=true` serves them over
+HTTPS on `:8443`. `install.yaml` always serves them. They are gated by TokenReview and
+SubjectAccessReview; add `metrics.service.create=true` and
+`metrics.serviceMonitor.enabled=true` for the Prometheus Operator to scrape them. The
+Prometheus that Azure Monitor runs in AKS also needs
+`metrics.serviceMonitor.apiVersion=azmonitoring.coreos.com/v1`.
 
 If your scraper gets a 403, it lacks the permission to read them. There is a ClusterRole
 for that: `install.yaml` has it, and the chart makes it with
@@ -348,7 +350,7 @@ Without the Prometheus Operator, get the rules as a file:
 
 ```bash
 helm template keyvault-certoperator \
-  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.2 \
+  oci://ghcr.io/vileend/charts/keyvault-certoperator --version 0.5.3 \
   --namespace keyvault-certoperator-system --set azure.clientId=any \
   --set metrics.enabled=true --set metrics.prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | sed '1,/^spec:$/d; s/^  //' > rules.yaml
@@ -389,18 +391,30 @@ is never requested.
 certificate, and deleting or disabling the version it holds takes that listener
 down.
 
-**Discovery is fenced.** Anyone who can create an Ingress could otherwise trigger
-ACME issuance and spend your Let's Encrypt rate limit. Three guards, none
-optional: a required zone allowlist, a Public Suffix List check that makes
-`*.com` and `*.co.uk` unreachable, and a certificate cap. A name that every public
-CA refuses, for example one with more than ten labels, is skipped as well, because
-it would block all other names on the same certificate. Anything skipped is
-reported in `status.skippedHosts` with a reason — never dropped silently.
+**Discovery is fenced.** Anyone who can create an Ingress could otherwise trigger ACME
+issuance and spend your Let's Encrypt rate limit. Four guards, none optional: a required
+zone allowlist, a Public Suffix List check that makes `*.com` and `*.co.uk` unreachable,
+a certificate cap, and a limit for how often the names of one certificate change. A name
+that every public CA refuses, for example one with more than ten labels, is skipped as
+well, because it would block all other names on the same certificate. Anything skipped
+is reported in `status.skippedHosts` with a reason — never dropped silently.
+
+`maxCertificates` also counts each certificate that is less than a day old and that is
+not planned any more. So changing one hostname again and again does not lead to one new
+certificate after the other. For the same reason, the names of one certificate change at
+most once a minute, and after ten changes within 24 hours, new ones wait until the first
+of these is a day old or the certificate is renewed. Before the first issuance and while
+a renewal is due, they can still change after that, but only once an hour. These limits
+are per certificate and per policy, and your CA counts per domain and per week. So
+somebody who keeps at it for days can still use up what it allows. Look at the reason
+`changes_too_often` in `certsync_hosts_uncovered`.
 
 Whoever may create Ingresses or routes can still fill the 100 places of a zone. Then no
 new name gets on its certificate, not even `*.x.com`, until the first renewal after they
 are gone. `discovery.namespaceSelector` says whose hostnames count, and
-`issueZoneWildcards: true` holds a place for `*.x.com` if you set it before.
+`issueZoneWildcards: true` holds a place for `*.x.com` if you set it before. With very long
+names, a certificate is full earlier: all of them together may have 10,000 characters, because
+Key Vault refuses a certificate that is too large.
 
 How much memory the operator needs also depends on them. It remembers only the hostnames of
 an Ingress or a route, and at most the first 10,000 of one Ingress in the alphabet. If there

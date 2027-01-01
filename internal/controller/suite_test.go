@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,7 +203,7 @@ func startManager(ctx context.Context, cfg *rest.Config) error {
 		Scheme:              mgr.GetScheme(),
 		Recorder:            mgr.GetEventRecorder("test-policy"),
 		Certificates:        kube.NewCertificateWriter(mgr.GetClient(), mgr.GetRESTMapper()),
-		Clock:               app.RealClock{},
+		Clock:               &policyClock,
 		AllowedVaults:       domain.VaultAllowlist{"https://my-vault.vault.azure.net"},
 		HTTPRoutesAvailable: false,
 	}).SetupWithManager(mgr, []client.Object{&networkingv1.Ingress{}}); err != nil {
@@ -221,6 +222,20 @@ func startManager(ctx context.Context, cfg *rest.Config) error {
 		return fmt.Errorf("caches did not sync")
 	}
 	return nil
+}
+
+// policyClock is what the policies go by. A test can move it on.
+var policyClock movingClock
+
+type movingClock struct{ ahead atomic.Int64 }
+
+func (c *movingClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+// aDayLater moves the clock on until the test is over, because a new certificate is not pruned.
+func aDayLater(t *testing.T) {
+	t.Helper()
+	policyClock.ahead.Store(int64(24 * time.Hour))
+	t.Cleanup(func() { policyClock.ahead.Store(0) })
 }
 
 // tagRecordingVault records the leaf thumbprint alongside the import so the fake
