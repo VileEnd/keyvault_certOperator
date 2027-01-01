@@ -58,7 +58,9 @@ azure:
   #   adopt-untagged  Refuse a certificate this operator synced from a different
   #                   Secret; still take over one it never touched (default).
   #   strict          Also refuse certificates it never touched. Use this once
-  #                   every certificate in the vault is operator-managed.
+  #                   the operator has taken over all certificates that it should.
+  #                   Until then, a new hostname in a route can also lead to the
+  #                   name of a certificate that was uploaded by hand.
   #   off             No check.
   vaultOwnership: adopt-untagged
 
