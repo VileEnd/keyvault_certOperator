@@ -82,8 +82,7 @@ func (w *CertificateWriter) Existing(ctx context.Context, namespace, policy stri
 		have.Covers = cmp.Or(cert.Annotations[v1alpha1.AnnotationCovers], have.Covers)
 		have.Created = cert.CreationTimestamp.Time
 		have.DNSNames = cert.Spec.DNSNames
-		// If nobody can read it, that is like a certificate whose names never changed.
-		have.NamesChanged, _ = time.Parse(time.RFC3339, cert.Annotations[v1alpha1.AnnotationNamesChanged])
+		have.NameChanges = nameChanges(cert)
 		have.IssuingSince = since(cert, cmapi.CertificateConditionIssuing, cmmeta.ConditionTrue)
 		have.ReadySince = since(cert, cmapi.CertificateConditionReady, cmmeta.ConditionTrue)
 		ready := condition(cert, cmapi.CertificateConditionReady)
@@ -275,6 +274,16 @@ type CertificateRequest struct {
 	Now time.Time
 }
 
+// nameChanges reads when the names of a Certificate changed. What nobody can read is left out.
+func nameChanges(cert *cmapi.Certificate) (changes []time.Time) {
+	for _, text := range strings.Fields(cert.Annotations[v1alpha1.AnnotationNamesChanged]) {
+		if changed, err := time.Parse(time.RFC3339, text); err == nil {
+			changes = append(changes, changed)
+		}
+	}
+	return changes
+}
+
 // Ensure creates or updates the Certificate, leaving it owned by the policy, and
 // returns it as the API server has it now.
 func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, req CertificateRequest) (*cmapi.Certificate, error) {
@@ -289,7 +298,12 @@ func (w *CertificateWriter) Ensure(ctx context.Context, policy client.Object, re
 		cert.Labels[v1alpha1.LabelManaged] = v1alpha1.LabelManagedValue
 
 		if cert.ResourceVersion != "" && !slices.Equal(cert.Spec.DNSNames, req.DNSNames) {
-			cert.Annotations[v1alpha1.AnnotationNamesChanged] = req.Now.UTC().Format(time.RFC3339)
+			changes := append(nameChanges(cert), req.Now)
+			var text []string
+			for _, changed := range changes[max(0, len(changes)-domain.MaxNameChanges):] {
+				text = append(text, changed.UTC().Format(time.RFC3339))
+			}
+			cert.Annotations[v1alpha1.AnnotationNamesChanged] = strings.Join(text, " ")
 		}
 		cert.Spec.SecretName = req.SecretName
 		cert.Spec.DNSNames = req.DNSNames

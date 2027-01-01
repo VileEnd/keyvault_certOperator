@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +35,12 @@ const (
 // hostname comes from whoever can create an Ingress, so without a cap one
 // namespace can break the certificate every other one depends on.
 const MaxDNSNamesPerCertificate = 100
+
+// maxNamesLength is how many characters all names on the certificate of a zone may have together.
+// Key Vault has a limit for the size of a certificate, and some CAs have one for an order. 100
+// names of up to 100 characters fit. Without this, the one in Key Vault could expire, because the
+// next one is too large for it.
+const maxNamesLength = 10_000
 
 // MaxListenerHostnames is Application Gateway's hard cap on host names per
 // multi-site HTTPS listener. A certificate may carry more SANs than this; the
@@ -120,6 +127,7 @@ const (
 	ReasonMaxDNSNames      SkipReason = "max_dns_names"
 	ReasonNotRenewed       SkipReason = "not_renewed"
 	ReasonOrdering         SkipReason = "ordering"
+	ReasonChangesTooOften  SkipReason = "changes_too_often"
 )
 
 var skipMessages = map[SkipReason]string{
@@ -127,10 +135,12 @@ var skipMessages = map[SkipReason]string{
 	ReasonMalformed:        "hostname is malformed or not a usable wildcard",
 	ReasonNotIssuable:      "a public CA would refuse the certificate because of this name",
 	ReasonMaxCertificates:  "maxCertificates reached; certificate not planned",
-	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names; hostname not covered",
+	ReasonMaxDNSNames:      "the zone's certificate already carries the maximum of 100 names, or of 10,000 characters; hostname not covered",
 	ReasonNotRenewed: "the certificate could not be renewed with this new name and expires soon, " +
 		"so it is renewed without the name first",
 	ReasonOrdering: "the CA is issuing the zone's certificate right now; this name follows after that, or after an hour",
+	ReasonChangesTooOften: "the names of the zone's certificate have changed 10 times within 24 hours, " +
+		"and the CA issues only so many certificates for a domain; this name follows later",
 }
 
 // SkipCounts says how many hostnames get no certificate, by reason.
@@ -239,8 +249,10 @@ type Plan struct {
 //     skipped, never issued.
 //  2. Every zone is checked against the Public Suffix List, so "com" or "co.uk"
 //     can never become "*.com" or "*.co.uk".
-//  3. MaxCertificates caps the plan; the overflow is reported, not issued.
-//  4. MaxDNSNamesPerCertificate caps the names under one zone, likewise.
+//  3. MaxCertificates caps the plan; the overflow is reported, not issued. New certificates that
+//     are not planned any more count for a day, see applyLimit.
+//  4. MaxDNSNamesPerCertificate caps the names under one zone, likewise. MaxNameChanges caps
+//     how often they change.
 //  5. A name that no public CA issues is skipped, because it would block every
 //     other name on the same certificate.
 //
@@ -338,7 +350,11 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 	planned := make(map[string][]string, len(required))
 	for zone, all := range required {
-		planned[zone] = capDNSNames(zone, all.sorted(), MaxDNSNamesPerCertificate, nil, requested)
+		room := places{names: MaxDNSNamesPerCertificate, characters: maxNamesLength}
+		if grouping == GroupingPerWildcard {
+			room.characters = math.MaxInt // They do not share a certificate.
+		}
+		planned[zone] = capDNSNames(zone, all.sorted(), room, nil, requested)
 	}
 	certs, err := group(planned, grouping)
 	if err != nil {
@@ -346,11 +362,15 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 	in.nameCertificates(certs, zones, grouping)
 
-	certs, overflow := in.applyLimit(certs, existing)
+	certs, overflow, unused := in.applyLimit(certs, existing, zones)
+	detail := ""
+	if unused > 0 {
+		detail = fmt.Sprintf("%d that are not planned any more were created within the last 24 hours and still count", unused)
+	}
 	for _, cert := range overflow {
 		for _, name := range cert.DNSNames {
 			delete(required[cert.Zone].names, name)
-			plan.skip(SkippedHost{Host: name, Reason: ReasonMaxCertificates})
+			plan.skip(SkippedHost{Host: name, Reason: ReasonMaxCertificates, Detail: detail})
 		}
 	}
 
@@ -391,11 +411,16 @@ func BuildPlan(in PlanInput) (Plan, error) {
 			// After what the listeners need comes what is being ordered, because for another new name
 			// the order would start again.
 			first := [][]string{have.latest(), cert.leaveOutImplied(have.inUse()), have.names()}
-			places := MaxDNSNamesPerCertificate - len(cert.KeptNames)
-			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, places, first, requested)
-			for _, name := range in.hold(cert, have, zones) {
+			room := places{
+				names:      MaxDNSNamesPerCertificate - len(cert.KeptNames),
+				characters: maxNamesLength - length(cert.KeptNames),
+				always:     have.inUse(),
+			}
+			cert.DNSNames = capDNSNames(cert.Zone, cert.DNSNames, room, first, requested)
+			waiting, why := in.hold(cert, have, zones)
+			for _, name := range waiting {
 				delete(required[cert.Zone].names, name)
-				plan.skip(SkippedHost{Host: name, Reason: ReasonOrdering})
+				plan.skip(SkippedHost{Host: name, Reason: why})
 			}
 		}
 		for _, name := range cert.DNSNames {
@@ -409,7 +434,7 @@ func BuildPlan(in PlanInput) (Plan, error) {
 	}
 
 	plan.Certificates = certs
-	plan.Orphans = findOrphans(certs, in.Existing, zones, routed)
+	plan.Orphans = in.findOrphans(certs, zones, routed)
 	sortSkipped(plan.Skipped)
 	plan.Skipped = plan.Skipped[:min(len(plan.Skipped), maxSkippedHosts)]
 	return plan, nil
@@ -465,6 +490,22 @@ func (z *zoneNames) add(name string, first bool) (lost []string) {
 // sorted returns the names in sort order.
 func (z *zoneNames) sorted() []string { return sortedKeys(z.names) }
 
+// places is how much room a certificate has.
+type places struct {
+	names, characters int
+	// always are the names that the limit for the characters does not apply to. A listener may
+	// use them, so Key Vault has taken them before.
+	always []string
+}
+
+// length counts the characters of all names.
+func length(names []string) (total int) {
+	for _, name := range names {
+		total += len(name)
+	}
+	return total
+}
+
 // capDNSNames returns those of one zone's names that get one of the places, if there are
 // more names than that. Both lists are sorted.
 //
@@ -473,8 +514,8 @@ func (z *zoneNames) sorted() []string { return sortedKeys(z.names) }
 // certificate already carries, the one most likely in use before the others, then the others
 // in sort order. The cap applies to the zone as a whole under either grouping: it is what
 // bounds how much issuance one zone can be made to ask for.
-func capDNSNames(zone string, names []string, places int, first [][]string, existing map[string]int) []string {
-	if len(names) <= places {
+func capDNSNames(zone string, names []string, room places, first [][]string, existing map[string]int) []string {
+	if len(names) <= room.names && length(names) <= room.characters {
 		return names
 	}
 	list := func(name string) int {
@@ -497,9 +538,25 @@ func capDNSNames(zone string, names []string, places int, first [][]string, exis
 	slices.SortStableFunc(names, func(a, b string) int {
 		return cmp.Or(cmp.Compare(list(a), list(b)), cmp.Compare(rank(a), rank(b)))
 	})
-	names = names[:places]
-	slices.Sort(names)
-	return names
+	always := func(name string) bool { return slices.Contains(room.always, name) }
+	for _, name := range names {
+		if always(name) {
+			room.characters -= len(name)
+		}
+	}
+	fit := []string{} // Not nil, because status has to have a list.
+	for _, name := range names {
+		switch {
+		case len(fit) >= room.names:
+		case always(name):
+			fit = append(fit, name)
+		case len(name) <= room.characters:
+			fit = append(fit, name)
+			room.characters -= len(name)
+		}
+	}
+	slices.Sort(fit)
+	return fit
 }
 
 // routedNames has the DNS names of the existing certificates. For each of them it has the
@@ -698,10 +755,19 @@ func newRequest(zone string, grouping Grouping, nameSeed string, dnsNames []stri
 // alone would let an unrelated zone push one of them out, and it would get no new
 // names from then on. No listener uses one that was never issued, so it gives its place
 // back to one that was.
-func (in PlanInput) applyLimit(certs []CertificateRequest, existing map[string]ExistingCertificate) (kept, overflow []CertificateRequest) {
+//
+// A new certificate also has to wait for those of the last day that are not planned any more.
+// Otherwise somebody who changes a hostname again and again would get a new one each time, and
+// the limit would only say how many there are at once.
+func (in PlanInput) applyLimit(certs []CertificateRequest, existing map[string]ExistingCertificate, zones []string) (kept, overflow []CertificateRequest, unused int) {
 	max := in.MaxCertificates
-	if max <= 0 || len(certs) <= max {
-		return certs, nil
+	for _, have := range in.Existing {
+		if have.isNew(in.Now) && !have.zoneGone(zones) && !slices.ContainsFunc(certs, func(cert CertificateRequest) bool { return cert.Name == have.Name }) {
+			unused++
+		}
+	}
+	if max <= 0 || len(certs)+unused <= max {
+		return certs, nil, unused
 	}
 	ranked := slices.Clone(certs)
 	rank := func(cert CertificateRequest) []int64 {
@@ -709,9 +775,19 @@ func (in PlanInput) applyLimit(certs []CertificateRequest, existing map[string]E
 		return []int64{unless(len(have.inUse()) > 0 && !have.over(in.Now)), int64(standing(have))}
 	}
 	slices.SortStableFunc(ranked, func(a, b CertificateRequest) int { return slices.Compare(rank(a), rank(b)) })
-	kept, overflow = ranked[:max], ranked[max:]
+	for _, cert := range ranked {
+		places := max
+		if have, ok := existing[cert.Name]; !ok || have.over(in.Now) {
+			places -= unused
+		}
+		if len(kept) < places {
+			kept = append(kept, cert)
+		} else {
+			overflow = append(overflow, cert)
+		}
+	}
 	slices.SortFunc(kept, byName)
-	return kept, overflow
+	return kept, overflow, unused
 }
 
 // normalizeZones lowercases, de-duplicates and validates the allowlist.
