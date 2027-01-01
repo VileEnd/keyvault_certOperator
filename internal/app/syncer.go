@@ -41,7 +41,7 @@ type SyncOutcome struct {
 	NotAfter    time.Time
 	DNSNames    []string
 
-	// Version is set only when a new Key Vault version was created.
+	// Version is the one that Key Vault has now, or "" if its answer did not say.
 	Version string
 	// SecretIdentifier is the versionless URI for the Application Gateway listener.
 	SecretIdentifier string
@@ -107,6 +107,7 @@ func (s *Syncer) Sync(ctx context.Context, req SyncRequest) (SyncOutcome, error)
 		Action:           decision.Action,
 		CertificateName:  req.Vault.CertificateName,
 		Reason:           decision.Reason,
+		Version:          snapshot.Version,
 		Warnings:         decision.Warnings,
 		Thumbprint:       bundle.ThumbprintHex(),
 		ChainDigest:      bundle.ChainDigest(),
